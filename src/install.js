@@ -63,6 +63,21 @@ export function finishEntry(home, manifest, entry, extra = {}) {
   saveManifest(home, manifest);
 }
 
+// Runs one install step. A step that throws is marked failed: it wrote nothing, so undo skips it.
+export function step(home, manifest, entry, action) {
+  const e = beginEntry(home, manifest, entry);
+  let extra;
+  try {
+    extra = action();
+  } catch (err) {
+    e.status = 'failed';
+    saveManifest(home, manifest);
+    throw err;
+  }
+  finishEntry(home, manifest, e, extra ?? {});
+  return e;
+}
+
 export function entryBlock(id, lines) {
   return [markerBegin(id), ...lines, markerEnd(id)].join('\n');
 }
@@ -172,6 +187,10 @@ export function undoManifest(home, manifest, { force = false } = {}) {
   const id = manifest.agent_id;
   const steps = [];
   for (const entry of [...manifest.entries].sort((a, b) => b.seq - a.seq)) {
+    if (entry.status === 'failed' || entry.undone_at) {
+      steps.push({ seq: entry.seq, type: entry.type, path: entry.path, ok: true, note: entry.undone_at ? 'already undone' : 'never written' });
+      continue;
+    }
     const result = undoEntry(home, entry, id, { force });
     steps.push({ seq: entry.seq, type: entry.type, path: entry.path, ...result });
     if (!result.ok) return { ok: false, steps };
@@ -229,6 +248,32 @@ export function scanForId(paths, id, { maxBytes = 5 * 1024 * 1024, filesOnly = f
   return hits;
 }
 
-export function mask(text) {
-  return text.replace(/wb[alsi]_[A-Za-z0-9_-]{43}/g, (m) => `${m.slice(0, 4)}****`).replace(/Bearer\s+\S+/gi, 'Bearer ****');
+export { redact as mask } from './secrets.js';
+
+// Files under the given paths that hold the token whose sha256 is given. Directories are walked; nothing is printed.
+export function scanForToken(paths, tokenSha256, { maxBytes = 5 * 1024 * 1024 } = {}) {
+  const hits = [];
+  const walk = (p) => {
+    let st;
+    try {
+      st = fs.lstatSync(p);
+    } catch {
+      return;
+    }
+    if (st.isSymbolicLink()) return;
+    if (st.isDirectory()) {
+      for (const name of fs.readdirSync(p)) walk(path.join(p, name));
+      return;
+    }
+    if (!st.isFile() || st.size > maxBytes) return;
+    const text = fs.readFileSync(p, 'utf8');
+    for (const m of text.matchAll(/wba_[A-Za-z0-9_-]{43}/g)) {
+      if (sha(m[0]) === tokenSha256) {
+        hits.push(p);
+        return;
+      }
+    }
+  };
+  for (const p of paths) walk(path.resolve(p));
+  return hits;
 }

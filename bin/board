@@ -27,6 +27,22 @@ rootless() { "$docker_bin" info --format '{{.SecurityOptions}}' 2>/dev/null | gr
 random_secret() { head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n'; }
 env_value() { if [[ -f $root/.env ]]; then sed -n "s/^$1=//p" "$root/.env" | tail -n 1; fi; }
 port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+install_value() { if [[ -f $board_home/install.env ]]; then sed -n "s/^$1=//p" "$board_home/install.env" | tail -n 1; fi; }
+
+# Prints the checkout of an existing workboard-core compose project when it is not this one. The compose project
+# name is fixed, so a second checkout must not start, stop or delete the first one's containers and volumes.
+other_checkout() {
+  have_docker || return 0
+  local dir
+  while IFS= read -r dir; do
+    [[ -n $dir ]] || continue
+    if [[ $(cd "$dir" 2>/dev/null && pwd -P) != "$root" ]]; then
+      say "$dir"
+      return 0
+    fi
+  done < <("$docker_bin" ps -a --filter "label=com.docker.compose.project=$project" \
+    --format '{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null | sort -u)
+}
 
 # Same paths inside and outside the container, so files the CLI writes land where the agent expects them.
 run_cli() {
@@ -46,7 +62,7 @@ run_cli() {
   inside "$PWD" "$HOME" || inside "$PWD" "$root" || inside "$PWD" "$board_home" || mounts+=(-v "$PWD:$PWD")
   compose run --rm --no-deps -T --user "$user" "${mounts[@]}" -w "$PWD" \
     -e HOME="$HOME" -e BOARD_ROOT="$root" -e BOARD_HOME="$board_home" -e BOARD_AGENT="${BOARD_AGENT:-}" \
-    -e BOARD_MACHINE="$(uname -n)" -e BOARD_URL=http://app:8080 \
+    -e BOARD_MACHINE="$(uname -n)" -e BOARD_URL="${BOARD_URL:-}" -e BOARD_LOCAL_URL=http://app:8080 \
     cli "$@"
 }
 
@@ -64,9 +80,13 @@ cmd_setup() {
   [[ $tz =~ ^[A-Za-z0-9_+/-]+$ ]] || die '--tz must be an IANA time zone such as UTC or Europe/Berlin'
   url=${url:-http://127.0.0.1:$port}
   [[ $url =~ ^https?://[^[:space:]]+$ ]] || die '--public-url must start with http:// or https://'
+  local other env_created=no
+  other=$(other_checkout)
+  [[ -z $other ]] || die "another checkout ($other) already runs workboard-core on this machine. Uninstall it there first."
   if [[ -f $root/.env ]]; then
     say "Kept the existing $root/.env. To start over, run ./bin/board uninstall first."
   else
+    env_created=yes
     if port_busy "$port"; then
       die "port $port on 127.0.0.1 is in use. Pick a free one: ./bin/board setup --port 18080"
     fi
@@ -93,7 +113,7 @@ cmd_setup() {
         if "$docker_bin" image inspect "$img" >/dev/null 2>&1; then present="$present $img"; fi
       done
     fi
-    (umask 077 && say "PREEXISTING_IMAGES=${present# }" >"$board_home/install.env")
+    (umask 077 && printf 'PREEXISTING_IMAGES=%s\nENV_CREATED=%s\n' "${present# }" "$env_created" >"$board_home/install.env")
   fi
   say 'Next: docker compose up -d --build'
 }
@@ -133,9 +153,10 @@ cmd_doctor_env() {
   return "$bad"
 }
 
-# Machine-wide check after uninstall. $1: images that were present before the install (space separated) or "unknown".
+# Machine-wide check after uninstall. $1: images that were present before the install (space separated) or
+# "unknown"; $2: "no" when .env was there before setup and so is not the install's to remove.
 residue_check() {
-  local before=${1-unknown} hits=0 n img dir found
+  local before=${1-unknown} env_created=${2:-yes} hits=0 n img dir found
   if have_docker; then
     n=$("$docker_bin" ps -aq --filter "label=com.docker.compose.project=$project" | wc -l | tr -d ' ')
     say "   containers: $n"; hits=$((hits + n))
@@ -159,7 +180,13 @@ residue_check() {
     say '   docker: not installed here'
   fi
   if [[ -e $board_home ]]; then say "   $board_home: present"; hits=$((hits + 1)); else say "   $board_home: gone"; fi
-  if [[ -e $root/.env ]]; then say "   $root/.env: present"; hits=$((hits + 1)); else say "   $root/.env: gone"; fi
+  if [[ ! -e $root/.env ]]; then
+    say "   $root/.env: gone"
+  elif [[ $env_created == no ]]; then
+    say "   $root/.env: present, and it was there before setup"
+  else
+    say "   $root/.env: present"; hits=$((hits + 1))
+  fi
   for dir in ${BOARD_SCAN_DIRS:-$HOME}; do
     [[ -d $dir ]] || continue
     found=$(find "$dir" \( -path "$root" -o -path "$root/*" \) -prune -o -type f -size -5000k \
@@ -183,8 +210,13 @@ cmd_uninstall() {
     return
   fi
   [[ $# == 0 || ${1:-} == --force ]] || die 'usage: board uninstall [--check] [--force]'
-  local before=unknown img
-  if [[ -f $board_home/install.env ]]; then before=$(sed -n 's/^PREEXISTING_IMAGES=//p' "$board_home/install.env"); fi
+  local before=unknown env_created=yes img other
+  other=$(other_checkout)
+  [[ -z $other ]] || die "the running board belongs to another checkout ($other). Run ./bin/board uninstall there."
+  if [[ -f $board_home/install.env ]]; then
+    before=$(install_value PREEXISTING_IMAGES)
+    env_created=$(install_value ENV_CREATED)
+  fi
   say '1. Undo every agent installed on this machine'
   if [[ -d $board_home/agents ]] && [[ -n $(ls -A "$board_home/agents") ]]; then
     run_cli _uninstall-agents "$@" || die 'some agent files could not be undone (see above). Fix them, or rerun with --force.'
@@ -208,11 +240,12 @@ cmd_uninstall() {
     say '   docker not found; skipped'
   fi
   say '3. Remove local settings'
-  rm -f -- "$root/.env" "$board_home/install.env"
+  if [[ $env_created == no ]]; then say "   keeping $root/.env: it was there before setup"; else rm -f -- "$root/.env"; fi
+  rm -f -- "$board_home/install.env"
   if [[ -d $board_home/agents ]]; then rmdir -- "$board_home/agents" 2>/dev/null || say "   $board_home/agents is not empty; left in place"; fi
   if [[ -d $board_home ]]; then rmdir -- "$board_home" 2>/dev/null || say "   $board_home is not empty; left in place"; fi
   say '4. Residue check:'
-  residue_check "$before"
+  residue_check "$before" "$env_created"
 }
 
 case ${1:-} in

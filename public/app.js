@@ -36,10 +36,25 @@ function when(value) {
   }
 }
 
+// The owner session lives in this origin's storage (host and port), never in a cookie.
+let session = null;
+try {
+  session = localStorage.getItem('wb-session');
+} catch { /* storage blocked: sign in again on each visit */ }
+
+function keepSession(value) {
+  session = value;
+  try {
+    if (value) localStorage.setItem('wb-session', value);
+    else localStorage.removeItem('wb-session');
+  } catch { /* not persisted */ }
+}
+
 async function api(path, body) {
+  const headers = session ? { authorization: `Bearer ${session}` } : {};
   const res = await fetch(path, body === undefined
-    ? { credentials: 'same-origin' }
-    : { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    ? { headers, credentials: 'omit' }
+    : { method: 'POST', credentials: 'omit', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const data = await res.json().catch(() => ({}));
   return { status: res.status, data };
 }
@@ -51,12 +66,19 @@ async function signInFromLink() {
   if (!token) return;
   $('main').replaceChildren(h('div', { class: 'panel' }, t('signingIn')));
   const { status, data } = await api('/owner/login', { token });
-  if (status !== 200) ui.error = t(data.error) || t('link_invalid');
+  if (status === 200 && data.session) keepSession(data.session);
+  else ui.error = t(data.error) || t('link_invalid');
 }
 
 async function load() {
+  if (!session) {
+    ui.data = null;
+    render();
+    return;
+  }
   const { status, data } = await api('/owner/state');
   if (status === 401) {
+    keepSession(null);
     ui.data = null;
   } else if (status === 200) {
     ui.data = data;
@@ -229,6 +251,7 @@ $('lang').addEventListener('click', () => {
 });
 $('logout').addEventListener('click', async () => {
   await api('/owner/logout', {});
+  keepSession(null);
   ui.data = null;
   render();
 });

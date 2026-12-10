@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -40,13 +41,13 @@ export async function startBoard(env = {}) {
   await root.end();
   const url = new URL(CLUSTER);
   url.pathname = `/${dbName}`;
-  const port = await freePort();
-  const adminKey = crypto.randomBytes(32).toString('base64url');
+  const port = Number(env.BOARD_PORT ?? await freePort());
+  const adminKey = env.BOARD_ADMIN_KEY ?? crypto.randomBytes(32).toString('base64url');
   const config = loadConfig({
     DATABASE_URL: url.toString(),
+    ...env,
     BOARD_ADMIN_KEY: adminKey,
     BOARD_PORT: String(port),
-    ...env,
   });
   const app = await createApp(config, { log: () => {} });
   await new Promise((resolve) => app.server.listen(port, '127.0.0.1', resolve));
@@ -98,7 +99,7 @@ export async function startBoard(env = {}) {
       const r = await board.admin('POST', '/admin/projects', { name });
       if (r.status >= 300) throw new Error(`project ${name}: ${r.status}`);
     },
-    // Signs in through a fresh one-time link and returns a cookie-carrying fetch for the owner API.
+    // Signs in through a fresh one-time link and returns a fetch that carries the owner session.
     async owner() {
       const link = await board.admin('POST', '/admin/login-links', {});
       const token = new URL(link.data.url).hash.slice('#t='.length);
@@ -106,11 +107,11 @@ export async function startBoard(env = {}) {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }),
       });
       if (res.status !== 200) throw new Error(`owner login ${res.status}`);
-      const cookie = res.headers.get('set-cookie').split(';')[0];
+      const { session } = await res.json();
       return async (method, p, body) => {
         const r = await fetch(base + p, {
           method,
-          headers: { cookie, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+          headers: { authorization: `Bearer ${session}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
           body: body === undefined ? undefined : JSON.stringify(body),
         });
         return { status: r.status, data: await r.json().catch(() => ({})) };
@@ -118,4 +119,17 @@ export async function startBoard(env = {}) {
     },
   };
   return board;
+}
+
+// Runs a command without blocking this process, so a board served from this process can answer it.
+export function run(cmd, args, { cwd, env }) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, out, err, all: out + err }));
+  });
 }

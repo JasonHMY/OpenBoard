@@ -25,3 +25,10 @@ export function sameSecret(a, b) {
   const y = crypto.createHash('sha256').update(b).digest();
   return crypto.timingSafeEqual(x, y);
 }
+
+// For anything that leaves the process as text (logs, CLI messages): hide board secrets and bearer values.
+export function redact(text) {
+  return String(text)
+    .replace(/wb[alsi]_[A-Za-z0-9_-]{43}/g, (m) => `${m.slice(0, 4)}****`)
+    .replace(/Bearer\s+\S+/gi, 'Bearer ****');
+}

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import {
-  beginEntry, entryBlock, finishEntry, idPattern, insertBlock, mask, newManifest, readManifest, scanForId, undoManifest,
+  beginEntry, entryBlock, finishEntry, idPattern, insertBlock, mask, newManifest, readManifest, scanForId, step, undoManifest,
   writeStandalone, writeToken,
 } from '../src/install.js';
 import { tempDir } from './helpers.js';
@@ -76,6 +76,20 @@ describe('manifest, marker blocks and undo', () => {
       assert.match(result.steps[0].note, /unexpected .* path; not touched/);
     }
     assert.equal(fs.readFileSync(victim, 'utf8'), 'keep me\n');
+  });
+
+  test('a step that failed is never undone, so a file that was already there survives', () => {
+    const home = tempDir('home');
+    fs.mkdirSync(path.join(home, 'agents'), { recursive: true });
+    const existing = path.join(home, 'agents', 'wb-agent.agent-v.token');
+    fs.writeFileSync(existing, 'not ours\n');
+    const manifest = newManifest('agent-v');
+    assert.throws(() => step(home, manifest, { type: 'secret_ref', path: existing }, () => writeToken(home, 'agent-v', `wba_${'v'.repeat(43)}`)), /EEXIST/);
+    assert.equal(readManifest(home, 'agent-v').entries[0].status, 'failed');
+    const result = undoManifest(home, readManifest(home, 'agent-v'));
+    assert.equal(result.ok, true);
+    assert.equal(result.steps[0].note, 'never written');
+    assert.equal(fs.readFileSync(existing, 'utf8'), 'not ours\n');
   });
 
   test('ids match as whole words only', () => {

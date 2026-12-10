@@ -31,11 +31,14 @@ Report a vulnerability privately to the maintainers of the repository you got th
 | An agent reaches a project it should not | Project and action permissions are checked on every call; `list_projects` hides the rest. |
 | A flood of requests | 120 requests a minute per token, 10 login or join attempts a minute per address, 256 KB bodies, 30 s request timeout. |
 | Login link stolen from logs or history | The secret travels in the URL fragment (`#t=`), which browsers do not send to servers or in `Referer`; the page removes it from the address bar at once. Links work once and expire after 15 minutes. |
-| A session cookie is stolen or replayed | `HttpOnly`, `SameSite=Strict`, `Secure` behind HTTPS; stored hashed; 7-day expiry; `board sessions revoke` ends all sessions. |
-| Cross-site requests or DNS rebinding against the page | Owner endpoints require an allowed `Host`, a same-origin `Origin` when present, and a JSON body (a plain form post gets `415`). `/mcp` refuses foreign `Origin` headers. |
+| The owner session leaks to another local service | No cookie is used: a cookie for `127.0.0.1` would be sent to every port on that host. The page keeps the session in its own origin's storage (scheme, host and port) and sends it as `Authorization: Bearer wbs_…`. Stored hashed; 7-day expiry; `board sessions revoke` ends all sessions. |
+| Cross-site requests or DNS rebinding against the page | No ambient credentials exist, so a foreign page cannot act for the owner. Owner endpoints also require an allowed `Host`, a same-origin `Origin` when present, and a JSON body (a plain form post gets `415`). `/mcp` refuses foreign `Origin` headers. |
+| A removed agent finishes a write that was already in flight | Every write first takes a shared lock on the agent's row and checks it is not revoked; revocation takes an exclusive lock on the same row. A write either completes before the revocation (and removal then hands its card back) or gets `401`. |
+| A token is pasted somewhere it should not be | Board secrets are refused in card text, questions, options, replies, receipts, routes, labels and manifests, and masked in logs. `board doctor <id> --deep` also looks for copies of the agent's token in common agent config files, and `board uninstall` scans the home directory for any agent token left behind. |
 | Script injection through card text | The page inserts all agent text as text, never HTML, under a strict Content Security Policy. |
 | The board is reached from the network | Docker publishes it on `127.0.0.1` only; the database is not published at all. |
-| Install leftovers | Every install step is written to a manifest first and undone in reverse; `board doctor <id>` and `board uninstall` exit non-zero while anything is left. |
+| Install leftovers | Every install step is written to a manifest first and undone in reverse; a step that failed is never undone, and files are deleted only at the exact paths an install creates. The board's copy of a manifest is never used to delete anything (an agent can write it). `board doctor <id>` and `board uninstall` exit non-zero while anything is left. |
+| Uninstall removes something that was not the install's | A `.env` that existed before `setup`, and images that were present before the install, are kept. `setup` and `uninstall` refuse to act when the running board belongs to another checkout. |
 
 ## Login link flow
 
@@ -45,14 +48,16 @@ Report a vulnerability privately to the maintainers of the repository you got th
    and posts it to `/owner/login` as JSON.
 3. The server spends the link in one statement (`used_at is null and expires_at > now()`), so two tabs cannot both
    use it, and answers `link_used`, `link_expired` or `link_invalid` otherwise.
-4. On success it creates a session secret, stores its SHA-256, and sets the `wb_session` cookie. The link secret never
-   becomes a session secret and is never stored.
+4. On success it creates a session secret, stores its SHA-256, and returns the secret in the JSON answer. The page
+   keeps it in `localStorage` for its own origin and sends it as a bearer header. The link secret never becomes a
+   session secret and is never stored.
 
 ## Limits and advice
 
 - Rate limits live in the server's memory: one server process is assumed. Behind Docker every client may share one
   address, so per-address limits are shared too.
 - Plain HTTP is fine on `127.0.0.1`. To reach the board from other machines, put it behind a TLS proxy, set
-  `BOARD_PUBLIC_URL` to the `https://` address (cookies then get `Secure`), and consider blocking `/admin/` at the proxy.
+  `BOARD_PUBLIC_URL` to the `https://` address, and consider blocking `/admin/` at the proxy.
+- The compose project name is fixed (`workboard-core`): run one board per machine.
 - The app connects to its own database as the database owner. Back up the `db-data` volume if the cards matter.
 - Audit entries record who did what and when. They contain card and reply text, so treat backups as private.

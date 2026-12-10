@@ -39,8 +39,10 @@ describe('owner login link and page API', () => {
     const token = await mint();
     const first = await login(token);
     assert.equal(first.status, 200);
-    const cookie = first.headers.get('set-cookie');
-    assert.match(cookie, /^wb_session=wbs_[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; SameSite=Strict; Max-Age=\d+$/);
+    assert.equal(first.headers.get('set-cookie'), null, 'no cookie: a cookie would reach every port on this host');
+    const body = await first.json();
+    assert.match(body.session, /^wbs_[A-Za-z0-9_-]{43}$/);
+    assert.ok(body.expires_in > 0);
     const second = await login(token);
     assert.equal(second.status, 403);
     assert.deepEqual(await second.json(), { error: 'link_used' });
@@ -57,33 +59,36 @@ describe('owner login link and page API', () => {
     assert.deepEqual(await junk.json(), { error: 'link_invalid' });
   });
 
-  test('the page API needs the session cookie, the right host and a same-origin JSON POST', async () => {
+  test('the page API needs the session, the right host and a same-origin JSON POST', async () => {
     assert.equal((await fetch(`${board.base}/owner/state`)).status, 401);
     const owner = await board.owner();
     assert.equal((await owner('GET', '/owner/state')).status, 200);
     const token = await mint();
-    const res = await login(token);
-    const cookie = res.headers.get('set-cookie').split(';')[0];
+    const { session } = await (await login(token)).json();
+    const authorization = `Bearer ${session}`;
 
-    const wrongHost = await raw(board.base, { path: '/owner/state', headers: { cookie, host: 'attacker.example:80' } });
+    const wrongHost = await raw(board.base, { path: '/owner/state', headers: { authorization, host: 'attacker.example:80' } });
     assert.equal(wrongHost.status, 403, 'DNS rebinding: an unknown Host is refused');
     const wrongOrigin = await fetch(`${board.base}/owner/reply`, {
-      method: 'POST', headers: { cookie, origin: 'https://attacker.example', 'content-type': 'application/json' }, body: '{}',
+      method: 'POST', headers: { authorization, origin: 'https://attacker.example', 'content-type': 'application/json' }, body: '{}',
     });
     assert.equal(wrongOrigin.status, 403);
     const form = await fetch(`${board.base}/owner/reply`, {
-      method: 'POST', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: 'question_id=1&text=x',
+      method: 'POST', headers: { authorization, 'content-type': 'application/x-www-form-urlencoded' }, body: 'question_id=1&text=x',
     });
     assert.equal(form.status, 415, 'a plain form post cannot act for the owner');
+    const agentToken = await board.addAgent('agent-not-owner');
+    const asAgent = await fetch(`${board.base}/owner/state`, { headers: { authorization: `Bearer ${agentToken}` } });
+    assert.equal(asAgent.status, 401, 'an agent token is not an owner session');
   });
 
   test('logout ends the session and sessions revoke ends all of them', async () => {
     const token = await mint();
-    const res = await login(token);
-    const cookie = res.headers.get('set-cookie').split(';')[0];
-    const out = await fetch(`${board.base}/owner/logout`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: '{}' });
+    const { session } = await (await login(token)).json();
+    const authorization = `Bearer ${session}`;
+    const out = await fetch(`${board.base}/owner/logout`, { method: 'POST', headers: { authorization, 'content-type': 'application/json' }, body: '{}' });
     assert.equal(out.status, 200);
-    assert.equal((await fetch(`${board.base}/owner/state`, { headers: { cookie } })).status, 401);
+    assert.equal((await fetch(`${board.base}/owner/state`, { headers: { authorization } })).status, 401);
 
     const owner = await board.owner();
     assert.equal((await owner('GET', '/owner/state')).status, 200);

@@ -21,6 +21,14 @@ export class RateLimiter {
     return 0;
   }
 
+  // The wait in seconds if the key is already over its limit, else 0. Does not count as a call.
+  peek(key) {
+    const t = this.now();
+    const w = this.windows.get(key);
+    if (!w || t >= w.start + this.windowMs || w.count < this.limit) return 0;
+    return Math.max(1, Math.ceil((w.start + this.windowMs - t) / 1000));
+  }
+
   sweep(t) {
     for (const [key, w] of this.windows) if (t >= w.start + this.windowMs) this.windows.delete(key);
   }

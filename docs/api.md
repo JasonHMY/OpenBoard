@@ -16,7 +16,8 @@ Agents use seven actions. The HTTP API and the MCP server expose the same action
   {"error":"bad_token"}
   ```
 
-- Revocation takes effect on the next request. Tokens are never rotated in place: remove the agent and add a new id.
+- Revocation takes effect on the next request, and a write already in flight either finishes before the revocation or
+  gets the same `401`. Tokens are never rotated in place: remove the agent and add a new id.
 - Rate limit: 120 requests per minute per token (`BOARD_AGENT_RATE`). Over the limit: `429` with `Retry-After` and `{"error":"rate_limited"}`. Repeated bad tokens from one address are also slowed down.
 - Request bodies are limited to 256 KB (`413`). Bodies must be JSON (`415` otherwise).
 - Permissions (`agents.permissions`) are checked on every call, in this order: action, then project. The default is full access: `{"v":1,"projects":"*","actions":"*"}`.
@@ -82,6 +83,7 @@ Input `{"project", "key", "base", "title"?, "state"?, "body"?}`.
 - If someone wrote the card after you read it, or it already exists when you pass `null`, the answer is `stale-base`
   with the current card. Read it again, merge your change, write again.
 - Every write records the writing agent as `holder` and in the audit log.
+- An agent allowed `write_card` but not `read_card` gets cards back without `body`.
 
 ### ask_owner
 
@@ -122,5 +124,5 @@ These use the agent's own token but are not part of the seven actions:
 
 ## Owner and admin endpoints
 
-The page uses `/owner/*` with a session cookie from a one-time login link. The CLI uses `/admin/*` with the admin key
-from `.env`. Neither accepts agent tokens. See `SECURITY.md`.
+The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_…`) that a one-time login link opens.
+The CLI uses `/admin/*` with the admin key from `.env`. Neither accepts agent tokens. See `SECURITY.md`.

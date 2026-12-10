@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { REPO, startBoard, tempDir } from './helpers.js';
+import { REPO, run, startBoard, tempDir } from './helpers.js';
 
 describe('invitations', () => {
   let board;
@@ -64,11 +63,8 @@ describe('invitations', () => {
     const code = await invite();
     const home = tempDir('joiner-home');
     const env = { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home };
-    const run = (args) => {
-      const r = spawnSync(path.join(REPO, 'bin', 'board'), args, { cwd: home, env, encoding: 'utf8' });
-      return { code: r.status, out: r.stdout, all: r.stdout + r.stderr };
-    };
-    const joined = run(['join', '--url', board.base, '--code', code, '--id', 'joiner-cli', '--kind', 'other', '--entry', 'AGENTS.md']);
+    const cli = (args, extra = {}) => run(path.join(REPO, 'bin', 'board'), args, { cwd: home, env: { ...env, ...extra } });
+    const joined = await cli(['join', '--url', board.base, '--code', code, '--id', 'joiner-cli', '--kind', 'other', '--entry', 'AGENTS.md']);
     assert.equal(joined.code, 0, joined.all);
     const token = fs.readFileSync(path.join(home, '.config', 'workboard-core', 'agents', 'wb-agent.joiner-cli.token'), 'utf8').trim();
     assert.equal(joined.all.includes(token), false);
@@ -76,16 +72,12 @@ describe('invitations', () => {
     assert.equal(stored.data.agent.manifest.agent_id, 'joiner-cli');
     assert.equal(JSON.stringify(stored.data.agent.manifest).includes(token), false);
 
-    const projects = spawnSync(path.join(REPO, 'bin', 'board'), ['--as', 'joiner-cli', 'projects'], {
-      cwd: home, env: { ...env, BOARD_URL: board.base }, encoding: 'utf8',
-    });
-    assert.equal(projects.status, 0, projects.stderr);
+    const projects = await cli(['--as', 'joiner-cli', 'projects']);
+    assert.equal(projects.code, 0, projects.all);
 
-    const left = spawnSync(path.join(REPO, 'bin', 'board'), ['leave', '--as', 'joiner-cli'], {
-      cwd: home, env: { ...env, BOARD_URL: board.base }, encoding: 'utf8',
-    });
-    assert.equal(left.status, 0, left.stdout + left.stderr);
-    assert.match(left.stdout, /already refuses this token/);
+    const left = await cli(['leave', '--as', 'joiner-cli']);
+    assert.equal(left.code, 0, left.all);
+    assert.match(left.out, /already refuses this token/);
     assert.equal((await board.act(token, 'list_projects')).status, 401);
     assert.equal(fs.existsSync(path.join(home, 'AGENTS.md')), false, 'the entry file it created is gone');
     assert.deepEqual(fs.readdirSync(path.join(home, '.config', 'workboard-core', 'agents')), []);

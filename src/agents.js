@@ -7,6 +7,7 @@ export const KIND = /^[a-z][a-z0-9-]{0,39}$/;
 export const CHANNEL = /^(pull|push-[a-z][a-z0-9-]{0,30})$/;
 export const FULL_PERMISSIONS = Object.freeze({ v: 1, projects: '*', actions: '*' });
 const RESERVED = new Set(['owner', 'admin', 'system', 'agents', 'board']);
+const SECRET = /wb[alsi]_[A-Za-z0-9_-]{43}/;
 
 export class AgentError extends Error {
   constructor(status, code, message) {
@@ -29,6 +30,10 @@ export function checkAgentFields({ id, kind, channel, route = null, label, permi
   const name = label ?? id;
   if (typeof name !== 'string' || !name.trim() || name.length > 40 || /[\u0000-\u001f\u007f]/.test(name)) {
     throw new AgentError(400, 'invalid_label', 'label must be one line of up to 40 characters');
+  }
+  if (route !== null && JSON.stringify(route).length > 4096) throw new AgentError(400, 'invalid_route', 'route is too large');
+  if (SECRET.test(name) || SECRET.test(JSON.stringify(route)) || SECRET.test(JSON.stringify(permissions ?? null))) {
+    throw new AgentError(400, 'credential_blocked', 'labels, routes and permissions must not hold board secrets');
   }
   return { id, kind, channel, route, label: name.trim(), permissions: checkPermissions(permissions ?? FULL_PERMISSIONS) };
 }
@@ -81,7 +86,7 @@ export async function listAgents(pool) {
 export async function getAgent(pool, id) {
   const { rows } = await pool.query(
     `select a.id, a.label, a.kind, a.channel, a.route, a.permissions, a.manifest, a.created_by, a.created_at,
-            a.revoked_at, a.revoked_by, a.last_seen_at,
+            a.revoked_at, a.revoked_by, a.last_seen_at, a.token_sha256,
             (select count(*)::int from messages m where m.agent_id = a.id and m.kind = 'question'
                and m.answered_at is null and m.withdrawn_at is null) as open_questions,
             (select count(*)::int from messages m where m.agent_id = a.id and m.kind = 'reply'
@@ -103,7 +108,7 @@ export async function setManifest(pool, id, manifest, actor) {
     throw new AgentError(400, 'invalid_manifest', 'manifest must be {agent_id: this agent, entries: [up to 50 known entries]}');
   }
   if (JSON.stringify(manifest).length > 64 * 1024) throw new AgentError(400, 'invalid_manifest', 'manifest is too large');
-  if (/wb[alsi]_[A-Za-z0-9_-]{43}/.test(JSON.stringify(manifest))) {
+  if (SECRET.test(JSON.stringify(manifest))) {
     throw new AgentError(400, 'invalid_manifest', 'a manifest must not hold secrets');
   }
   return tx(pool, async (c) => {
@@ -113,60 +118,63 @@ export async function setManifest(pool, id, manifest, actor) {
   });
 }
 
-// Remove step 1: the token stops working on the next request.
-export async function revokeAgent(pool, id, actor) {
-  return tx(pool, async (c) => {
-    const { rows } = await c.query('select revoked_at from agents where id = $1 for update', [id]);
-    if (!rows.length) throw new AgentError(404, 'no_agent', `No agent ${id}`);
-    if (rows[0].revoked_at) return { revoked_at: rows[0].revoked_at, already: true };
-    const done = await c.query(
-      'update agents set revoked_at = now(), revoked_by = $2 where id = $1 returning revoked_at',
-      [id, actor],
-    );
-    await audit(c, { actor, action: 'token.revoke', target: id });
-    return { revoked_at: done.rows[0].revoked_at, already: false };
-  });
+// Remove step 1: the token stops working on the next request. The row lock makes in-flight writes finish first.
+async function revokeIn(c, id, actor) {
+  const { rows } = await c.query('select revoked_at from agents where id = $1 for update', [id]);
+  if (!rows.length) throw new AgentError(404, 'no_agent', `No agent ${id}`);
+  if (rows[0].revoked_at) return { revoked_at: rows[0].revoked_at, already: true };
+  const done = await c.query('update agents set revoked_at = now(), revoked_by = $2 where id = $1 returning revoked_at', [id, actor]);
+  await audit(c, { actor, action: 'token.revoke', target: id });
+  return { revoked_at: done.rows[0].revoked_at, already: false };
 }
 
 // Remove steps 2-4: withdraw its open questions, keep the owner's unread replies for the owner to check,
 // and hand its unfinished cards back to the project owner. Safe to run again.
-export async function releaseAgent(pool, id, actor) {
-  return tx(pool, async (c) => {
-    const agent = await c.query('select revoked_at from agents where id = $1 for update', [id]);
-    if (!agent.rows.length) throw new AgentError(404, 'no_agent', `No agent ${id}`);
-    if (!agent.rows[0].revoked_at) throw new AgentError(409, 'not_revoked', 'Revoke the token first');
-    const questions = await c.query(
-      `update messages set withdrawn_at = now() where agent_id = $1 and kind = 'question'
-         and answered_at is null and withdrawn_at is null returning id`,
-      [id],
-    );
-    const replies = await c.query(
-      `update messages set withdrawn_at = now(), receipt = 'checking', refusal = 'agent removed before handling it'
-       where agent_id = $1 and kind = 'reply' and acked_at is null and withdrawn_at is null returning id`,
-      [id],
-    );
-    const cards = await c.query(
-      `update cards c set holder = null, version = version + 1, updated_at = now(), updated_by = 'system'
-       from projects p
-       where c.project_id = p.id and c.holder = $1 and c.state <> 'done'
-       returning p.name as project, c.key, c.version, c.state, c.title`,
-      [id],
-    );
-    for (const card of cards.rows) {
-      await audit(c, {
-        actor: 'system',
-        action: 'card.handback',
-        project: card.project,
-        target: card.key,
-        detail: { version: card.version, state: card.state, note: `agent ${id} was removed; card returned to the project owner` },
-      });
-    }
-    const counts = {
-      withdrawn_questions: questions.rowCount,
-      replies_returned: replies.rowCount,
-      cards_handed_back: cards.rowCount,
-    };
-    await audit(c, { actor, action: 'agent.remove', target: id, detail: counts });
-    return counts;
-  });
+async function releaseIn(c, id, actor) {
+  const agent = await c.query('select revoked_at from agents where id = $1 for update', [id]);
+  if (!agent.rows.length) throw new AgentError(404, 'no_agent', `No agent ${id}`);
+  if (!agent.rows[0].revoked_at) throw new AgentError(409, 'not_revoked', 'Revoke the token first');
+  const questions = await c.query(
+    `update messages set withdrawn_at = now() where agent_id = $1 and kind = 'question'
+       and answered_at is null and withdrawn_at is null returning id`,
+    [id],
+  );
+  const replies = await c.query(
+    `update messages set withdrawn_at = now(), receipt = 'checking', refusal = 'agent removed before handling it'
+     where agent_id = $1 and kind = 'reply' and acked_at is null and withdrawn_at is null returning id`,
+    [id],
+  );
+  const cards = await c.query(
+    `update cards c set holder = null, version = version + 1, updated_at = now(), updated_by = 'system'
+     from projects p
+     where c.project_id = p.id and c.holder = $1 and c.state <> 'done'
+     returning p.name as project, c.key, c.version, c.state, c.title`,
+    [id],
+  );
+  for (const card of cards.rows) {
+    await audit(c, {
+      actor: 'system',
+      action: 'card.handback',
+      project: card.project,
+      target: card.key,
+      detail: { version: card.version, state: card.state, note: `agent ${id} was removed; card returned to the project owner` },
+    });
+  }
+  const counts = {
+    withdrawn_questions: questions.rowCount,
+    replies_returned: replies.rowCount,
+    cards_handed_back: cards.rowCount,
+  };
+  await audit(c, { actor, action: 'agent.remove', target: id, detail: counts });
+  return counts;
 }
+
+export const revokeAgent = (pool, id, actor) => tx(pool, (c) => revokeIn(c, id, actor));
+export const releaseAgent = (pool, id, actor) => tx(pool, (c) => releaseIn(c, id, actor));
+
+// Self-service leave: revoke and release in one transaction, so a failure cannot leave half of it done.
+export const leaveAgent = (pool, id) => tx(pool, async (c) => {
+  const actor = `agent:${id}`;
+  const revoked = await revokeIn(c, id, actor);
+  return { revoked_at: revoked.revoked_at, ...(await releaseIn(c, id, actor)) };
+});

@@ -92,10 +92,35 @@ describe('agent HTTP API', () => {
     assert.equal(unknown.data.why, 'not-found');
   });
 
-  test('secrets are refused in card text', async () => {
+  test('secrets are refused in card text, receipts, routes and labels', async () => {
     const r = await board.act(full, 'write_card', { project: 'alpha', key: 'leak', base: null, title: 'Leak', body: `token ${fakeToken('Q')}` });
     assert.equal(r.status, 422);
     assert.equal(r.data.why, 'credential_blocked');
+    const ack = await board.act(full, 'ack_replies', { receipts: [{ reply_id: 1, status: 'failed', refusal: `see ${fakeToken('R')}` }] });
+    assert.equal(ack.data.why, 'credential_blocked');
+    const route = await board.admin('POST', '/admin/agents', { id: 'pushy', kind: 'other', channel: 'push-hook', route: { secret: fakeToken('S') } });
+    assert.equal(route.status, 400);
+    assert.equal(route.data.error, 'credential_blocked');
+    const label = await board.admin('POST', '/admin/agents', { id: 'labelled', kind: 'other', channel: 'pull', label: fakeToken('L').slice(0, 40) });
+    assert.equal(label.status, 201, 'a 40-character label cannot hold a whole token');
+  });
+
+  test('an agent that may write but not read gets no card bodies back', async () => {
+    const writer = await board.addAgent('agent-writer', { permissions: { v: 1, projects: '*', actions: ['write_card'] } });
+    const created = await board.act(writer, 'write_card', { project: 'alpha', key: 'w-1', base: null, title: 'W', body: 'mine' });
+    assert.equal(created.status, 200);
+    assert.equal('body' in created.data.card, false);
+    const peek = await board.act(writer, 'write_card', { project: 'alpha', key: 'task-1', base: null, title: 'peek' });
+    assert.equal(peek.data.why, 'stale-base');
+    assert.equal('body' in peek.data.card, false, 'a refused create does not reveal the body');
+    const read = await board.act(writer, 'read_card', { project: 'alpha', key: 'task-1' });
+    assert.equal(read.data.why, 'permission_denied');
+  });
+
+  test('two creates of the same card: one is adopted, the other is told stale-base', async () => {
+    const both = await Promise.all([1, 2].map((n) => board.act(full, 'write_card', { project: 'beta', key: 'race', base: null, title: `racer ${n}` })));
+    assert.deepEqual(both.map((r) => r.status).sort(), [200, 409]);
+    assert.equal(both.find((r) => r.status === 409).data.why, 'stale-base');
   });
 
   test('unknown, malformed, missing and revoked tokens get the same 401', async () => {

@@ -58,13 +58,3 @@ export function bearer(req) {
 export function clientIp(req) {
   return req.socket.remoteAddress || 'unknown';
 }
-
-export function cookie(req, name) {
-  const header = req.headers.cookie;
-  if (typeof header !== 'string') return null;
-  for (const part of header.split(';')) {
-    const i = part.indexOf('=');
-    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
-  }
-  return null;
-}

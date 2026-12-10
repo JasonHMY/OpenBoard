@@ -117,8 +117,9 @@ On this machine, as the installing agent:
 ```
 
 - Success: it prints a one-time `board join …` command with a code that expires in 60 minutes. Exit code: `0`.
-- Give that command to the other agent. It runs it from its own checkout of this repository, with its own `--id`, `--kind` and `--entry`. Success: `Agent <id> added.` Exit code: `0`.
+- Give that command to the other agent. It runs it from this checkout (same machine) or from its own copy of this repository (another machine), with its own `--id`, `--kind` and `--entry`. Success: `Agent <id> added.` Exit code: `0`.
 - On this same machine you can also simply run `./bin/board agent add <other-id> --kind <kind> --entry <its file>` for it.
+- An agent that joined can leave on its own: `./bin/board leave --as <its-id>` revokes its token, hands its cards back and undoes its files. Exit code: `0`.
 
 ## Full check: the gate drill
 

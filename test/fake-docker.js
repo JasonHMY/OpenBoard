@@ -39,7 +39,7 @@ function compose(rest) {
     }
   }
   if (more[i] !== 'cli') return fail(`fake docker: unexpected service ${more[i]}`);
-  if (env.BOARD_URL === 'http://app:8080' && process.env.FAKE_DOCKER_APP_URL) env.BOARD_URL = process.env.FAKE_DOCKER_APP_URL;
+  if (env.BOARD_LOCAL_URL === 'http://app:8080' && process.env.FAKE_DOCKER_APP_URL) env.BOARD_LOCAL_URL = process.env.FAKE_DOCKER_APP_URL;
   const r = spawnSync(process.execPath, [path.join(projectDir, 'src', 'cli.js'), ...more.slice(i + 1)], { env, cwd, stdio: 'inherit' });
   return r.status ?? 1;
 }

@@ -24,7 +24,7 @@ mkdir "$tmp/sock"
 port=$(node -e "const s = require('node:net').createServer(); s.listen(0, '127.0.0.1', () => { console.log(s.address().port); s.close(); });")
 "$pg_bin/initdb" -D "$tmp/data" -A trust -U postgres --no-locale -E UTF8 >"$tmp/initdb.log"
 "$pg_bin/pg_ctl" -D "$tmp/data" -l "$tmp/pg.log" -o "-c listen_addresses='' -k $tmp/sock -p $port" -w start >/dev/null
-printf 'test-local: postgres %s, node %s\n' "$("$pg_bin/postgres" --version | awk '{print $NF}')" "$(node --version)"
+printf 'test-local: postgres %s, node %s\n' "$("$pg_bin/postgres" --version | awk '{print $3}')" "$(node --version)"
 
 export WBCORE_TEST_PG="postgres://postgres@localhost:$port/postgres?host=$tmp/sock"
 export WBCORE_TEST_TMP="$tmp"

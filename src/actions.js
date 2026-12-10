@@ -18,6 +18,16 @@ export class Rejection extends Error {
   }
 }
 
+// Thrown when the agent was revoked while its request was in flight. Answered exactly like any bad token.
+export class Revoked extends Error {}
+
+// Every write first takes a shared lock on the agent's row. Revocation takes an exclusive lock on the same row,
+// so a write either finishes before the revocation (and the release step then sees it) or fails here.
+async function lockLiveAgent(c, id) {
+  const { rows } = await c.query('select 1 from agents where id = $1 and revoked_at is null for share', [id]);
+  if (!rows.length) throw new Revoked('agent revoked');
+}
+
 const HTTP_STATUS = Object.freeze({
   'invalid-input': 400,
   permission_denied: 403,
@@ -159,7 +169,7 @@ function baseVersion(baseKey, project, key, base) {
   return expected.length === given.length && crypto.timingSafeEqual(expected, given) ? version : null;
 }
 
-function cardOut(baseKey, project, row) {
+function cardOut(baseKey, project, row, { body = true } = {}) {
   const card = {
     project,
     key: row.key,
@@ -172,7 +182,7 @@ function cardOut(baseKey, project, row) {
     updated_at: row.updated_at,
     updated_by: row.updated_by,
   };
-  if (row.body !== undefined) card.body = row.body;
+  if (body && row.body !== undefined) card.body = row.body;
   return card;
 }
 
@@ -227,28 +237,34 @@ async function writeCard({ pool, agent, baseKey }, input) {
   const body = optionalString(input, 'body', LIMITS.body, true);
   blockCredentials(title, body);
   const actor = `agent:${agent.id}`;
+  // An agent allowed to write but not to read gets cards back without their bodies.
+  const shown = { body: allows(agent.permissions?.actions, 'read_card') };
+  const COLS = 'key, title, state, body, holder, version, created_at, updated_at, updated_by';
   return tx(pool, async (c) => {
-    const current = await c.query(
-      `select key, title, state, body, holder, version, created_at, updated_at, updated_by
-       from cards where project_id = $1 and key = $2 for update`,
-      [project.id, key],
-    );
+    await lockLiveAgent(c, agent.id);
+    const current = await c.query(`select ${COLS} from cards where project_id = $1 and key = $2 for update`, [project.id, key]);
     const now = current.rows[0];
     let rows;
     if (input.base === null) {
-      if (now) throw stale(baseKey, project.name, now, 'The card already exists');
+      if (now) throw stale(baseKey, project.name, now, 'The card already exists', shown);
       if (!title) throw new Rejection('invalid-input', 'A new card needs a title');
       ({ rows } = await c.query(
         `insert into cards (project_id, key, title, state, body, holder, version, updated_by)
          values ($1, $2, $3, $4, $5, $6, 1, $7)
-         returning key, title, state, body, holder, version, created_at, updated_at, updated_by`,
+         on conflict (project_id, key) do nothing
+         returning ${COLS}`,
         [project.id, key, title, state ?? 'todo', body ?? '', agent.id, actor],
       ));
+      if (!rows.length) {
+        // Another writer created it between our read and our insert.
+        const raced = await c.query(`select ${COLS} from cards where project_id = $1 and key = $2`, [project.id, key]);
+        throw stale(baseKey, project.name, raced.rows[0], 'The card already exists', shown);
+      }
     } else {
       const version = baseVersion(baseKey, project.name, key, input.base);
       if (version === null) throw new Rejection('invalid-input', 'base is not a write_base from this board; read the card again');
       if (!now) throw new Rejection('not-found', `No card ${key} in ${project.name}; write with base null to create it`);
-      if (now.version !== version) throw stale(baseKey, project.name, now, `The card is at version ${now.version}, not ${version}`);
+      if (now.version !== version) throw stale(baseKey, project.name, now, `The card is at version ${now.version}, not ${version}`, shown);
       ({ rows } = await c.query(
         `update cards set title = coalesce($3, title), state = coalesce($4, state), body = coalesce($5, body),
            holder = $6, version = version + 1, updated_at = now(), updated_by = $7
@@ -265,12 +281,12 @@ async function writeCard({ pool, agent, baseKey }, input) {
       target: key,
       detail: { version: card.version, state: card.state, title: card.title, body: card.body },
     });
-    return { ok: true, status: 'adopted', card };
+    return { ok: true, status: 'adopted', card: cardOut(baseKey, project.name, rows[0], shown) };
   });
 }
 
-function stale(baseKey, project, row, reason) {
-  return new Rejection('stale-base', `${reason}; read it again, merge and retry`, { retryable: true, card: cardOut(baseKey, project, row) });
+function stale(baseKey, project, row, reason, shown) {
+  return new Rejection('stale-base', `${reason}; read it again, merge and retry`, { retryable: true, card: cardOut(baseKey, project, row, shown) });
 }
 
 async function askOwner({ pool, agent }, input) {
@@ -287,6 +303,7 @@ async function askOwner({ pool, agent }, input) {
   }
   blockCredentials(question, ...(options ?? []));
   return tx(pool, async (c) => {
+    await lockLiveAgent(c, agent.id);
     if (key) {
       const found = await c.query('select 1 from cards where project_id = $1 and key = $2', [project.id, key]);
       if (!found.rows.length) throw new Rejection('not-found', `No card ${key} in ${project.name}`);
@@ -311,22 +328,25 @@ async function askOwner({ pool, agent }, input) {
 async function fetchReplies({ pool, agent }, input) {
   const after = optionalInt(input, 'after', 0, Number.MAX_SAFE_INTEGER) ?? 0;
   const limit = optionalInt(input, 'limit', 1, 20) ?? 20;
-  const { rows } = await pool.query(
-    `with picked as (
-       select id from messages
-       where agent_id = $1 and kind = 'reply' and acked_at is null and withdrawn_at is null and id > $2
-       order by id limit $3
-     ), marked as (
-       update messages m set fetched_at = coalesce(m.fetched_at, now())
-       from picked where m.id = picked.id
-       returning m.*
-     )
-     select r.id, r.question_id, q.body as question, p.name as project, r.card_key, r.reply_kind, r.body,
-            r.created_at, r.fetched_at
-     from marked r join messages q on q.id = r.question_id join projects p on p.id = r.project_id
-     order by r.id`,
-    [agent.id, after, limit],
-  );
+  const { rows } = await tx(pool, async (c) => {
+    await lockLiveAgent(c, agent.id);
+    return c.query(
+      `with picked as (
+         select id from messages
+         where agent_id = $1 and kind = 'reply' and acked_at is null and withdrawn_at is null and id > $2
+         order by id limit $3
+       ), marked as (
+         update messages m set fetched_at = coalesce(m.fetched_at, now())
+         from picked where m.id = picked.id
+         returning m.*
+       )
+       select r.id, r.question_id, q.body as question, p.name as project, r.card_key, r.reply_kind, r.body,
+              r.created_at, r.fetched_at
+       from marked r join messages q on q.id = r.question_id join projects p on p.id = r.project_id
+       order by r.id`,
+      [agent.id, after, limit],
+    );
+  });
   const replies = rows
     .filter((r) => allows(agent.permissions?.projects, r.project))
     .map((r) => ({
@@ -361,8 +381,10 @@ async function ackReplies({ pool, agent }, input) {
     if (r.refusal !== undefined && (typeof r.refusal !== 'string' || r.refusal.length > LIMITS.refusal)) {
       throw new Rejection('invalid-input', `refusal must be a string up to ${LIMITS.refusal} characters`);
     }
+    blockCredentials(r.refusal);
   }
   return tx(pool, async (c) => {
+    await lockLiveAgent(c, agent.id);
     const out = [];
     for (const r of receipts) {
       const updated = await c.query(

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   agentsDir, beginEntry, boardHome, defaultEntryPath, entryBlock, finishEntry, insertBlock, machineName, manifestPath,
-  mask, newManifest, readManifest, readToken, scanForId, tokenPath, undoManifest, writeStandalone,
+  mask, newManifest, readManifest, readToken, scanForId, scanForToken, step, tokenPath, undoManifest, writeStandalone,
   writeToken,
 } from './install.js';
 
@@ -72,14 +72,34 @@ export function settings(env = process.env) {
   const root = env.BOARD_ROOT || path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
   const dotenv = parseDotenv(path.join(root, '.env'));
   const publicUrl = (env.BOARD_PUBLIC_URL || dotenv.BOARD_PUBLIC_URL || `http://127.0.0.1:${dotenv.BOARD_PORT || 8080}`).replace(/\/+$/, '');
+  // BOARD_LOCAL_URL is set by bin/board when the CLI runs inside the app image: there, 127.0.0.1 is the container.
+  const localUrl = env.BOARD_LOCAL_URL ? env.BOARD_LOCAL_URL.replace(/\/+$/, '') : null;
   return {
     root,
     publicUrl,
-    url: (env.BOARD_URL || publicUrl).replace(/\/+$/, ''),
+    localUrl,
+    url: (env.BOARD_URL || localUrl || publicUrl).replace(/\/+$/, ''),
     adminKey: env.BOARD_ADMIN_KEY || dotenv.BOARD_ADMIN_KEY || null,
     home: boardHome(env),
     env,
   };
+}
+
+// A board address meant for this machine, made reachable from where the CLI runs.
+function reach(s, url) {
+  const clean = String(url).replace(/\/+$/, '');
+  if (!s.localUrl) return clean;
+  try {
+    if (['127.0.0.1', 'localhost', '[::1]'].includes(new URL(clean).hostname)) return s.localUrl;
+  } catch { /* not a URL; leave it to fetch to complain */ }
+  return clean;
+}
+
+// An agent that joined from elsewhere keeps its board's address in its manifest.
+function forAgent(s, id) {
+  if (!id || s.env.BOARD_URL) return s;
+  const m = readManifest(s.home, id);
+  return m?.board_url ? { ...s, url: reach(s, m.board_url) } : s;
 }
 
 async function call(s, method, pathname, { token, admin = false, body } = {}) {
@@ -123,7 +143,7 @@ function agentToken(s, id) {
 
 // Agent actions print the board's JSON answer. Exit 0 when adopted or read, 1 when refused.
 async function action(s, id, name, input) {
-  const r = await call(s, 'POST', `/api/v1/${name}`, { token: agentToken(s, id), body: input });
+  const r = await call(forAgent(s, id), 'POST', `/api/v1/${name}`, { token: agentToken(s, id), body: input });
   json(r.data);
   if (r.status === 200) return 0;
   return r.status === 429 || r.status >= 500 ? 2 : 1;
@@ -162,6 +182,7 @@ async function installAgent(s, id, opts, register) {
   if (readManifest(s.home, id)) throw new CliError(1, `${id} is already installed on this machine (${manifestPath(s.home, id)}). Remove it first.`);
   if (opts.entry === true) throw new CliError(2, '--entry needs a file path');
   const manifest = newManifest(id, s.env);
+  if (opts.boardUrl) manifest.board_url = opts.boardUrl;
   const site = beginEntry(s.home, manifest, { type: 'site_agent_row', target: `agents/${id}` });
   let registered;
   try {
@@ -176,16 +197,14 @@ async function installAgent(s, id, opts, register) {
     const block = entryBlock(id, entryLines(s, id, publicUrl));
     if (opts.entry) {
       const file = path.resolve(opts.entry);
-      const e = beginEntry(s.home, manifest, { type: 'marker_block', path: file, marker: `wb-agent:${id}` });
-      finishEntry(s.home, manifest, e, insertBlock(file, id, block));
+      step(s.home, manifest, { type: 'marker_block', path: file, marker: `wb-agent:${id}` }, () => insertBlock(file, id, block));
     } else {
       const file = defaultEntryPath(s.home, id);
-      const e = beginEntry(s.home, manifest, { type: 'file_created', path: file });
-      finishEntry(s.home, manifest, e, writeStandalone(file, block));
+      step(s.home, manifest, { type: 'file_created', path: file }, () => writeStandalone(file, block));
     }
-    const secret = beginEntry(s.home, manifest, { type: 'secret_ref', path: tokenPath(s.home, id), key: null });
-    writeToken(s.home, id, token);
-    finishEntry(s.home, manifest, secret);
+    step(s.home, manifest, { type: 'secret_ref', path: tokenPath(s.home, id), key: null }, () => {
+      writeToken(s.home, id, token);
+    });
     const projects = await call(s, 'POST', '/api/v1/list_projects', { token, body: {} });
     if (projects.status !== 200) throw new Error(`smoke test list_projects answered ${projects.status}`);
     const first = projects.data.projects[0]?.name;
@@ -241,8 +260,12 @@ async function join(s, flags) {
   for (const f of ['code', 'id', 'kind']) {
     if (!flags[f] || flags[f] === true) throw new CliError(2, 'usage: board join --code <invite> --id <id> --kind <kind> [--channel pull] [--url <board url>] [--entry <file>]');
   }
-  if (flags.url) s = { ...s, url: String(flags.url).replace(/\/+$/, ''), publicUrl: String(flags.url).replace(/\/+$/, '') };
-  return installAgent(s, flags.id, flags, async () => {
+  let boardUrl;
+  if (flags.url) {
+    boardUrl = String(flags.url).replace(/\/+$/, '');
+    s = { ...s, url: reach(s, boardUrl), publicUrl: boardUrl };
+  }
+  return installAgent(s, flags.id, { ...flags, boardUrl }, async () => {
     const r = await call(s, 'POST', '/api/v1/join', {
       body: { code: flags.code, id: flags.id, kind: flags.kind, channel: flags.channel ?? 'pull', route: routeFrom(flags), label: flags.label },
     });
@@ -266,7 +289,7 @@ async function agentRemove(s, id, flags) {
   let serverManifest = null;
   let tokenState;
   if (flags.local && fs.existsSync(tokenPath(s.home, id))) {
-    const probe = await call(s, 'POST', '/api/v1/list_projects', { token: agentToken(s, id), body: {} });
+    const probe = await call(forAgent(s, id), 'POST', '/api/v1/list_projects', { token: agentToken(s, id), body: {} });
     tokenState = probe.status === 401 ? 'revoked' : 'live';
     out(tokenState === 'revoked'
       ? '1. The board already refuses this token (401).'
@@ -314,7 +337,7 @@ async function agentRemove(s, id, flags) {
 async function leave(s, id, flags) {
   checkId(id, 'usage: board leave --as <id>');
   const token = agentToken(s, id);
-  const r = await call(s, 'POST', '/api/v1/me/leave', { token, body: {} });
+  const r = await call(forAgent(s, id), 'POST', '/api/v1/me/leave', { token, body: {} });
   if (r.status === 200) out(`Left the board: token revoked, ${r.data.cards_handed_back} unfinished cards handed back.`);
   else if (r.status === 401) out('The token was already revoked.');
   else must(r, 'Leaving the board');
@@ -327,6 +350,7 @@ async function doctor(s, id, flags = {}) {
   const hits = [];
   const unreadable = [];
   let serverManifest = null;
+  let tokenSha256 = null;
   if (!s.adminKey) {
     if (flags.tokenState === 'live') hits.push(`board: the token of ${id} still works`);
     else if (flags.tokenState !== 'revoked') unreadable.push('the board (no admin key on this machine)');
@@ -336,6 +360,7 @@ async function doctor(s, id, flags = {}) {
       if (r.status === 200) {
         const a = r.data.agent;
         serverManifest = a.manifest;
+        tokenSha256 = a.token_sha256;
         if (!a.revoked_at) hits.push(`board: ${id} is registered and its token works`);
         if (a.unfinished_cards) hits.push(`board: ${a.unfinished_cards} unfinished cards still held by ${id}`);
         if (a.undelivered_replies) hits.push(`board: ${a.undelivered_replies} owner replies still queued for ${id}`);
@@ -358,6 +383,12 @@ async function doctor(s, id, flags = {}) {
   const paths = new Set([s.home, ...files]);
   for (const h of [...scanForId([s.home], id), ...scanForId([...files], id, { filesOnly: true })]) {
     hits.push(`file: ${h.path}${h.line ? `:${h.line}` : ''} (${h.why ?? 'mentions the id'})${h.excerpt ? `  ${h.excerpt}` : ''}`);
+  }
+  // A copy of the token in a file that does not name the agent (for example an MCP client config).
+  if (tokenSha256) {
+    for (const file of scanForToken([s.home, ...[...files].filter((f) => !fs.existsSync(f) || fs.lstatSync(f).isFile())], tokenSha256)) {
+      hits.push(`file: ${file} (holds this agent's token)`);
+    }
   }
   for (const h of hits) out(`   HIT ${h}`);
   for (const u of unreadable) out(`   CANNOT CHECK ${u}`);
@@ -539,7 +570,7 @@ export async function main(argv, env = process.env) {
     case '_uninstall-agents':
       return uninstallAgents(s, flags);
     case 'whoami': {
-      const r = await call(s, 'GET', '/api/v1/me', { token: agentToken(s, as) });
+      const r = await call(forAgent(s, as), 'GET', '/api/v1/me', { token: agentToken(s, as) });
       json(r.data);
       return r.status === 200 ? 0 : 1;
     }

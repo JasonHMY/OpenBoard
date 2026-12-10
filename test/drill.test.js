@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { REPO, startBoard, tempDir } from './helpers.js';
+import { REPO, freePort, run, startBoard, tempDir } from './helpers.js';
 
 // The gate drill, through bin/board exactly as an agent runs it, in a fresh copy of the repository.
 const ORIGINAL_AGENTS_MD = '# Sample project\n\nKeep tests green.\n';
@@ -31,57 +31,55 @@ describe('gate drill through bin/board', () => {
   let proj;
   let dockerLog;
   let env;
-  const board_ = (args, extra = {}) => {
-    const r = spawnSync(path.join(checkout, 'bin', 'board'), args, { cwd: proj, env: { ...env, ...extra }, encoding: 'utf8' });
-    return { code: r.status, out: r.stdout, err: r.stderr, all: r.stdout + r.stderr };
-  };
+  const board_ = (args, extra = {}) => run(path.join(checkout, 'bin', 'board'), args, { cwd: proj, env: { ...env, ...extra } });
   const json = (r) => JSON.parse(r.out);
   const boardHome = () => path.join(home, '.config', 'workboard-core');
 
+  let setup;
   before(async () => {
-    board = await startBoard();
     checkout = tempDir('checkout');
     for (const item of ['bin', 'src', 'public', 'schema.sql', 'package.json', 'docker-compose.yml', 'Dockerfile']) {
       fs.cpSync(path.join(REPO, item), path.join(checkout, item), { recursive: true });
     }
     fs.symlinkSync(path.join(REPO, 'node_modules'), path.join(checkout, 'node_modules'));
-    fs.writeFileSync(path.join(checkout, '.env'), [
-      'POSTGRES_PASSWORD=unused-in-this-test',
-      `BOARD_ADMIN_KEY=${board.adminKey}`,
-      `BOARD_PORT=${new URL(board.base).port}`,
-      `BOARD_PUBLIC_URL=${board.base}`,
-      'BOARD_TZ=UTC',
-      '',
-    ].join('\n'), { mode: 0o600 });
     home = tempDir('home');
     proj = path.join(home, 'sample-project');
     fs.mkdirSync(proj);
     fs.writeFileSync(path.join(proj, 'AGENTS.md'), ORIGINAL_AGENTS_MD);
     dockerLog = path.join(home, '..', `${path.basename(home)}-docker.log`);
+    const port = await freePort();
     env = {
       PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
       HOME: home,
       BOARD_DOCKER: path.join(REPO, 'test', 'fake-docker.js'),
       FAKE_DOCKER_LOG: dockerLog,
-      FAKE_DOCKER_APP_URL: board.base,
+      FAKE_DOCKER_APP_URL: `http://127.0.0.1:${port}`,
       BOARD_SCAN_DIRS: home,
     };
+    // `board setup` writes .env; the board under test then runs with the admin key it chose.
+    setup = await board_(['setup', '--port', String(port)]);
+    const dotenv = Object.fromEntries(fs.readFileSync(path.join(checkout, '.env'), 'utf8').split('\n')
+      .filter((l) => /^[A-Z_]+=/.test(l)).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+    board = await startBoard({ BOARD_ADMIN_KEY: dotenv.BOARD_ADMIN_KEY, BOARD_PORT: String(port), BOARD_PUBLIC_URL: dotenv.BOARD_PUBLIC_URL });
   });
   after(() => board.close());
 
   let tokenA;
 
   test('1. install from zero to the first card', async () => {
-    const setup = board_(['setup']);
     assert.equal(setup.code, 0, setup.all);
-    assert.match(setup.out, /Kept the existing/);
-    assert.ok(fs.existsSync(path.join(boardHome(), 'install.env')));
+    assert.match(setup.out, /Wrote .*\.env \(mode 600\)/);
+    assert.equal(fs.statSync(path.join(checkout, '.env')).mode & 0o777, 0o600);
+    assert.match(fs.readFileSync(path.join(boardHome(), 'install.env'), 'utf8'), /ENV_CREATED=yes/);
+    const again = await board_(['setup']);
+    assert.equal(again.code, 0, again.all);
+    assert.match(again.out, /Kept the existing/);
 
-    const doctor = board_(['doctor']);
+    const doctor = await board_(['doctor']);
     assert.equal(doctor.code, 0, doctor.all);
     assert.match(doctor.out, /ok {4}the board is running and healthy/);
 
-    const init = board_(['init']);
+    const init = await board_(['init']);
     assert.equal(init.code, 0, init.all);
     const link = init.out.split('\n').find((l) => l.includes('/login#t='));
     assert.ok(link, init.out);
@@ -90,8 +88,9 @@ describe('gate drill through bin/board', () => {
       body: JSON.stringify({ token: new URL(link).hash.slice(3) }),
     });
     assert.equal(login.status, 200);
+    assert.match((await login.json()).session, /^wbs_/);
 
-    const add = board_(['agent', 'add', 'agent-a', '--kind', 'claude-code', '--entry', 'AGENTS.md']);
+    const add = await board_(['agent', 'add', 'agent-a', '--kind', 'claude-code', '--entry', 'AGENTS.md']);
     assert.equal(add.code, 0, add.all);
     const tokenFile = path.join(boardHome(), 'agents', 'wb-agent.agent-a.token');
     assert.equal(fs.statSync(tokenFile).mode & 0o777, 0o600);
@@ -104,34 +103,34 @@ describe('gate drill through bin/board', () => {
     assert.match(agentsMd, /<!-- wb-agent:agent-a begin -->/);
     assert.equal(agentsMd.includes(tokenA), false);
 
-    const write = board_(['--as', 'agent-a', 'card', 'write', 'general', 'first-card', '--base', 'new', '--title', 'First card', '--state', 'doing']);
+    const write = await board_(['--as', 'agent-a', 'card', 'write', 'general', 'first-card', '--base', 'new', '--title', 'First card', '--state', 'doing']);
     assert.equal(write.code, 0, write.all);
     assert.equal(json(write).status, 'adopted');
-    const read = board_(['--as', 'agent-a', 'card', 'read', 'general', 'first-card']);
+    const read = await board_(['--as', 'agent-a', 'card', 'read', 'general', 'first-card']);
     assert.equal(read.code, 0, read.all);
     assert.equal(json(read).card.title, 'First card');
     assert.equal(json(read).card.version, 1);
 
-    const stale = board_(['--as', 'agent-a', 'card', 'write', 'general', 'first-card', '--base', 'new', '--title', 'dup']);
+    const stale = await board_(['--as', 'agent-a', 'card', 'write', 'general', 'first-card', '--base', 'new', '--title', 'dup']);
     assert.equal(stale.code, 1);
     assert.equal(json(stale).why, 'stale-base');
   });
 
   test('2. add a second agent, then remove the first', async () => {
-    const addB = board_(['agent', 'add', 'agent-b', '--kind', 'codex']);
+    const addB = await board_(['agent', 'add', 'agent-b', '--kind', 'codex']);
     assert.equal(addB.code, 0, addB.all);
     assert.ok(fs.existsSync(path.join(boardHome(), 'agents', 'wb-agent.agent-b.md')));
 
-    const ask = board_(['--as', 'agent-a', 'ask', 'general', 'Should I continue?', '--card', 'first-card']);
+    const ask = await board_(['--as', 'agent-a', 'ask', 'general', 'Should I continue?', '--card', 'first-card']);
     assert.equal(ask.code, 0, ask.all);
     const owner = await board.owner();
     const asked = await owner('POST', '/owner/reply', { question_id: json(ask).question.id, text: 'Yes, go on.' });
     assert.equal(asked.status, 200);
 
-    const list = board_(['agent', 'list', '--json']);
+    const list = await board_(['agent', 'list', '--json']);
     assert.deepEqual(Object.keys(json(list)[0]).sort(), ['channel', 'id', 'kind', 'label', 'last_seen_at', 'revoked_at']);
 
-    const remove = board_(['agent', 'remove', 'agent-a']);
+    const remove = await board_(['agent', 'remove', 'agent-a']);
     assert.equal(remove.code, 0, remove.all);
     assert.match(remove.out, /1\. Token revoked/);
     assert.match(remove.out, /Checked: the token now gets 401/);
@@ -154,45 +153,73 @@ describe('gate drill through bin/board', () => {
   });
 
   test('3. the remaining agent still writes cards and receives owner replies', async () => {
-    const write = board_(['--as', 'agent-b', 'card', 'write', 'general', 'second-card', '--base', 'new', '--title', 'Second card']);
+    const write = await board_(['--as', 'agent-b', 'card', 'write', 'general', 'second-card', '--base', 'new', '--title', 'Second card']);
     assert.equal(write.code, 0, write.all);
-    const read = json(board_(['--as', 'agent-b', 'card', 'read', 'general', 'first-card']));
-    const takeOver = board_(['--as', 'agent-b', 'card', 'write', 'general', 'first-card', '--base', read.card.write_base, '--state', 'done']);
+    const read = json(await board_(['--as', 'agent-b', 'card', 'read', 'general', 'first-card']));
+    const takeOver = await board_(['--as', 'agent-b', 'card', 'write', 'general', 'first-card', '--base', read.card.write_base, '--state', 'done']);
     assert.equal(takeOver.code, 0, takeOver.all);
 
-    const ask = board_(['--as', 'agent-b', 'ask', 'general', 'Merge now?', '--option', 'yes', '--option', 'later']);
+    const ask = await board_(['--as', 'agent-b', 'ask', 'general', 'Merge now?', '--option', 'yes', '--option', 'later']);
     assert.equal(ask.code, 0, ask.all);
-    const open = board_(['questions']);
+    const open = await board_(['questions']);
     assert.equal(open.code, 0, open.all);
     assert.match(open.out, new RegExp(`#${json(ask).question.id} from agent-b`));
-    const answer = board_(['reply', String(json(ask).question.id), '--option', 'later']);
+    const answer = await board_(['reply', String(json(ask).question.id), '--option', 'later']);
     assert.equal(answer.code, 0, answer.all);
-    const replies = board_(['--as', 'agent-b', 'replies']);
+    const replies = await board_(['--as', 'agent-b', 'replies']);
     assert.equal(replies.code, 0, replies.all);
     const got = json(replies).replies;
     assert.equal(got.length, 1);
     assert.equal(got[0].text, 'later');
-    const ack = board_(['--as', 'agent-b', 'ack', String(got[0].reply_id)]);
+    const ack = await board_(['--as', 'agent-b', 'ack', String(got[0].reply_id)]);
     assert.equal(ack.code, 0, ack.all);
     assert.equal(json(ack).receipts[0].status, 'delivered');
-    assert.equal(json(board_(['--as', 'agent-b', 'replies'])).replies.length, 0);
+    assert.equal(json(await board_(['--as', 'agent-b', 'replies'])).replies.length, 0);
 
-    const viaDocker = board_(['--as', 'agent-b', 'projects'], { BOARD_USE_DOCKER: '1' });
+    const viaDocker = await board_(['--as', 'agent-b', 'projects'], { BOARD_USE_DOCKER: '1' });
     assert.equal(viaDocker.code, 0, viaDocker.all);
     assert.deepEqual(json(viaDocker).projects.map((p) => p.name), ['general']);
   });
 
-  test('4. doctor <removed> gives zero hits; nothing on the machine names it', () => {
-    const doctor = board_(['doctor', 'agent-a']);
+  test('3b. another agent joins by invitation through the container CLI, then leaves', async () => {
+    const docker = { BOARD_USE_DOCKER: '1' };
+    const inv = await board_(['invite'], docker);
+    assert.equal(inv.code, 0, inv.all);
+    const joinLine = inv.out.split('\n').find((l) => l.includes('board join'));
+    const code = /--code (wbi_[A-Za-z0-9_-]{43})/.exec(joinLine)[1];
+    const url = /--url (\S+)/.exec(joinLine)[1];
+    assert.equal(url, board.base, 'the printed address is the one the owner uses');
+    const joined = await board_(['join', '--url', url, '--code', code, '--id', 'agent-c', '--kind', 'other'], docker);
+    assert.equal(joined.code, 0, joined.all);
+    const projects = await board_(['--as', 'agent-c', 'projects'], docker);
+    assert.equal(projects.code, 0, projects.all);
+    const left = await board_(['leave', '--as', 'agent-c'], docker);
+    assert.equal(left.code, 0, left.all);
+    assert.deepEqual(grepTree(home, 'agent-c'), []);
+  });
+
+  test('4a. doctor --deep finds a token pasted into a client config', async () => {
+    const config = path.join(home, '.claude.json');
+    const token = fs.readFileSync(path.join(boardHome(), 'agents', 'wb-agent.agent-b.token'), 'utf8').trim();
+    fs.writeFileSync(config, JSON.stringify({ mcpServers: { board: { headers: { Authorization: `Bearer ${token}` } } } }));
+    const deep = await board_(['doctor', 'agent-b', '--deep']);
+    assert.equal(deep.code, 1);
+    assert.match(deep.out, /\.claude\.json \(holds this agent's token\)/);
+    assert.equal(deep.all.includes(token), false, 'doctor never prints the token');
+    fs.unlinkSync(config);
+  });
+
+  test('4. doctor <removed> gives zero hits; nothing on the machine names it', async () => {
+    const doctor = await board_(['doctor', 'agent-a']);
     assert.equal(doctor.code, 0, doctor.all);
     assert.deepEqual(grepTree(home, 'agent-a'), []);
     assert.equal(fs.readFileSync(path.join(proj, 'AGENTS.md'), 'utf8'), ORIGINAL_AGENTS_MD, 'the entry file is back to the byte');
-    const live = board_(['doctor', 'agent-b']);
+    const live = await board_(['doctor', 'agent-b']);
     assert.equal(live.code, 1, 'an installed agent is a hit');
   });
 
-  test('5. uninstall leaves zero residue', () => {
-    const un = board_(['uninstall']);
+  test('5. uninstall leaves zero residue', async () => {
+    const un = await board_(['uninstall']);
     assert.equal(un.code, 0, un.all);
     assert.match(un.out, /Residue: 0/);
     assert.equal(fs.existsSync(boardHome()), false);
@@ -203,7 +230,35 @@ describe('gate drill through bin/board', () => {
     assert.ok(calls.some((c) => c.includes('down') && c.includes('--volumes')), 'compose down --volumes ran');
     assert.ok(calls.some((c) => c[0] === 'image' && c[1] === 'rm' && c[2] === 'workboard-core-app:local'));
     assert.ok(calls.some((c) => c[0] === 'image' && c[1] === 'rm' && c[2] === 'postgres:17-alpine'));
-    const check = board_(['uninstall', '--check']);
+    const check = await board_(['uninstall', '--check']);
     assert.equal(check.code, 0, check.all);
+  });
+});
+
+describe('uninstall keeps what was there before setup', () => {
+  test('a .env written by hand survives uninstall and is not counted as residue', () => {
+    const checkout = tempDir('checkout-own-env');
+    for (const item of ['bin', 'src', 'public', 'docker-compose.yml', 'Dockerfile', 'package.json']) {
+      fs.cpSync(path.join(REPO, item), path.join(checkout, item), { recursive: true });
+    }
+    const home = tempDir('home-own-env');
+    fs.writeFileSync(path.join(checkout, '.env'), 'BOARD_PORT=18123\n', { mode: 0o600 });
+    const env = {
+      PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+      HOME: home,
+      BOARD_DOCKER: path.join(REPO, 'test', 'fake-docker.js'),
+      FAKE_DOCKER_IMAGES: 'postgres:17-alpine',
+      BOARD_SCAN_DIRS: home,
+    };
+    const run = (args) => spawnSync(path.join(checkout, 'bin', 'board'), args, { cwd: checkout, env, encoding: 'utf8' });
+    const setup = run(['setup']);
+    assert.equal(setup.status, 0, setup.stderr);
+    assert.match(fs.readFileSync(path.join(home, '.config', 'workboard-core', 'install.env'), 'utf8'), /PREEXISTING_IMAGES=postgres:17-alpine\nENV_CREATED=no/);
+    const un = run(['uninstall']);
+    assert.equal(un.status, 0, un.stdout + un.stderr);
+    assert.match(un.stdout, /keeping .*\.env: it was there before setup/);
+    assert.match(un.stdout, /keeping postgres:17-alpine: it was here before the install/);
+    assert.match(un.stdout, /Residue: 0/);
+    assert.equal(fs.readFileSync(path.join(checkout, '.env'), 'utf8'), 'BOARD_PORT=18123\n');
   });
 });

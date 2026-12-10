@@ -3,24 +3,23 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ACTIONS, Rejection, hasAction, runAction } from './actions.js';
+import { ACTIONS, Rejection, Revoked, hasAction, runAction } from './actions.js';
 import {
-  AgentError, agentForToken, checkPermissions, createAgent, getAgent, listAgents, releaseAgent, revokeAgent,
+  AgentError, agentForToken, checkPermissions, createAgent, getAgent, leaveAgent, listAgents, releaseAgent, revokeAgent,
   setManifest, touchAgent,
 } from './agents.js';
 import { loadConfig } from './config.js';
 import { audit, createPool, migrate, tx } from './db.js';
-import { HttpError, SECURITY_HEADERS, bearer, clientIp, cookie, readJson, send } from './http.js';
+import { HttpError, SECURITY_HEADERS, bearer, clientIp, readJson, send } from './http.js';
 import { handleMcpMessage, parseError } from './mcp.js';
 import {
   consumeInvite, consumeLoginLink, createInvite, endAllSessions, endSession, mintLoginLink, sessionValid,
 } from './owner-tokens.js';
 import { RateLimiter } from './ratelimit.js';
-import { sameSecret } from './secrets.js';
+import { redact, sameSecret } from './secrets.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
-const SESSION_COOKIE = 'wb_session';
 const CREDENTIAL = /wb[alsi]_[A-Za-z0-9_-]{43}/;
 const BAD_TOKEN = { error: 'bad_token' };
 const BAD_TOKEN_HEADERS = { 'www-authenticate': 'Bearer error="invalid_token"' };
@@ -48,9 +47,9 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     login: new RateLimiter({ limit: 10 }),
     owner: new RateLimiter({ limit: 600 }),
   };
-  const pagePort = new URL(config.publicUrl).port || (config.secureCookies ? '443' : '80');
+  const pagePort = new URL(config.publicUrl).port || (config.https ? '443' : '80');
   const pageHosts = new Set([new URL(config.publicUrl).host, `127.0.0.1:${pagePort}`, `localhost:${pagePort}`, `[::1]:${pagePort}`]);
-  const pageOrigins = new Set([...pageHosts].map((h) => `${config.secureCookies ? 'https' : 'http'}://${h}`).concat(config.publicOrigin));
+  const pageOrigins = new Set([...pageHosts].map((h) => `${config.https ? 'https' : 'http'}://${h}`).concat(config.publicOrigin));
 
   async function route(req, res) {
     const url = new URL(req.url, 'http://board.invalid');
@@ -72,10 +71,14 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
   }
 
   // Contract section 3: unknown, malformed and revoked tokens all get the same 401.
+  // An address that keeps sending bad tokens is turned away before the database is asked.
   async function authAgent(req) {
+    const ip = clientIp(req);
+    const blocked = limits.badAuth.peek(ip);
+    if (blocked) throw new HttpError(429, { error: 'rate_limited' }, { 'retry-after': String(blocked) });
     const agent = await agentForToken(pool, bearer(req));
     if (!agent) {
-      const wait = limits.badAuth.take(clientIp(req));
+      const wait = limits.badAuth.take(ip);
       if (wait) throw new HttpError(429, { error: 'rate_limited' }, { 'retry-after': String(wait) });
       throw new HttpError(401, BAD_TOKEN, BAD_TOKEN_HEADERS);
     }
@@ -134,10 +137,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     }
     if (rest === 'me/leave' && req.method === 'POST') {
       const agent = await authAgent(req);
-      const actor = `agent:${agent.id}`;
-      const revoked = await revokeAgent(pool, agent.id, actor);
-      const released = await releaseAgent(pool, agent.id, actor);
-      return send(res, 200, { ok: true, revoked_at: revoked.revoked_at, ...released });
+      return send(res, 200, { ok: true, ...(await leaveAgent(pool, agent.id)) });
     }
     if (!hasAction(rest)) return send(res, 404, { error: 'not_found' });
     if (req.method !== 'POST') return send(res, 405, { error: 'method_not_allowed' }, { allow: 'POST' });
@@ -180,25 +180,23 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       const body = await readJson(req);
       const out = await consumeLoginLink(pool, config, body.token);
       if (out.error) return send(res, 403, { error: out.error });
-      return send(res, 200, { ok: true }, { 'set-cookie': sessionCookie(out.session, out.maxAge) });
+      // The page keeps the session in its own origin's storage and sends it as a header. A cookie would be sent to
+      // every port on this host name; origin storage is not.
+      return send(res, 200, { ok: true, session: out.session, expires_in: out.maxAge });
     }
     const wait = limits.owner.take(`owner:${clientIp(req)}`);
     if (wait) return send(res, 429, { error: 'rate_limited' }, { 'retry-after': String(wait) });
-    const session = cookie(req, SESSION_COOKIE);
+    const session = bearer(req);
     if (rest === 'logout' && req.method === 'POST') {
       await readJson(req);
       await endSession(pool, session);
-      return send(res, 200, { ok: true }, { 'set-cookie': sessionCookie('', 0) });
+      return send(res, 200, { ok: true });
     }
     if (!(await sessionValid(pool, session))) return send(res, 401, { error: 'login_required' });
     if (rest === 'state' && req.method === 'GET') return send(res, 200, await ownerState());
     if (rest === 'audit' && req.method === 'GET') return send(res, 200, await auditPage(url));
     if (rest === 'reply' && req.method === 'POST') return send(res, 200, await ownerReply(await readJson(req)));
     return send(res, 404, { error: 'not_found' });
-  }
-
-  function sessionCookie(value, maxAge) {
-    return `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${config.secureCookies ? '; Secure' : ''}`;
   }
 
   async function ownerState() {
@@ -364,12 +362,13 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     route(req, res).catch((err) => {
       if (res.headersSent) return res.destroy();
       if (err instanceof HttpError) return send(res, err.status, err.body, err.headers);
+      if (err instanceof Revoked) return send(res, 401, BAD_TOKEN, BAD_TOKEN_HEADERS);
       if (err instanceof AgentError) return send(res, err.status, { error: err.code, message: err.message });
       if (isDbDown(err)) return send(res, 503, { error: 'unavailable', message: 'The database is not reachable' }, { 'retry-after': '5' });
-      log(`error ${req.method} ${new URL(req.url, 'http://x').pathname}: ${err.code ?? ''} ${err.message}`);
+      log(redact(`error ${req.method} ${new URL(req.url, 'http://x').pathname}: ${err.code ?? ''} ${err.message}`));
       return send(res, 500, { error: 'internal' });
     }).finally(() => {
-      if (process.env.BOARD_LOG_REQUESTS === '1') log(`${req.method} ${new URL(req.url, 'http://x').pathname} ${res.statusCode} ${Date.now() - started}ms`);
+      if (process.env.BOARD_LOG_REQUESTS === '1') log(redact(`${req.method} ${new URL(req.url, 'http://x').pathname} ${res.statusCode} ${Date.now() - started}ms`));
     });
   });
   server.requestTimeout = 30_000;

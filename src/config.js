@@ -24,7 +24,7 @@ export function loadConfig(env = process.env) {
     host,
     publicUrl,
     publicOrigin: parsed.origin,
-    secureCookies: parsed.protocol === 'https:',
+    https: parsed.protocol === 'https:',
     adminKey,
     databaseUrl: env.DATABASE_URL,
     tz,

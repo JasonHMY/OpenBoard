@@ -35,7 +35,7 @@ describe('packaging', () => {
   test('no CJK text outside the page string table', () => {
     const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: REPO, encoding: 'utf8' })
       .split('\n').filter(Boolean).filter((f) => f !== 'public/i18n.js' && fs.existsSync(path.join(REPO, f)));
-    const cjk = /[　-〿㐀-鿿＀-￯]/;
+    const cjk = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/;
     const offenders = files.filter((f) => cjk.test(read(f)));
     assert.deepEqual(offenders, []);
   });
