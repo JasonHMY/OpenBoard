@@ -99,7 +99,17 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     const ctx = { pool, agent, baseKey, onSuccess: () => touchAgent(pool, agent.id) };
     const one = (m) => handleMcpMessage(ctx, m, VERSION);
     if (Array.isArray(body)) {
-      const out = (await Promise.all(body.map(one))).filter(Boolean);
+      // A batch costs one rate-limit slot per message and runs one message at a time.
+      if (!body.length || body.length > 20) return send(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'A batch holds 1 to 20 messages' } });
+      for (let i = 1; i < body.length; i += 1) {
+        const wait = limits.agent.take(`agent:${agent.id}`);
+        if (wait) return send(res, 429, { error: 'rate_limited' }, { 'retry-after': String(wait) });
+      }
+      const out = [];
+      for (const m of body) {
+        const answer = await one(m);
+        if (answer) out.push(answer);
+      }
       return out.length ? send(res, 200, out) : send(res, 202);
     }
     const out = await one(body);

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   agentsDir, beginEntry, boardHome, defaultEntryPath, entryBlock, finishEntry, insertBlock, machineName, manifestPath,
-  mask, newManifest, readManifest, readToken, saveManifest, scanForId, tokenPath, undoManifest, writeStandalone,
+  mask, newManifest, readManifest, readToken, scanForId, tokenPath, undoManifest, writeStandalone,
   writeToken,
 } from './install.js';
 
@@ -264,6 +264,14 @@ function checkId(id, usage) {
 async function agentRemove(s, id, flags) {
   checkId(id, 'usage: board agent remove <id> [--force] [--local]');
   let serverManifest = null;
+  let tokenState;
+  if (flags.local && fs.existsSync(tokenPath(s.home, id))) {
+    const probe = await call(s, 'POST', '/api/v1/list_projects', { token: agentToken(s, id), body: {} });
+    tokenState = probe.status === 401 ? 'revoked' : 'live';
+    out(tokenState === 'revoked'
+      ? '1. The board already refuses this token (401).'
+      : `1. WARNING: the board still accepts this token. The board's owner must run: board agent remove ${id}`);
+  }
   if (!flags.local) {
     const revoked = await admin(s, 'POST', `/admin/agents/${id}/revoke`, {});
     if (revoked.status === 404) {
@@ -283,23 +291,24 @@ async function agentRemove(s, id, flags) {
       serverManifest = must(await admin(s, 'GET', `/admin/agents/${id}`), 'Reading the agent').agent.manifest;
     }
   }
-  let manifest = readManifest(s.home, id);
-  if (!manifest && serverManifest?.entries?.length && serverManifest.machine === machineName(s.env)) {
-    manifest = serverManifest;
-    saveManifest(s.home, manifest);
-  }
+  // Only the manifest this machine wrote is ever undone. The board's copy is for reading: an agent can write it.
+  const manifest = readManifest(s.home, id);
+  const touched = [];
   if (manifest) {
     const undone = undoManifest(s.home, manifest, { force: Boolean(flags.force) });
-    for (const step of undone.steps) out(`5. Undo #${step.seq} ${step.type}${step.path ? ` ${step.path}` : ''}: ${step.note}`);
+    for (const step of undone.steps) {
+      if (step.path) touched.push(step.path);
+      out(`5. Undo #${step.seq} ${step.type}${step.path ? ` ${step.path}` : ''}: ${step.note}`);
+    }
     if (!undone.ok) throw new CliError(1, 'Stopped: fix the entry above by hand or rerun with --force, then run this command again.');
     out('6. Local manifest removed.');
-  } else if (serverManifest?.entries?.length) {
+  } else if (serverManifest?.entries?.length && serverManifest.machine !== machineName(s.env)) {
     out(`5. ${id} was installed on ${serverManifest.machine}, not here. Run there: ./bin/board agent remove ${id} --local`);
   } else {
     out('5. No install record on this machine.');
   }
   out('7. Residue check:');
-  return doctor(s, id, flags);
+  return doctor(s, id, { ...flags, tokenState, extraPaths: touched });
 }
 
 async function leave(s, id, flags) {
@@ -319,7 +328,8 @@ async function doctor(s, id, flags = {}) {
   const unreadable = [];
   let serverManifest = null;
   if (!s.adminKey) {
-    unreadable.push('the board (no admin key on this machine)');
+    if (flags.tokenState === 'live') hits.push(`board: the token of ${id} still works`);
+    else if (flags.tokenState !== 'revoked') unreadable.push('the board (no admin key on this machine)');
   } else {
     try {
       const r = await admin(s, 'GET', `/admin/agents/${id}`);
@@ -337,14 +347,16 @@ async function doctor(s, id, flags = {}) {
       unreadable.push(`the board (${e.message})`);
     }
   }
+  // Directories are walked only for the board home; every other path is read as a single file.
   const local = readManifest(s.home, id);
-  const paths = new Set([s.home]);
+  const files = new Set(flags.extraPaths ?? []);
   for (const m of [local, serverManifest]) {
     if (m && m.machine && m.machine !== machineName(s.env)) continue;
-    for (const e of m?.entries ?? []) if (e.path) paths.add(e.path);
+    for (const e of m?.entries ?? []) if (typeof e.path === 'string' && path.isAbsolute(e.path)) files.add(e.path);
   }
-  if (flags.deep) for (const f of DEEP_FILES) paths.add(path.join(s.env.HOME || '', f));
-  for (const h of scanForId([...paths], id)) {
+  if (flags.deep) for (const f of DEEP_FILES) files.add(path.join(s.env.HOME || '', f));
+  const paths = new Set([s.home, ...files]);
+  for (const h of [...scanForId([s.home], id), ...scanForId([...files], id, { filesOnly: true })]) {
     hits.push(`file: ${h.path}${h.line ? `:${h.line}` : ''} (${h.why ?? 'mentions the id'})${h.excerpt ? `  ${h.excerpt}` : ''}`);
   }
   for (const h of hits) out(`   HIT ${h}`);

@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { after, before, describe, test } from 'node:test';
+import { REPO, startBoard, tempDir } from './helpers.js';
+
+describe('invitations', () => {
+  let board;
+  before(async () => {
+    board = await startBoard();
+    await board.project('general');
+    await board.project('other');
+  });
+  after(() => board.close());
+
+  const invite = async (body = {}) => {
+    const r = await board.admin('POST', '/admin/invites', { minutes: 5, ...body });
+    assert.equal(r.status, 201);
+    assert.match(r.data.code, /^wbi_[A-Za-z0-9_-]{43}$/);
+    return r.data.code;
+  };
+  const join = (body) => fetch(`${board.base}/api/v1/join`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }).then(async (r) => ({ status: r.status, data: await r.json() }));
+
+  test('an invitation registers exactly one agent with its permissions', async () => {
+    const code = await invite({ permissions: { v: 1, projects: ['general'], actions: '*' } });
+    const bad = await join({ code, id: 'Bad Id', kind: 'codex', channel: 'pull' });
+    assert.equal(bad.status, 400);
+    const ok = await join({ code, id: 'joiner-one', kind: 'codex', channel: 'pull' });
+    assert.equal(ok.status, 201, 'a refused join does not spend the invitation');
+    assert.match(ok.data.token, /^wba_[A-Za-z0-9_-]{43}$/);
+    const again = await join({ code, id: 'joiner-two', kind: 'codex', channel: 'pull' });
+    assert.equal(again.status, 403);
+    assert.equal(again.data.error, 'invite_invalid');
+    const projects = await board.act(ok.data.token, 'list_projects');
+    assert.deepEqual(projects.data.projects.map((p) => p.name), ['general']);
+    const audit = await board.admin('GET', '/admin/audit');
+    const add = audit.data.entries.find((e) => e.action === 'agent.add' && e.target === 'joiner-one');
+    assert.equal(add.detail.via, 'invite');
+    assert.ok(audit.data.entries.some((e) => e.action === 'invite.create'));
+  });
+
+  test('an expired invitation is refused', async () => {
+    const code = await invite();
+    await board.pool.query("update owner_tokens set expires_at = now() - interval '1 second' where kind = 'invite' and used_at is null");
+    const r = await join({ code, id: 'joiner-late', kind: 'codex', channel: 'pull' });
+    assert.equal(r.status, 403);
+  });
+
+  test('a joined agent cannot store a manifest for someone else', async () => {
+    const code = await invite();
+    const { data } = await join({ code, id: 'joiner-three', kind: 'codex', channel: 'pull' });
+    const res = await fetch(`${board.base}/api/v1/me/manifest`, {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${data.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ manifest: { agent_id: 'someone-else', entries: [] } }),
+    });
+    assert.equal(res.status, 400);
+  });
+
+  test('board join and board leave on a machine without the admin key', async () => {
+    const code = await invite();
+    const home = tempDir('joiner-home');
+    const env = { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home };
+    const run = (args) => {
+      const r = spawnSync(path.join(REPO, 'bin', 'board'), args, { cwd: home, env, encoding: 'utf8' });
+      return { code: r.status, out: r.stdout, all: r.stdout + r.stderr };
+    };
+    const joined = run(['join', '--url', board.base, '--code', code, '--id', 'joiner-cli', '--kind', 'other', '--entry', 'AGENTS.md']);
+    assert.equal(joined.code, 0, joined.all);
+    const token = fs.readFileSync(path.join(home, '.config', 'workboard-core', 'agents', 'wb-agent.joiner-cli.token'), 'utf8').trim();
+    assert.equal(joined.all.includes(token), false);
+    const stored = await board.admin('GET', '/admin/agents/joiner-cli');
+    assert.equal(stored.data.agent.manifest.agent_id, 'joiner-cli');
+    assert.equal(JSON.stringify(stored.data.agent.manifest).includes(token), false);
+
+    const projects = spawnSync(path.join(REPO, 'bin', 'board'), ['--as', 'joiner-cli', 'projects'], {
+      cwd: home, env: { ...env, BOARD_URL: board.base }, encoding: 'utf8',
+    });
+    assert.equal(projects.status, 0, projects.stderr);
+
+    const left = spawnSync(path.join(REPO, 'bin', 'board'), ['leave', '--as', 'joiner-cli'], {
+      cwd: home, env: { ...env, BOARD_URL: board.base }, encoding: 'utf8',
+    });
+    assert.equal(left.status, 0, left.stdout + left.stderr);
+    assert.match(left.stdout, /already refuses this token/);
+    assert.equal((await board.act(token, 'list_projects')).status, 401);
+    assert.equal(fs.existsSync(path.join(home, 'AGENTS.md')), false, 'the entry file it created is gone');
+    assert.deepEqual(fs.readdirSync(path.join(home, '.config', 'workboard-core', 'agents')), []);
+  });
+});

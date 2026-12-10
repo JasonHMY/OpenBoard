@@ -106,13 +106,16 @@ export function readToken(home, id) {
 }
 
 // Undo one entry. Returns { ok, note }. A file changed since install is left alone unless force is set.
-export function undoEntry(entry, id, { force = false } = {}) {
+// Files are only ever deleted at the exact paths an install of this id creates, whatever the manifest says.
+export function undoEntry(home, entry, id, { force = false } = {}) {
   switch (entry.type) {
     case 'site_agent_row':
       return { ok: true, note: 'site row is revoked, never deleted' };
     case 'secret_ref':
+      if (path.resolve(String(entry.path)) !== tokenPath(home, id)) return { ok: false, note: 'unexpected token path; not touched' };
       return removeFile(entry.path, null, force);
     case 'file_created':
+      if (path.resolve(String(entry.path)) !== defaultEntryPath(home, id)) return { ok: false, note: 'unexpected file path; not touched' };
       return removeFile(entry.path, entry.sha256, force);
     case 'marker_block':
       return removeBlock(entry, id, force);
@@ -135,6 +138,7 @@ function removeFile(file, expected, force) {
 }
 
 function removeBlock(entry, id, force) {
+  if (typeof entry.path !== 'string' || !path.isAbsolute(entry.path)) return { ok: false, note: 'marker block path is not absolute; not touched' };
   let text;
   try {
     text = fs.readFileSync(entry.path, 'utf8');
@@ -168,7 +172,7 @@ export function undoManifest(home, manifest, { force = false } = {}) {
   const id = manifest.agent_id;
   const steps = [];
   for (const entry of [...manifest.entries].sort((a, b) => b.seq - a.seq)) {
-    const result = undoEntry(entry, id, { force });
+    const result = undoEntry(home, entry, id, { force });
     steps.push({ seq: entry.seq, type: entry.type, path: entry.path, ...result });
     if (!result.ok) return { ok: false, steps };
     entry.undone_at = new Date().toISOString();
@@ -191,7 +195,7 @@ export function idPattern(id) {
 const SECRETISH = /(\.token$|\.env$|secret|credential|token)/i;
 
 // Find every mention of the id under the given paths. Excerpts never show secrets.
-export function scanForId(paths, id, { maxBytes = 5 * 1024 * 1024 } = {}) {
+export function scanForId(paths, id, { maxBytes = 5 * 1024 * 1024, filesOnly = false } = {}) {
   const re = idPattern(id);
   const hits = [];
   const seen = new Set();
@@ -207,6 +211,7 @@ export function scanForId(paths, id, { maxBytes = 5 * 1024 * 1024 } = {}) {
     seen.add(p);
     if (st.isSymbolicLink()) return;
     if (st.isDirectory()) {
+      if (filesOnly) return;
       if (re.test(path.basename(p))) hits.push({ path: p, why: 'directory name' });
       for (const name of fs.readdirSync(p)) visit(path.join(p, name));
       return;

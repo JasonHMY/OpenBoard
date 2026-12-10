@@ -63,6 +63,21 @@ describe('manifest, marker blocks and undo', () => {
     assert.deepEqual(fs.readdirSync(path.join(home, 'agents')), []);
   });
 
+  test('undo never deletes a file outside the paths an install of that id creates', () => {
+    const home = tempDir('home');
+    const victim = path.join(tempDir('elsewhere'), 'important.txt');
+    fs.writeFileSync(victim, 'keep me\n');
+    const manifest = newManifest('agent-w');
+    manifest.entries.push({ seq: 1, type: 'secret_ref', path: victim, status: 'done' });
+    manifest.entries.push({ seq: 2, type: 'file_created', path: victim, sha256: 'x', status: 'done' });
+    for (const entry of manifest.entries) {
+      const result = undoManifest(home, { ...manifest, entries: [entry] });
+      assert.equal(result.ok, false);
+      assert.match(result.steps[0].note, /unexpected .* path; not touched/);
+    }
+    assert.equal(fs.readFileSync(victim, 'utf8'), 'keep me\n');
+  });
+
   test('ids match as whole words only', () => {
     const re = idPattern('codex');
     assert.equal(re.test('agent codex here'), true);

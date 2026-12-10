@@ -93,10 +93,16 @@ export async function getAgent(pool, id) {
   return rows[0] ?? null;
 }
 
+const ENTRY_TYPES = new Set(['site_agent_row', 'file_created', 'marker_block', 'secret_ref']);
+
+// The board keeps a copy for the record. The CLI never undoes anything from this copy.
 export async function setManifest(pool, id, manifest, actor) {
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) || manifest.agent_id !== id) {
-    throw new AgentError(400, 'invalid_manifest', 'manifest must be an object whose agent_id is this agent');
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) || manifest.agent_id !== id ||
+      !Array.isArray(manifest.entries) || manifest.entries.length > 50 ||
+      !manifest.entries.every((e) => e && ENTRY_TYPES.has(e.type) && (e.path === undefined || (typeof e.path === 'string' && e.path.length <= 1024)))) {
+    throw new AgentError(400, 'invalid_manifest', 'manifest must be {agent_id: this agent, entries: [up to 50 known entries]}');
   }
+  if (JSON.stringify(manifest).length > 64 * 1024) throw new AgentError(400, 'invalid_manifest', 'manifest is too large');
   if (/wb[alsi]_[A-Za-z0-9_-]{43}/.test(JSON.stringify(manifest))) {
     throw new AgentError(400, 'invalid_manifest', 'a manifest must not hold secrets');
   }

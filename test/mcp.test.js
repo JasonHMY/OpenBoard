@@ -94,6 +94,12 @@ describe('MCP at /mcp', () => {
     assert.equal(foreign.status, 403);
   });
 
+  test('a batch is capped and each message costs a rate-limit slot', async () => {
+    const tooBig = await board.mcp(token, Array.from({ length: 21 }, (_, i) => ({ jsonrpc: '2.0', id: i, method: 'ping' })));
+    assert.equal(tooBig.status, 400);
+    assert.equal(tooBig.data.error.code, -32600);
+  });
+
   test('batches answer each request', async () => {
     const r = await board.mcp(token, [
       { jsonrpc: '2.0', id: 'a', method: 'ping' },
@@ -101,5 +107,20 @@ describe('MCP at /mcp', () => {
       { jsonrpc: '2.0', id: 'b', method: 'tools/list' },
     ]);
     assert.deepEqual(r.data.map((m) => m.id), ['a', 'b']);
+  });
+});
+
+describe('MCP batch rate limit', () => {
+  let board;
+  before(async () => {
+    board = await startBoard({ BOARD_AGENT_RATE: '5' });
+  });
+  after(() => board.close());
+
+  test('a batch cannot carry more calls than the limit allows', async () => {
+    const token = await board.addAgent('agent-batch');
+    const batch = Array.from({ length: 6 }, (_, i) => ({ jsonrpc: '2.0', id: i, method: 'tools/call', params: { name: 'list_projects', arguments: {} } }));
+    const r = await board.mcp(token, batch);
+    assert.equal(r.status, 429);
   });
 });

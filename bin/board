@@ -135,7 +135,7 @@ cmd_doctor_env() {
 
 # Machine-wide check after uninstall. $1: images that were present before the install (space separated) or "unknown".
 residue_check() {
-  local before=${1:-unknown} hits=0 n img dir found
+  local before=${1-unknown} hits=0 n img dir found
   if have_docker; then
     n=$("$docker_bin" ps -aq --filter "label=com.docker.compose.project=$project" | wc -l | tr -d ' ')
     say "   containers: $n"; hits=$((hits + n))
@@ -196,7 +196,9 @@ cmd_uninstall() {
     compose down --volumes --remove-orphans
     "$docker_bin" image rm "$app_image" >/dev/null 2>&1 || true
     for img in "${pulled_images[@]}"; do
-      if [[ " $before " == *" $img "* ]]; then
+      if [[ $before == unknown ]]; then
+        say "   keeping $img: no record of whether the install pulled it"
+      elif [[ " $before " == *" $img "* ]]; then
         say "   keeping $img: it was here before the install"
       else
         "$docker_bin" image rm "$img" >/dev/null 2>&1 || true
