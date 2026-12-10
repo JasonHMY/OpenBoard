@@ -202,11 +202,14 @@ describe('gate drill through bin/board', () => {
     const config = path.join(home, '.claude.json');
     const token = fs.readFileSync(path.join(boardHome(), 'agents', 'wb-agent.agent-b.token'), 'utf8').trim();
     fs.writeFileSync(config, JSON.stringify({ mcpServers: { board: { headers: { Authorization: `Bearer ${token}` } } } }));
-    const deep = await board_(['doctor', 'agent-b', '--deep']);
-    assert.equal(deep.code, 1);
-    assert.match(deep.out, /\.claude\.json \(holds this agent's token\)/);
-    assert.equal(deep.all.includes(token), false, 'doctor never prints the token');
-    fs.unlinkSync(config);
+    try {
+      const deep = await board_(['doctor', 'agent-b', '--deep']);
+      assert.equal(deep.code, 1, deep.all);
+      assert.match(deep.out, /\.claude\.json \(holds this agent's token\)/);
+      assert.equal(deep.all.includes(token), false, 'doctor never prints the token');
+    } finally {
+      fs.unlinkSync(config);
+    }
   });
 
   test('4. doctor <removed> gives zero hits; nothing on the machine names it', async () => {

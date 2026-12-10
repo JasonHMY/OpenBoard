@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { redact } from './secrets.js';
 
 // The machine-side half of adding and removing an agent: the local manifest, the entry marker block,
 // the token file, undo in reverse, and the residue scan used by `board doctor <id>`.
@@ -248,7 +249,7 @@ export function scanForId(paths, id, { maxBytes = 5 * 1024 * 1024, filesOnly = f
   return hits;
 }
 
-export { redact as mask } from './secrets.js';
+export const mask = redact;
 
 // Files under the given paths that hold the token whose sha256 is given. Directories are walked; nothing is printed.
 export function scanForToken(paths, tokenSha256, { maxBytes = 5 * 1024 * 1024 } = {}) {

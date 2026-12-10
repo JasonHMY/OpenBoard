@@ -22,7 +22,7 @@ Report a vulnerability privately to the maintainers of the repository you got th
 
 | Threat | Defence |
 |---|---|
-| A token is guessed | 256 random bits; repeated bad tokens from one address are slowed to 30 a minute. |
+| A token is guessed | 256 random bits; malformed tokens are refused before the database; after 30 bad tokens a minute from one address, further bad ones get `429`. Good tokens are never blocked by someone else's bad ones. |
 | A token leaks from the database | Only SHA-256 is stored. Card and message text containing a board secret is refused (`credential_blocked`). |
 | A token leaks from its file | The file is created 0600 in a 0700 directory and never printed (only an 8-character fingerprint). Remove the agent to kill it; the next request gets `401`. |
 | A removed agent keeps working | Revocation is checked on every request; nothing is cached. Removal then withdraws its questions, returns unread replies to the owner and hands its cards back. |

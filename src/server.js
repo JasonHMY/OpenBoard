@@ -70,12 +70,11 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     return send(res, 404, { error: 'not_found' });
   }
 
-  // Contract section 3: unknown, malformed and revoked tokens all get the same 401.
-  // An address that keeps sending bad tokens is turned away before the database is asked.
+  // Contract section 3: unknown, malformed and revoked tokens all get the same 401. A malformed token never reaches
+  // the database; a well-formed one costs one indexed lookup. Only failures count against the address, so behind
+  // Docker (where every client shares one address) a flood of bad tokens cannot lock out agents with good ones.
   async function authAgent(req) {
     const ip = clientIp(req);
-    const blocked = limits.badAuth.peek(ip);
-    if (blocked) throw new HttpError(429, { error: 'rate_limited' }, { 'retry-after': String(blocked) });
     const agent = await agentForToken(pool, bearer(req));
     if (!agent) {
       const wait = limits.badAuth.take(ip);
