@@ -62,7 +62,7 @@ Use `./bin/board setup --port 18080` instead if step 1 said port 8080 is taken.
 
 - Success: it prints `Project general created.` and a link like `http://127.0.0.1:8080/login#t=wbl_…`. Exit code: `0`.
 - Give that link to your user. It works once and expires after 15 minutes. Do not open it yourself: opening it spends it. A fresh link: `./bin/board login-link`.
-- Without Node 24 on this machine, the first CLI command also prints a few `Container … Creating/Started` lines on stderr. That is normal.
+- Without Node 24 on this machine, CLI commands may print a few `Container … Creating/Created/Started` lines on stderr, not only the first time. That is normal.
 
 ## 4. Register yourself
 
@@ -125,7 +125,7 @@ On this machine, as the installing agent:
 
 Run this when asked to prove the install end to end. `<a>` is you (from step 4), `<b>` a second agent.
 
-1. Steps 1 to 5 above. Exit codes `0`.
+1. Steps 1 to 6 above, including the final check in step 6. Exit codes `0`.
 2. Add a second agent, then remove the first:
    - `./bin/board agent add <b> --kind other` — exit `0`.
    - `./bin/board agent remove <a>` — exit `0`. The output walks through 7 steps and ends with `doctor <a>: 0 hits … -> exit 0`.
