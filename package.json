@@ -1,0 +1,21 @@
+{
+  "name": "workboard-core",
+  "version": "0.1.0",
+  "description": "A small self-hosted board where coding agents keep their task cards and ask their owner questions.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "board": "bin/board"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test --test-concurrency=4 test/"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
+  }
+}

@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+# board: the workboard-core command line.
+# setup, uninstall and the environment check run here because they drive Docker on this machine.
+# Every other command runs src/cli.js with Node 24 on this machine, or inside the board's app image
+# (docker compose run) when this machine has no Node 24.
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+board_home=${BOARD_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/workboard-core}
+docker_bin=${BOARD_DOCKER:-docker}
+project=workboard-core
+app_image=workboard-core-app:local
+# Images an install may pull. Keep in sync with docker-compose.yml and Dockerfile; test/packaging.test.js checks.
+pulled_images=(postgres:17-alpine node:24-bookworm-slim)
+token_pattern='wba_[A-Za-z0-9_-]{43}'
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'board: %s\n' "$*" >&2; exit 2; }
+inside() { [[ $1 == "$2" || $1 == "$2"/* ]]; }
+have_docker() { command -v "$docker_bin" >/dev/null 2>&1; }
+compose() { "$docker_bin" compose --project-directory "$root" -f "$root/docker-compose.yml" "$@"; }
+have_node24() {
+  command -v node >/dev/null 2>&1 &&
+    node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' >/dev/null 2>&1
+}
+rootless() { "$docker_bin" info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; }
+random_secret() { head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n'; }
+env_value() { if [[ -f $root/.env ]]; then sed -n "s/^$1=//p" "$root/.env" | tail -n 1; fi; }
+port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+
+# Same paths inside and outside the container, so files the CLI writes land where the agent expects them.
+run_cli() {
+  if [[ ${BOARD_USE_DOCKER:-} != 1 ]] && have_node24; then
+    BOARD_ROOT="$root" BOARD_HOME="$board_home" node "$root/src/cli.js" "$@"
+    return
+  fi
+  have_docker || die 'needs Node 24 or newer, or Docker'
+  local user
+  local mounts=(-v "$HOME:$HOME")
+  # Rootless Docker maps container root to this user; rootful Docker needs this user's ids.
+  if rootless; then user=0:0; else user="$(id -u):$(id -g)"; fi
+  mkdir -p "$board_home"
+  chmod 700 "$board_home"
+  inside "$root" "$HOME" || mounts+=(-v "$root:$root")
+  inside "$board_home" "$HOME" || inside "$board_home" "$root" || mounts+=(-v "$board_home:$board_home")
+  inside "$PWD" "$HOME" || inside "$PWD" "$root" || inside "$PWD" "$board_home" || mounts+=(-v "$PWD:$PWD")
+  compose run --rm --no-deps -T --user "$user" "${mounts[@]}" -w "$PWD" \
+    -e HOME="$HOME" -e BOARD_ROOT="$root" -e BOARD_HOME="$board_home" -e BOARD_AGENT="${BOARD_AGENT:-}" \
+    -e BOARD_MACHINE="$(uname -n)" -e BOARD_URL=http://app:8080 \
+    cli "$@"
+}
+
+cmd_setup() {
+  local port=8080 url='' tz=UTC
+  while (($#)); do
+    case $1 in
+      --port) port=${2:-}; shift 2 || die '--port needs a value' ;;
+      --public-url) url=${2:-}; shift 2 || die '--public-url needs a value' ;;
+      --tz) tz=${2:-}; shift 2 || die '--tz needs a value' ;;
+      *) die 'usage: board setup [--port 8080] [--public-url URL] [--tz UTC]' ;;
+    esac
+  done
+  [[ $port =~ ^[0-9]+$ ]] && ((port >= 1024 && port <= 65535)) || die '--port must be a number from 1024 to 65535'
+  [[ $tz =~ ^[A-Za-z0-9_+/-]+$ ]] || die '--tz must be an IANA time zone such as UTC or Europe/Berlin'
+  url=${url:-http://127.0.0.1:$port}
+  [[ $url =~ ^https?://[^[:space:]]+$ ]] || die '--public-url must start with http:// or https://'
+  if [[ -f $root/.env ]]; then
+    say "Kept the existing $root/.env. To start over, run ./bin/board uninstall first."
+  else
+    if port_busy "$port"; then
+      die "port $port on 127.0.0.1 is in use. Pick a free one: ./bin/board setup --port 18080"
+    fi
+    (
+      umask 077
+      {
+        say '# workboard-core settings for docker compose. Private: keep mode 600, never commit.'
+        say "POSTGRES_PASSWORD=$(random_secret)"
+        say "BOARD_ADMIN_KEY=$(random_secret)"
+        say "BOARD_PORT=$port"
+        say "BOARD_PUBLIC_URL=$url"
+        say "BOARD_TZ=$tz"
+      } >"$root/.env.tmp"
+    )
+    mv "$root/.env.tmp" "$root/.env"
+    say "Wrote $root/.env (mode 600): database password, admin key, port $port, page $url, time zone $tz."
+  fi
+  mkdir -p "$board_home"
+  chmod 700 "$board_home"
+  if [[ ! -f $board_home/install.env ]]; then
+    local present='' img
+    if have_docker; then
+      for img in "${pulled_images[@]}"; do
+        if "$docker_bin" image inspect "$img" >/dev/null 2>&1; then present="$present $img"; fi
+      done
+    fi
+    (umask 077 && say "PREEXISTING_IMAGES=${present# }" >"$board_home/install.env")
+  fi
+  say 'Next: docker compose up -d --build'
+}
+
+app_healthy() {
+  local id
+  id=$(compose ps -q app 2>/dev/null) || return 1
+  [[ -n $id ]] && [[ $("$docker_bin" inspect --format '{{.State.Health.Status}}' "$id" 2>/dev/null) == healthy ]]
+}
+
+cmd_doctor_env() {
+  local bad=0 port version
+  if have_docker && version=$("$docker_bin" version --format '{{.Server.Version}}' 2>/dev/null); then
+    if rootless; then say "ok    Docker $version is running (rootless)"; else say "ok    Docker $version is running"; fi
+  else
+    say 'FAIL  Docker is not installed, or its daemon is not reachable for this user'
+    bad=1
+  fi
+  if version=$(compose version --short 2>/dev/null); then
+    say "ok    Docker Compose $version"
+  else
+    say 'FAIL  Docker Compose v2 ("docker compose") is missing'
+    bad=1
+  fi
+  port=$(env_value BOARD_PORT)
+  port=${port:-8080}
+  if ((bad == 0)) && app_healthy; then
+    say "ok    the board is running and healthy on 127.0.0.1:$port"
+  elif port_busy "$port"; then
+    say "FAIL  port $port on 127.0.0.1 is taken by another program; before the first start run: ./bin/board setup --port <free port>"
+    bad=1
+  else
+    say "ok    port $port on 127.0.0.1 is free"
+  fi
+  if [[ -f $root/.env ]]; then say 'ok    .env exists'; else say 'info  .env not written yet: ./bin/board setup'; fi
+  if have_node24; then say "info  Node $(node --version) found: the CLI runs on this machine"; else say 'info  no Node 24 on this machine: the CLI runs inside the app image'; fi
+  return "$bad"
+}
+
+# Machine-wide check after uninstall. $1: images that were present before the install (space separated) or "unknown".
+residue_check() {
+  local before=${1:-unknown} hits=0 n img dir found
+  if have_docker; then
+    n=$("$docker_bin" ps -aq --filter "label=com.docker.compose.project=$project" | wc -l | tr -d ' ')
+    say "   containers: $n"; hits=$((hits + n))
+    n=$("$docker_bin" volume ls -q --filter "label=com.docker.compose.project=$project" | wc -l | tr -d ' ')
+    say "   volumes: $n"; hits=$((hits + n))
+    n=$("$docker_bin" network ls -q --filter "label=com.docker.compose.project=$project" | wc -l | tr -d ' ')
+    say "   networks: $n"; hits=$((hits + n))
+    if "$docker_bin" image inspect "$app_image" >/dev/null 2>&1; then say "   image $app_image: present"; hits=$((hits + 1)); else say "   image $app_image: gone"; fi
+    for img in "${pulled_images[@]}"; do
+      if ! "$docker_bin" image inspect "$img" >/dev/null 2>&1; then
+        say "   image $img: gone"
+      elif [[ $before == unknown ]]; then
+        say "   image $img: present (if the install pulled it: docker image rm $img)"
+      elif [[ " $before " == *" $img "* ]]; then
+        say "   image $img: present, and it was here before the install"
+      else
+        say "   image $img: present"; hits=$((hits + 1))
+      fi
+    done
+  else
+    say '   docker: not installed here'
+  fi
+  if [[ -e $board_home ]]; then say "   $board_home: present"; hits=$((hits + 1)); else say "   $board_home: gone"; fi
+  if [[ -e $root/.env ]]; then say "   $root/.env: present"; hits=$((hits + 1)); else say "   $root/.env: gone"; fi
+  for dir in ${BOARD_SCAN_DIRS:-$HOME}; do
+    [[ -d $dir ]] || continue
+    found=$(find "$dir" \( -path "$root" -o -path "$root/*" \) -prune -o -type f -size -5000k \
+      -exec grep -lIE "$token_pattern" {} + 2>/dev/null || true)
+    if [[ -n $found ]]; then
+      say "   agent tokens still in files under $dir:"
+      say "$found" | sed 's/^/     /'
+      hits=$((hits + $(say "$found" | wc -l | tr -d ' ')))
+    else
+      say "   agent tokens under $dir: none"
+    fi
+  done
+  say "Residue: $hits"
+  ((hits == 0))
+}
+
+cmd_uninstall() {
+  if [[ ${1:-} == --check ]]; then
+    say 'Residue check:'
+    residue_check unknown
+    return
+  fi
+  [[ $# == 0 || ${1:-} == --force ]] || die 'usage: board uninstall [--check] [--force]'
+  local before=unknown img
+  if [[ -f $board_home/install.env ]]; then before=$(sed -n 's/^PREEXISTING_IMAGES=//p' "$board_home/install.env"); fi
+  say '1. Undo every agent installed on this machine'
+  if [[ -d $board_home/agents ]] && [[ -n $(ls -A "$board_home/agents") ]]; then
+    run_cli _uninstall-agents "$@" || die 'some agent files could not be undone (see above). Fix them, or rerun with --force.'
+  else
+    say '   none'
+  fi
+  say '2. Remove containers, networks, volumes and images'
+  if have_docker; then
+    compose down --volumes --remove-orphans
+    "$docker_bin" image rm "$app_image" >/dev/null 2>&1 || true
+    for img in "${pulled_images[@]}"; do
+      if [[ " $before " == *" $img "* ]]; then
+        say "   keeping $img: it was here before the install"
+      else
+        "$docker_bin" image rm "$img" >/dev/null 2>&1 || true
+      fi
+    done
+  else
+    say '   docker not found; skipped'
+  fi
+  say '3. Remove local settings'
+  rm -f -- "$root/.env" "$board_home/install.env"
+  if [[ -d $board_home/agents ]]; then rmdir -- "$board_home/agents" 2>/dev/null || say "   $board_home/agents is not empty; left in place"; fi
+  if [[ -d $board_home ]]; then rmdir -- "$board_home" 2>/dev/null || say "   $board_home is not empty; left in place"; fi
+  say '4. Residue check:'
+  residue_check "$before"
+}
+
+case ${1:-} in
+  setup) shift; cmd_setup "$@" ;;
+  uninstall) shift; cmd_uninstall "$@" ;;
+  doctor)
+    if (($# == 1)); then cmd_doctor_env; else run_cli "$@"; fi ;;
+  *) run_cli "$@" ;;
+esac

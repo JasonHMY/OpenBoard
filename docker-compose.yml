@@ -1,0 +1,49 @@
+# workboard-core: the board and its database. Run ./bin/board setup first; it writes .env.
+name: workboard-core
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: board
+      POSTGRES_DB: board
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U board -d board"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  app:
+    image: workboard-core-app:local
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://board:${POSTGRES_PASSWORD:-}@db:5432/board
+      BOARD_ADMIN_KEY: ${BOARD_ADMIN_KEY:-}
+      BOARD_PUBLIC_URL: ${BOARD_PUBLIC_URL:-http://127.0.0.1:8080}
+      BOARD_TZ: ${BOARD_TZ:-UTC}
+    ports:
+      # Only this machine can reach the board. Put a TLS proxy in front to share it.
+      - "127.0.0.1:${BOARD_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  # One-off container for the board CLI on machines without Node 24 (bin/board starts it with docker compose run).
+  cli:
+    image: workboard-core-app:local
+    pull_policy: never
+    profiles: ["cli"]
+    entrypoint: ["node", "/app/src/cli.js"]
+
+volumes:
+  db-data:

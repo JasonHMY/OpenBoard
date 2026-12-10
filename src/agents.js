@@ -1,0 +1,166 @@
+import { audit, tx } from './db.js';
+import { AGENT_TOKEN, newAgentToken, sha256 } from './secrets.js';
+
+// Agent identity and lifecycle on the server. The CLI drives the machine-side half (src/install.js).
+export const AGENT_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+export const KIND = /^[a-z][a-z0-9-]{0,39}$/;
+export const CHANNEL = /^(pull|push-[a-z][a-z0-9-]{0,30})$/;
+export const FULL_PERMISSIONS = Object.freeze({ v: 1, projects: '*', actions: '*' });
+const RESERVED = new Set(['owner', 'admin', 'system', 'agents', 'board']);
+
+export class AgentError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export function checkAgentFields({ id, kind, channel, route = null, label, permissions }) {
+  if (typeof id !== 'string' || !AGENT_ID.test(id) || id.length < 2 || id.length > 48) {
+    throw new AgentError(400, 'invalid_id', 'id must be 2-48 characters: lowercase letters and digits, single dashes between them');
+  }
+  if (RESERVED.has(id)) throw new AgentError(400, 'invalid_id', `${id} is reserved`);
+  if (typeof kind !== 'string' || !KIND.test(kind)) throw new AgentError(400, 'invalid_kind', 'kind must be a short lowercase word such as claude-code, codex, cloud or other');
+  if (typeof channel !== 'string' || !CHANNEL.test(channel)) throw new AgentError(400, 'invalid_channel', 'channel must be pull or push-<name>');
+  if (channel === 'pull' ? route !== null : (route === null || typeof route !== 'object' || Array.isArray(route))) {
+    throw new AgentError(400, 'invalid_route', 'pull takes no route; a push-* channel needs a route object for its plugin');
+  }
+  const name = label ?? id;
+  if (typeof name !== 'string' || !name.trim() || name.length > 40 || /[\u0000-\u001f\u007f]/.test(name)) {
+    throw new AgentError(400, 'invalid_label', 'label must be one line of up to 40 characters');
+  }
+  return { id, kind, channel, route, label: name.trim(), permissions: checkPermissions(permissions ?? FULL_PERMISSIONS) };
+}
+
+export function checkPermissions(p) {
+  const list = (v) => v === '*' || (Array.isArray(v) && v.every((x) => typeof x === 'string' && x.length <= 80));
+  if (!p || typeof p !== 'object' || p.v !== 1 || !list(p.projects) || !list(p.actions)) {
+    throw new AgentError(400, 'invalid_permissions', 'permissions must be {"v":1,"projects":"*"|[...],"actions":"*"|[...]}');
+  }
+  return { v: 1, projects: p.projects, actions: p.actions };
+}
+
+// Inserts the row and returns the token once. The token is never stored or logged.
+export async function createAgent(c, fields, { actor, createdBy }) {
+  const a = checkAgentFields(fields);
+  const used = await c.query('select 1 from agents where id = $1', [a.id]);
+  if (used.rows.length) throw new AgentError(409, 'id_used', `Agent id ${a.id} was used before; ids are never reused, pick a new one`);
+  const token = newAgentToken();
+  await c.query(
+    `insert into agents (id, label, kind, channel, route, permissions, token_sha256, created_by)
+     values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [a.id, a.label, a.kind, a.channel, a.route, a.permissions, sha256(token), createdBy],
+  );
+  await audit(c, { actor, action: 'agent.add', target: a.id, detail: { kind: a.kind, channel: a.channel, label: a.label, via: createdBy } });
+  return { agent: a, token };
+}
+
+// The token check of contract section 3. Every failure is the same null.
+export async function agentForToken(pool, token) {
+  if (typeof token !== 'string' || !AGENT_TOKEN.test(token)) return null;
+  const { rows } = await pool.query(
+    'select id, label, kind, channel, permissions from agents where token_sha256 = $1 and revoked_at is null',
+    [sha256(token)],
+  );
+  return rows[0] ?? null;
+}
+
+// greatest() skips null, so the first call sets it and later calls only move it forward.
+export async function touchAgent(pool, id) {
+  await pool.query('update agents set last_seen_at = greatest(last_seen_at, now()) where id = $1', [id]).catch(() => {});
+}
+
+export async function listAgents(pool) {
+  const { rows } = await pool.query(
+    'select id, label, kind, channel, revoked_at, last_seen_at, created_at from agents order by created_at, id',
+  );
+  return rows;
+}
+
+export async function getAgent(pool, id) {
+  const { rows } = await pool.query(
+    `select a.id, a.label, a.kind, a.channel, a.route, a.permissions, a.manifest, a.created_by, a.created_at,
+            a.revoked_at, a.revoked_by, a.last_seen_at,
+            (select count(*)::int from messages m where m.agent_id = a.id and m.kind = 'question'
+               and m.answered_at is null and m.withdrawn_at is null) as open_questions,
+            (select count(*)::int from messages m where m.agent_id = a.id and m.kind = 'reply'
+               and m.acked_at is null and m.withdrawn_at is null) as undelivered_replies,
+            (select count(*)::int from cards c where c.holder = a.id and c.state <> 'done') as unfinished_cards
+     from agents a where a.id = $1`,
+    [id],
+  );
+  return rows[0] ?? null;
+}
+
+export async function setManifest(pool, id, manifest, actor) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) || manifest.agent_id !== id) {
+    throw new AgentError(400, 'invalid_manifest', 'manifest must be an object whose agent_id is this agent');
+  }
+  if (/wb[alsi]_[A-Za-z0-9_-]{43}/.test(JSON.stringify(manifest))) {
+    throw new AgentError(400, 'invalid_manifest', 'a manifest must not hold secrets');
+  }
+  return tx(pool, async (c) => {
+    const { rowCount } = await c.query('update agents set manifest = $2 where id = $1', [id, manifest]);
+    if (!rowCount) throw new AgentError(404, 'no_agent', `No agent ${id}`);
+    await audit(c, { actor, action: 'agent.manifest', target: id, detail: { entries: manifest.entries?.length ?? 0 } });
+  });
+}
+
+// Remove step 1: the token stops working on the next request.
+export async function revokeAgent(pool, id, actor) {
+  return tx(pool, async (c) => {
+    const { rows } = await c.query('select revoked_at from agents where id = $1 for update', [id]);
+    if (!rows.length) throw new AgentError(404, 'no_agent', `No agent ${id}`);
+    if (rows[0].revoked_at) return { revoked_at: rows[0].revoked_at, already: true };
+    const done = await c.query(
+      'update agents set revoked_at = now(), revoked_by = $2 where id = $1 returning revoked_at',
+      [id, actor],
+    );
+    await audit(c, { actor, action: 'token.revoke', target: id });
+    return { revoked_at: done.rows[0].revoked_at, already: false };
+  });
+}
+
+// Remove steps 2-4: withdraw its open questions, keep the owner's unread replies for the owner to check,
+// and hand its unfinished cards back to the project owner. Safe to run again.
+export async function releaseAgent(pool, id, actor) {
+  return tx(pool, async (c) => {
+    const agent = await c.query('select revoked_at from agents where id = $1 for update', [id]);
+    if (!agent.rows.length) throw new AgentError(404, 'no_agent', `No agent ${id}`);
+    if (!agent.rows[0].revoked_at) throw new AgentError(409, 'not_revoked', 'Revoke the token first');
+    const questions = await c.query(
+      `update messages set withdrawn_at = now() where agent_id = $1 and kind = 'question'
+         and answered_at is null and withdrawn_at is null returning id`,
+      [id],
+    );
+    const replies = await c.query(
+      `update messages set withdrawn_at = now(), receipt = 'checking', refusal = 'agent removed before handling it'
+       where agent_id = $1 and kind = 'reply' and acked_at is null and withdrawn_at is null returning id`,
+      [id],
+    );
+    const cards = await c.query(
+      `update cards c set holder = null, version = version + 1, updated_at = now(), updated_by = 'system'
+       from projects p
+       where c.project_id = p.id and c.holder = $1 and c.state <> 'done'
+       returning p.name as project, c.key, c.version, c.state, c.title`,
+      [id],
+    );
+    for (const card of cards.rows) {
+      await audit(c, {
+        actor: 'system',
+        action: 'card.handback',
+        project: card.project,
+        target: card.key,
+        detail: { version: card.version, state: card.state, note: `agent ${id} was removed; card returned to the project owner` },
+      });
+    }
+    const counts = {
+      withdrawn_questions: questions.rowCount,
+      replies_returned: replies.rowCount,
+      cards_handed_back: cards.rowCount,
+    };
+    await audit(c, { actor, action: 'agent.remove', target: id, detail: counts });
+    return counts;
+  });
+}

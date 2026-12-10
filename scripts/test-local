@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Run the test suite against a throwaway PostgreSQL cluster. Needs Node 24 and the PostgreSQL server
+# programs (initdb, pg_ctl) on PATH or in PG_BIN. Nothing is installed; everything lives in one temp dir.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+pg_bin=${PG_BIN:-}
+if [[ -z $pg_bin ]] && command -v initdb >/dev/null 2>&1; then pg_bin=$(dirname "$(command -v initdb)"); fi
+[[ -n $pg_bin && -x $pg_bin/initdb && -x $pg_bin/pg_ctl ]] || { echo 'test-local: put initdb on PATH or set PG_BIN' >&2; exit 2; }
+node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' || { echo 'test-local: needs Node 24+' >&2; exit 2; }
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/wbcore-test.XXXXXX")
+cleanup() {
+  local status=$?
+  "$pg_bin/pg_ctl" -D "$tmp/data" -m fast -w stop >/dev/null 2>&1 || true
+  # Prefer the user's Trash when there is one.
+  if [[ -d $HOME/.Trash ]]; then mv "$tmp" "$HOME/.Trash/"; else rm -rf -- "$tmp"; fi
+  printf 'test-local: exit=%s\n' "$status"
+  exit "$status"
+}
+trap cleanup EXIT
+
+mkdir "$tmp/sock"
+port=$(node -e "const s = require('node:net').createServer(); s.listen(0, '127.0.0.1', () => { console.log(s.address().port); s.close(); });")
+"$pg_bin/initdb" -D "$tmp/data" -A trust -U postgres --no-locale -E UTF8 >"$tmp/initdb.log"
+"$pg_bin/pg_ctl" -D "$tmp/data" -l "$tmp/pg.log" -o "-c listen_addresses='' -k $tmp/sock -p $port" -w start >/dev/null
+printf 'test-local: postgres %s, node %s\n' "$("$pg_bin/postgres" --version | awk '{print $NF}')" "$(node --version)"
+
+export WBCORE_TEST_PG="postgres://postgres@localhost:$port/postgres?host=$tmp/sock"
+export WBCORE_TEST_TMP="$tmp"
+if (($#)); then node --test --test-concurrency=4 "$@"; else node --test --test-concurrency=4 test/*.test.js; fi
