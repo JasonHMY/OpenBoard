@@ -3,14 +3,15 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ACTIONS, Rejection, Revoked, hasAction, runAction } from './actions.js';
+import { ACTIONS, Rejection, Revoked, allows, hasAction, runAction } from './actions.js';
 import {
   AgentError, agentForToken, checkPermissions, createAgent, getAgent, leaveAgent, listAgents, releaseAgent, revokeAgent,
   setManifest, touchAgent,
 } from './agents.js';
 import { loadConfig } from './config.js';
-import { audit, createPool, migrate, tx } from './db.js';
+import { audit, createPool, getBoardInstanceId, migrate, tx } from './db.js';
 import { HttpError, SECURITY_HEADERS, bearer, clientIp, readJson, send } from './http.js';
+import { formatWireId, formatWireIdStr, parsePgBigInt } from './ids.js';
 import { handleMcpMessage, parseError } from './mcp.js';
 import {
   consumeInvite, consumeLoginLink, createInvite, endAllSessions, endSession, mintLoginLink, sessionValid,
@@ -192,21 +193,34 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       return send(res, 200, { ok: true });
     }
     if (!(await sessionValid(pool, session))) return send(res, 401, { error: 'login_required' });
-    if (rest === 'state' && req.method === 'GET') return send(res, 200, await ownerState());
+    if (rest === 'state' && req.method === 'GET') return send(res, 200, await ownerState(url));
     if (rest === 'audit' && req.method === 'GET') return send(res, 200, await auditPage(url));
     if (rest === 'reply' && req.method === 'POST') return send(res, 200, await ownerReply(await readJson(req)));
+    if (rest === 'task/withdraw' && req.method === 'POST') return send(res, 200, await ownerTaskWithdraw(await readJson(req)));
+    if (rest === 'task/retry' && req.method === 'POST') return send(res, 200, await ownerTaskRetry(await readJson(req)));
     return send(res, 404, { error: 'not_found' });
   }
 
-  async function ownerState() {
-    const [projects, cards, questions, answered, agents] = await Promise.all([
-      pool.query('select name, created_at from projects order by name'),
-      pool.query(`select p.name as project, c.key, c.title, c.state, c.body, c.holder, c.version, c.updated_at, c.updated_by
+  async function ownerState(url) {
+    const rawAfter = url?.searchParams?.get('tasks_after');
+    const tasksAfter = rawAfter === null || rawAfter === undefined || rawAfter === ''
+      ? '0'
+      : parsePgBigInt(rawAfter, { allowZero: true });
+    if (tasksAfter === null) throw new HttpError(400, { error: 'invalid_input', message: 'tasks_after must be 0 or a positive integer id' });
+    const rawLimit = url?.searchParams?.get('tasks_limit');
+    const tasksLimit = rawLimit ? Math.min(Math.max(Number(rawLimit) || 200, 1), 200) : 200;
+
+    const [projects, cards, questions, answered, openTasksRes, openTasksCount, recentTasksRes, agents, boardInstanceId] = await Promise.all([
+      pool.query('select name, display_name, sort_order, in_others, hidden, created_at from projects order by sort_order, name'),
+      pool.query(`select p.name as project, c.key, c.title, c.state, c.body, c.holder, c.version,
+                         c.ask, c.suggest, c.options, c.steps, c.due_at, c.look, c.seen_at, c.answered_at, c.last_answer, c.preview_url,
+                         c.updated_at, c.updated_by
                   from cards c join projects p on p.id = c.project_id order by c.updated_at desc limit 1000`),
-      pool.query(`select q.id, q.agent_id, a.label as agent_label, p.name as project, q.card_key as key, q.body, q.options, q.created_at
+      pool.query(`select q.id, q.source, q.card_id, q.agent_id, a.label as agent_label, p.name as project, q.card_key as key,
+                         q.body, q.suggest, q.options, q.created_at
                   from messages q join agents a on a.id = q.agent_id join projects p on p.id = q.project_id
                   where q.kind = 'question' and q.answered_at is null and q.withdrawn_at is null order by q.id`),
-      pool.query(`select q.id, q.agent_id, a.label as agent_label, a.revoked_at as agent_revoked_at, p.name as project,
+      pool.query(`select q.id, q.source, q.card_id, q.agent_id, a.label as agent_label, a.revoked_at as agent_revoked_at, p.name as project,
                          q.card_key as key, q.body, q.created_at, q.answered_at, q.withdrawn_at,
                          r.id as reply_id, r.body as reply, r.reply_kind, r.fetched_at, r.acked_at, r.receipt, r.refusal,
                          r.withdrawn_at as reply_withdrawn_at
@@ -214,32 +228,107 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
                   left join messages r on r.question_id = q.id
                   where q.kind = 'question' and (q.answered_at is not null or q.withdrawn_at is not null)
                   order by coalesce(q.answered_at, q.withdrawn_at) desc limit 50`),
+      pool.query(`select t.id, t.agent_id, a.label as agent_label, a.revoked_at as agent_revoked_at, p.name as project,
+                         t.card_key as key, t.body, t.created_at, t.fetched_at, t.acked_at, t.receipt, t.refusal, t.withdrawn_at
+                  from messages t join agents a on a.id = t.agent_id join projects p on p.id = t.project_id
+                  where t.kind = 'task' and t.cancelled_at is null and t.superseded_by is null
+                    and (t.acked_at is null or t.receipt in ('checking', 'failed'))
+                    and t.id > $1::bigint
+                  order by t.id asc limit $2`, [tasksAfter, tasksLimit + 1]),
+      pool.query(`select count(*)::int as total from messages
+                  where kind = 'task' and cancelled_at is null and superseded_by is null
+                    and (acked_at is null or receipt in ('checking', 'failed'))`),
+      pool.query(`select t.id, t.agent_id, a.label as agent_label, a.revoked_at as agent_revoked_at, p.name as project,
+                         t.card_key as key, t.body, t.created_at, t.fetched_at, t.acked_at, t.receipt, t.refusal,
+                         t.withdrawn_at, t.cancelled_at, t.superseded_by
+                  from messages t join agents a on a.id = t.agent_id join projects p on p.id = t.project_id
+                  where t.kind = 'task'
+                    and (t.cancelled_at is not null or t.superseded_by is not null or (t.acked_at is not null and t.receipt = 'delivered'))
+                  order by coalesce(t.cancelled_at, t.acked_at, t.withdrawn_at, t.created_at) desc limit 50`),
       listAgents(pool),
+      getBoardInstanceId(pool),
     ]);
+    const hasMoreOpenTasks = openTasksRes.rows.length > tasksLimit;
+    const openTaskRows = hasMoreOpenTasks ? openTasksRes.rows.slice(0, tasksLimit) : openTasksRes.rows;
+    const mapTask = (t) => ({
+      ...t,
+      id: formatWireId(t.id),
+      id_str: formatWireIdStr(t.id),
+      superseded_by: t.superseded_by === undefined || t.superseded_by === null ? null : formatWireId(t.superseded_by),
+      superseded_by_str: t.superseded_by === undefined || t.superseded_by === null ? null : formatWireIdStr(t.superseded_by),
+      status: t.cancelled_at ? 'cancelled'
+        : t.superseded_by ? 'superseded'
+          : t.receipt === 'delivered' ? 'delivered'
+            : t.receipt === 'failed' ? 'failed'
+              : t.withdrawn_at ? 'returned'
+                : t.receipt === 'checking' ? 'checking'
+                  : t.fetched_at ? 'claimed'
+                    : 'queued',
+    });
+    const openTasks = openTaskRows.map(mapTask);
     return {
       version: VERSION,
+      board_instance_id: boardInstanceId,
       tz: config.tz,
       projects: projects.rows,
       cards: cards.rows,
-      questions: questions.rows.map((q) => ({ ...q, id: Number(q.id) })),
-      answered: answered.rows.map((q) => ({ ...q, id: Number(q.id), reply_id: q.reply_id === null ? null : Number(q.reply_id) })),
+      questions: questions.rows.map((q) => ({
+        ...q,
+        id: formatWireId(q.id),
+        id_str: formatWireIdStr(q.id),
+        card_id: q.card_id === null ? null : formatWireId(q.card_id),
+        card_id_str: formatWireIdStr(q.card_id),
+      })),
+      answered: answered.rows.map((q) => ({
+        ...q,
+        id: formatWireId(q.id),
+        id_str: formatWireIdStr(q.id),
+        reply_id: formatWireId(q.reply_id),
+        reply_id_str: formatWireIdStr(q.reply_id),
+      })),
+      open_tasks: openTasks,
+      open_tasks_total: openTasksCount.rows[0]?.total ?? 0,
+      has_more_open_tasks: hasMoreOpenTasks,
+      open_tasks_next_after: openTasks.length ? openTasks[openTasks.length - 1].id_str : tasksAfter,
+      recent_tasks: recentTasksRes.rows.map(mapTask),
       agents,
     };
   }
 
   async function ownerReply(body) {
-    const questionId = Number(body.question_id);
-    if (!Number.isInteger(questionId) || questionId < 1) throw new HttpError(400, { error: 'invalid_input', message: 'question_id is required' });
+    const questionId = parsePgBigInt(body?.question_id);
+    if (!questionId) throw new HttpError(400, { error: 'invalid_input', message: 'question_id is required' });
+    // Read routing keys unlocked first so the transaction locks strictly in global order: agents -> cards -> messages.
+    const pre = await pool.query(
+      "select agent_id, card_id, source from messages where id = $1::bigint and kind = 'question'",
+      [questionId],
+    );
+    if (!pre.rows.length) throw new HttpError(404, { error: 'not_found' });
+    const hint = pre.rows[0];
+
     return tx(pool, async (c) => {
+      const agRes = await c.query('select id, revoked_at from agents where id = $1 for share', [hint.agent_id]);
+      const ag = agRes.rows[0];
+      let card = null;
+      if (hint.card_id !== null) {
+        const cardRes = await c.query('select id, state, holder, version from cards where id = $1::bigint for update', [hint.card_id]);
+        card = cardRes.rows[0] ?? null;
+      }
       const { rows } = await c.query(
-        `select q.*, a.revoked_at from messages q join agents a on a.id = q.agent_id
-         where q.id = $1 and q.kind = 'question' for update of q`,
+        "select * from messages where id = $1::bigint and kind = 'question' for update",
         [questionId],
       );
       const q = rows[0];
       if (!q) throw new HttpError(404, { error: 'not_found' });
       if (q.answered_at) throw new HttpError(409, { error: 'already_answered' });
-      if (q.withdrawn_at || q.revoked_at) throw new HttpError(409, { error: 'withdrawn', message: 'The agent was removed; nobody would read this reply' });
+      if (q.withdrawn_at || !ag || ag.revoked_at || q.agent_id !== hint.agent_id || String(q.card_id ?? '') !== String(hint.card_id ?? '')) {
+        throw new HttpError(409, { error: 'withdrawn', message: 'The agent was removed; nobody would read this reply' });
+      }
+      if (q.source === 'card_you') {
+        if (!card || card.state !== 'you' || card.holder !== q.agent_id) {
+          throw new HttpError(409, { error: 'withdrawn', message: 'This card is no longer waiting on this decision' });
+        }
+      }
       let text;
       let kind;
       if (body.option !== undefined) {
@@ -254,31 +343,143 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       }
       const inserted = await c.query(
         `insert into messages (kind, agent_id, project_id, card_key, question_id, body, reply_kind)
-         values ('reply', $1, $2, $3, $4, $5, $6) returning id`,
+         values ('reply', $1, $2, $3, $4::bigint, $5, $6) returning id`,
         [q.agent_id, q.project_id, q.card_key, q.id, text, kind],
       );
-      await c.query('update messages set answered_at = now() where id = $1', [q.id]);
+      await c.query('update messages set answered_at = now() where id = $1::bigint', [q.id]);
+      if (q.source === 'card_you' && card) {
+        await c.query(
+          `update cards set state = 'waiting', answered_at = now(), last_answer = $2,
+             version = version + 1, updated_at = now(), updated_by = 'owner'
+           where id = $1::bigint`,
+          [card.id, text],
+        );
+      }
       const project = await c.query('select name from projects where id = $1', [q.project_id]);
-      const replyId = Number(inserted.rows[0].id);
+      const replyIdStr = formatWireIdStr(inserted.rows[0].id);
+      const replyId = formatWireId(inserted.rows[0].id);
       await audit(c, {
         actor: 'owner',
         action: 'reply.send',
         project: project.rows[0].name,
-        target: `reply:${replyId}`,
-        detail: { question_id: Number(q.id), agent: q.agent_id, kind, text },
+        target: `reply:${replyIdStr}`,
+        detail: { question_id: formatWireId(q.id), question_id_str: formatWireIdStr(q.id), agent: q.agent_id, kind, text },
       });
-      return { ok: true, reply_id: replyId };
+      return { ok: true, reply_id: replyId, reply_id_str: replyIdStr };
+    });
+  }
+
+  async function ownerTaskWithdraw(body) {
+    const taskId = parsePgBigInt(body?.task_id);
+    if (!taskId) throw new HttpError(400, { error: 'invalid_input', message: 'task_id is required' });
+    return tx(pool, async (c) => {
+      const { rows } = await c.query(
+        "select m.*, p.name as project from messages m join projects p on p.id = m.project_id where m.id = $1::bigint and m.kind = 'task' for update of m",
+        [taskId],
+      );
+      const t = rows[0];
+      if (!t) throw new HttpError(404, { error: 'not_found' });
+      if (t.receipt === 'delivered') throw new HttpError(409, { error: 'already_delivered', message: 'This task was already delivered' });
+      if (t.cancelled_at) throw new HttpError(409, { error: 'already_cancelled', message: 'This task was already cancelled' });
+      if (t.superseded_by) throw new HttpError(409, { error: 'already_superseded', message: 'This task was already replaced by a retry' });
+      await c.query(
+        'update messages set cancelled_at = now(), withdrawn_at = coalesce(withdrawn_at, now()) where id = $1::bigint',
+        [taskId],
+      );
+      await audit(c, {
+        actor: 'owner',
+        action: 'task.withdraw',
+        project: t.project,
+        target: `task:${taskId}`,
+        detail: { agent: t.agent_id, had_been_fetched: Boolean(t.fetched_at) },
+      });
+      return { ok: true, task_id: formatWireId(taskId), task_id_str: taskId };
+    });
+  }
+
+  async function ownerTaskRetry(body) {
+    const taskId = parsePgBigInt(body?.task_id);
+    if (!taskId) throw new HttpError(400, { error: 'invalid_input', message: 'task_id is required' });
+    const explicitAgent = body?.agent_id !== undefined && body.agent_id !== null ? String(body.agent_id) : null;
+    const forceClaimed = body?.force_claimed === true;
+
+    const pre = await pool.query("select agent_id from messages where id = $1::bigint and kind = 'task'", [taskId]);
+    if (!pre.rows.length) throw new HttpError(404, { error: 'not_found' });
+    const targetAgentId = explicitAgent ?? pre.rows[0].agent_id;
+
+    return tx(pool, async (c) => {
+      // Lock target agent first, then old task row (global lock order: agents -> cards -> messages).
+      const agRes = await c.query(
+        'select id, revoked_at, permissions from agents where id = $1 for share',
+        [targetAgentId],
+      );
+      const ag = agRes.rows[0];
+      if (!ag) throw new HttpError(404, { error: 'no_agent', message: `No agent ${targetAgentId}` });
+      if (ag.revoked_at) throw new HttpError(409, { error: 'agent_revoked', message: `Agent ${targetAgentId} is revoked; pick an active agent` });
+
+      const { rows } = await c.query(
+        "select m.*, p.name as project from messages m join projects p on p.id = m.project_id where m.id = $1::bigint and m.kind = 'task' for update of m",
+        [taskId],
+      );
+      const old = rows[0];
+      if (!old) throw new HttpError(404, { error: 'not_found' });
+      if (!explicitAgent && old.agent_id !== targetAgentId) {
+        throw new HttpError(409, { error: 'conflict', message: 'Task recipient changed; retry again' });
+      }
+      if (!allows(ag.permissions?.projects, old.project) ||
+          !allows(ag.permissions?.actions, 'fetch_replies') ||
+          !allows(ag.permissions?.actions, 'ack_replies')) {
+        throw new HttpError(403, { error: 'permission_denied', message: `Agent ${targetAgentId} cannot receive tasks for ${old.project}` });
+      }
+      if (old.cancelled_at) throw new HttpError(409, { error: 'already_cancelled', message: 'This task was cancelled by the owner' });
+      if (old.superseded_by) throw new HttpError(409, { error: 'already_superseded', message: 'This task was already retried' });
+      if (old.receipt === 'delivered') throw new HttpError(409, { error: 'already_delivered', message: 'This task was already delivered' });
+
+      const wasClaimed = Boolean(old.fetched_at && !old.acked_at && !old.withdrawn_at);
+      if (wasClaimed && !forceClaimed) {
+        throw new HttpError(409, {
+          error: 'task_already_claimed',
+          message: 'This task was already fetched by its agent and may be running; confirm force_claimed to send a replacement',
+        });
+      }
+
+      const inserted = await c.query(
+        `insert into messages (kind, agent_id, project_id, card_key, body)
+         values ('task', $1, $2, $3, $4) returning id`,
+        [targetAgentId, old.project_id, old.card_key, old.body],
+      );
+      const newIdStr = formatWireIdStr(inserted.rows[0].id);
+      const newId = formatWireId(inserted.rows[0].id);
+      await c.query(
+        'update messages set withdrawn_at = coalesce(withdrawn_at, now()), superseded_by = $2::bigint where id = $1::bigint',
+        [taskId, newIdStr],
+      );
+      await audit(c, {
+        actor: 'owner',
+        action: 'task.retry',
+        project: old.project,
+        target: `task:${newIdStr}`,
+        detail: { previous_task_id: taskId, agent: targetAgentId, forced_claimed: wasClaimed },
+      });
+      return {
+        ok: true,
+        task_id: newId,
+        task_id_str: newIdStr,
+        ...(wasClaimed ? { warning: 'prior_recipient_may_have_executed' } : {}),
+      };
     });
   }
 
   async function auditPage(url) {
     const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 100, 1), 500);
-    const before = Number(url.searchParams.get('before')) || null;
+    const rawBefore = url.searchParams.get('before');
+    const before = rawBefore ? parsePgBigInt(rawBefore) : null;
+    if (rawBefore && !before) throw new HttpError(400, { error: 'invalid_input', message: 'before must be a positive integer id' });
     const { rows } = await pool.query(
-      'select id, at, actor, action, project, target, detail from audit where ($1::bigint is null or id < $1) order by id desc limit $2',
+      'select id, at, actor, action, project, target, detail from audit where ($1::bigint is null or id < $1::bigint) order by id desc limit $2',
       [before, limit],
     );
-    return { entries: rows.map((r) => ({ ...r, id: Number(r.id) })) };
+    return { entries: rows.map((r) => ({ ...r, id: formatWireId(r.id), id_str: formatWireIdStr(r.id) })) };
   }
 
   async function adminApi(req, res, rest, url) {
@@ -291,7 +492,13 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     const key = `${req.method} ${m ? `agents/:id${m[2] ? `/${m[2]}` : ''}` : rest}`;
     switch (key) {
       case 'GET info':
-        return send(res, 200, { version: VERSION, public_url: config.publicUrl, tz: config.tz, actions: ACTIONS.map((a) => a.name) });
+        return send(res, 200, {
+          version: VERSION,
+          board_instance_id: await getBoardInstanceId(pool),
+          public_url: config.publicUrl,
+          tz: config.tz,
+          actions: ACTIONS.map((a) => a.name),
+        });
       case 'GET projects':
         return send(res, 200, { projects: (await pool.query('select name, created_at from projects order by name')).rows });
       case 'POST projects': {

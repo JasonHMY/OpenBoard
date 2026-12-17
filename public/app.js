@@ -1,8 +1,8 @@
 import { STRINGS } from './i18n.js';
 
 // The owner page. Everything agents wrote is inserted as text, never as HTML.
-const STATES = ['todo', 'doing', 'waiting', 'done'];
-const ui = { lang: 'en', tab: 'board', project: null, data: null, audit: [], auditDone: false, error: null };
+const STATES = ['you', 'doing', 'queued', 'waiting', 'todo', 'stopped', 'done'];
+const ui = { lang: 'en', tab: 'board', project: null, data: null, extraTasks: [], audit: [], auditDone: false, error: null };
 try {
   const saved = localStorage.getItem('wb-lang');
   if (saved && STRINGS[saved]) ui.lang = saved;
@@ -82,10 +82,22 @@ async function load() {
     ui.data = null;
   } else if (status === 200) {
     ui.data = data;
+    ui.extraTasks = [];
     if (!ui.project || !data.projects.some((p) => p.name === ui.project)) ui.project = data.projects[0]?.name ?? null;
   } else {
     ui.error = t('loadFailed');
   }
+  render();
+}
+
+async function loadMoreTasks() {
+  if (!ui.data?.has_more_open_tasks) return;
+  const after = ui.data.open_tasks_next_after;
+  const { status, data } = await api(`/owner/state?tasks_after=${encodeURIComponent(after)}`);
+  if (status !== 200) return;
+  ui.extraTasks = ui.extraTasks.concat(data.open_tasks ?? []);
+  ui.data.has_more_open_tasks = data.has_more_open_tasks;
+  ui.data.open_tasks_next_after = data.open_tasks_next_after;
   render();
 }
 
@@ -114,7 +126,7 @@ function render() {
       h('p', { class: 'muted', text: t('signInBody') })));
     return;
   }
-  const open = ui.data.questions.length;
+  const open = ui.data.questions.length + (ui.data.open_tasks_total ?? 0);
   $('tabs').replaceChildren(...[
     ['board', t('tabBoard')],
     ['questions', open ? `${t('tabQuestions')} (${open})` : t('tabQuestions')],
@@ -168,11 +180,43 @@ function cardView(c) {
 
 function questionsView() {
   const d = ui.data;
+  const tasks = (d.open_tasks ?? []).concat(ui.extraTasks);
   const open = h('div', { class: 'panel' }, h('h2', { text: t('openQuestions') }),
     d.questions.length ? d.questions.map(openQuestion) : h('p', { class: 'muted', text: t('noQuestions') }));
+  const taskPanel = h('div', { class: 'panel' },
+    h('h2', { text: `${t('openTasks')} (${d.open_tasks_total ?? tasks.length})` }),
+    tasks.length ? tasks.map(openTaskRow) : h('p', { class: 'muted', text: t('noTasks') }),
+    d.has_more_open_tasks ? h('p', {}, h('button', { type: 'button', class: 'ghost', onclick: loadMoreTasks }, t('loadMore'))) : null);
   const done = h('div', { class: 'panel' }, h('h2', { text: t('answeredQuestions') }),
     d.answered.length ? d.answered.map(answeredQuestion) : h('p', { class: 'muted', text: t('noAnswered') }));
-  return h('div', {}, open, done);
+  return h('div', {}, open, taskPanel, done);
+}
+
+function openTaskRow(task) {
+  const status = h('span', { class: 'muted' });
+  const cancel = async () => {
+    const { status: code, data } = await api('/owner/task/withdraw', { task_id: task.id_str });
+    status.textContent = code === 200 ? t('taskCancelled') : (data.message || data.error || String(code));
+    if (code === 200) load();
+  };
+  const retry = async () => {
+    const claimed = task.status === 'claimed';
+    if (claimed && !window.confirm(t('taskRetryClaimedWarn'))) return;
+    const { status: code, data } = await api('/owner/task/retry', { task_id: task.id_str, force_claimed: claimed });
+    status.textContent = code === 200 ? t('taskRetried') : (data.message || data.error || String(code));
+    if (code === 200) load();
+  };
+  return h('div', { class: 'q' },
+    h('div', { class: 'meta' }, `${agentName(task.agent_id)} · ${task.project}${task.key ? ` · ${t('about')} ${task.key}` : ''} · ${when(task.created_at)}`),
+    h('div', { class: 'body' }, task.body),
+    h('div', { class: 'meta' },
+      h('span', { class: task.status === 'failed' || task.status === 'returned' || task.status === 'checking' ? 'badge warn' : 'badge', text: task.status }),
+      ' ',
+      h('button', { type: 'button', class: 'ghost', onclick: cancel }, t('taskCancel')),
+      ' ',
+      h('button', { type: 'button', class: 'ghost', onclick: retry }, t('taskRetry')),
+      ' ',
+      status));
 }
 
 function questionMeta(q) {

@@ -91,6 +91,8 @@ export async function getAgent(pool, id) {
                and m.answered_at is null and m.withdrawn_at is null) as open_questions,
             (select count(*)::int from messages m where m.agent_id = a.id and m.kind = 'reply'
                and m.acked_at is null and m.withdrawn_at is null) as undelivered_replies,
+            (select count(*)::int from messages m where m.agent_id = a.id and m.kind = 'task'
+               and m.acked_at is null and m.withdrawn_at is null and m.cancelled_at is null and m.superseded_by is null) as undelivered_tasks,
             (select count(*)::int from cards c where c.holder = a.id and c.state <> 'done') as unfinished_cards
      from agents a where a.id = $1`,
     [id],
@@ -128,12 +130,25 @@ async function revokeIn(c, id, actor) {
   return { revoked_at: done.rows[0].revoked_at, already: false };
 }
 
-// Remove steps 2-4: withdraw its open questions, keep the owner's unread replies for the owner to check,
-// and hand its unfinished cards back to the project owner. Safe to run again.
+// Remove steps 2-4 in global lock order (agents -> cards -> messages):
+// hand unfinished cards back to the project owner (moving 'you' -> 'waiting'),
+// withdraw open questions (ask_owner and card_you), and return unacked replies & tasks for owner review.
 async function releaseIn(c, id, actor) {
   const agent = await c.query('select revoked_at from agents where id = $1 for update', [id]);
   if (!agent.rows.length) throw new AgentError(404, 'no_agent', `No agent ${id}`);
   if (!agent.rows[0].revoked_at) throw new AgentError(409, 'not_revoked', 'Revoke the token first');
+  const cards = await c.query(
+    `update cards c
+     set holder = null,
+         state = case when c.state = 'you' then 'waiting' else c.state end,
+         version = version + 1,
+         updated_at = now(),
+         updated_by = 'system'
+     from projects p
+     where c.project_id = p.id and c.holder = $1 and c.state <> 'done'
+     returning p.name as project, c.key, c.version, c.state, c.title`,
+    [id],
+  );
   const questions = await c.query(
     `update messages set withdrawn_at = now() where agent_id = $1 and kind = 'question'
        and answered_at is null and withdrawn_at is null returning id`,
@@ -144,11 +159,11 @@ async function releaseIn(c, id, actor) {
      where agent_id = $1 and kind = 'reply' and acked_at is null and withdrawn_at is null returning id`,
     [id],
   );
-  const cards = await c.query(
-    `update cards c set holder = null, version = version + 1, updated_at = now(), updated_by = 'system'
-     from projects p
-     where c.project_id = p.id and c.holder = $1 and c.state <> 'done'
-     returning p.name as project, c.key, c.version, c.state, c.title`,
+  // Keep cancelled_at NULL on agent-revoked tasks so they stay in open_tasks and remain retryable by the owner.
+  const tasks = await c.query(
+    `update messages set withdrawn_at = now(), receipt = 'checking', refusal = 'agent removed before handling it'
+     where agent_id = $1 and kind = 'task' and acked_at is null and withdrawn_at is null
+       and cancelled_at is null and superseded_by is null returning id`,
     [id],
   );
   for (const card of cards.rows) {
@@ -163,6 +178,7 @@ async function releaseIn(c, id, actor) {
   const counts = {
     withdrawn_questions: questions.rowCount,
     replies_returned: replies.rowCount,
+    tasks_returned: tasks.rowCount,
     cards_handed_back: cards.rowCount,
   };
   await audit(c, { actor, action: 'agent.remove', target: id, detail: counts });

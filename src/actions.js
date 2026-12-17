@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { audit, tx } from './db.js';
+import { formatWireId, formatWireIdStr, parsePgBigInt } from './ids.js';
 
 // The seven agent actions. HTTP (src/agent-http.js) and MCP (src/mcp.js) both go through runAction().
 
@@ -33,10 +34,12 @@ const HTTP_STATUS = Object.freeze({
   permission_denied: 403,
   'not-found': 404,
   'stale-base': 409,
+  conflict: 409,
   credential_blocked: 422,
 });
 
 export const CARD_STATES = Object.freeze(['todo', 'doing', 'waiting', 'done']);
+export const READ_CARD_STATES = Object.freeze(['todo', 'doing', 'queued', 'waiting', 'you', 'stopped', 'done']);
 export const RECEIPTS = Object.freeze(['delivered', 'checking', 'failed']);
 const PROJECT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 const KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
@@ -60,7 +63,7 @@ export const ACTIONS = Object.freeze([
     name: 'list_cards',
     title: 'List cards',
     description: 'List cards, newest change first, without bodies. Each card carries write_base for write_card.',
-    inputSchema: object({ project: projectArg, state: { type: 'string', enum: CARD_STATES } }),
+    inputSchema: object({ project: projectArg, state: { type: 'string', enum: READ_CARD_STATES } }),
     run: listCards,
   },
   {
@@ -99,9 +102,9 @@ export const ACTIONS = Object.freeze([
   {
     name: 'fetch_replies',
     title: 'Fetch replies',
-    description: 'Fetch owner replies you have not acknowledged, oldest first. Fetching records claimed_at only; a reply comes back until ack_replies.',
+    description: 'Fetch owner replies and tasks you have not acknowledged, oldest first. Fetching records claimed_at only; an item comes back until ack_replies.',
     inputSchema: object({
-      after: { type: 'integer', minimum: 0, description: 'Only replies with reply_id above this.' },
+      after: { type: ['integer', 'string'], description: 'Only replies/tasks with reply_id above this (0 or positive bigint).' },
       limit: { type: 'integer', minimum: 1, maximum: 20 },
     }),
     run: fetchReplies,
@@ -109,14 +112,14 @@ export const ACTIONS = Object.freeze([
   {
     name: 'ack_replies',
     title: 'Acknowledge replies',
-    description: 'Report what happened to fetched replies: delivered (handled), checking (a person must look) or failed (with refusal).',
+    description: 'Report what happened to fetched replies or tasks: delivered (handled), checking (a person must look) or failed (with refusal).',
     inputSchema: object({
       receipts: {
         type: 'array',
         minItems: 1,
         maxItems: 50,
         items: object({
-          reply_id: { type: 'integer', minimum: 1 },
+          reply_id: { type: ['integer', 'string'] },
           status: { type: 'string', enum: RECEIPTS },
           refusal: { type: 'string', maxLength: LIMITS.refusal },
         }, ['reply_id', 'status']),
@@ -195,7 +198,7 @@ async function listProjects({ pool, agent }) {
 }
 
 async function listCards({ pool, agent, baseKey }, input) {
-  const state = optionalEnum(input, 'state', CARD_STATES);
+  const state = optionalEnum(input, 'state', READ_CARD_STATES);
   let projects;
   if (input.project !== undefined) {
     projects = [await existingProject(pool, input.project)];
@@ -265,6 +268,10 @@ async function writeCard({ pool, agent, baseKey }, input) {
       if (version === null) throw new Rejection('invalid-input', 'base is not a write_base from this board; read the card again');
       if (!now) throw new Rejection('not-found', `No card ${key} in ${project.name}; write with base null to create it`);
       if (now.version !== version) throw stale(baseKey, project.name, now, `The card is at version ${now.version}, not ${version}`, shown);
+      // Rollback baseline guard: protect existing 'you' cards until full card_you write lifecycle is active.
+      if (now.state === 'you') {
+        throw new Rejection('conflict', 'This card is awaiting an owner decision; answer it or release its agent before editing');
+      }
       ({ rows } = await c.query(
         `update cards set title = coalesce($3, title), state = coalesce($4, state), body = coalesce($5, body),
            holder = $6, version = version + 1, updated_at = now(), updated_by = $7
@@ -313,54 +320,72 @@ async function askOwner({ pool, agent }, input) {
        values ('question', $1, $2, $3, $4, $5) returning id, created_at`,
       [agent.id, project.id, key, question, options === null ? null : JSON.stringify(options)],
     );
-    const id = Number(rows[0].id);
+    const idStr = formatWireIdStr(rows[0].id);
+    const id = formatWireId(rows[0].id);
     await audit(c, {
       actor: `agent:${agent.id}`,
       action: 'question.ask',
       project: project.name,
-      target: key ? `${key} question:${id}` : `question:${id}`,
+      target: key ? `${key} question:${idStr}` : `question:${idStr}`,
       detail: { question, options },
     });
-    return { ok: true, status: 'adopted', question: { id, project: project.name, key, created_at: rows[0].created_at } };
+    return { ok: true, status: 'adopted', question: { id, id_str: idStr, project: project.name, key, created_at: rows[0].created_at } };
   });
 }
 
 async function fetchReplies({ pool, agent }, input) {
-  const after = optionalInt(input, 'after', 0, Number.MAX_SAFE_INTEGER) ?? 0;
+  const after = input.after === undefined ? '0' : parsePgBigInt(input.after, { allowZero: true });
+  if (after === null) throw new Rejection('invalid-input', 'after must be 0 or a positive integer id');
   const limit = optionalInt(input, 'limit', 1, 20) ?? 20;
-  const { rows } = await tx(pool, async (c) => {
+  const { rows, instanceId } = await tx(pool, async (c) => {
     await lockLiveAgent(c, agent.id);
-    return c.query(
+    const meta = await c.query('select instance_id from board_meta where id = 1');
+    const res = await c.query(
       `with picked as (
          select id from messages
-         where agent_id = $1 and kind = 'reply' and acked_at is null and withdrawn_at is null and id > $2
+         where agent_id = $1 and kind in ('reply', 'task')
+           and acked_at is null and withdrawn_at is null and cancelled_at is null and superseded_by is null
+           and id > $2::bigint
          order by id limit $3
+         for update
        ), marked as (
          update messages m set fetched_at = coalesce(m.fetched_at, now())
-         from picked where m.id = picked.id
+         from picked
+         where m.id = picked.id
+           and m.acked_at is null and m.withdrawn_at is null and m.cancelled_at is null and m.superseded_by is null
          returning m.*
        )
-       select r.id, r.question_id, q.body as question, p.name as project, r.card_key, r.reply_kind, r.body,
+       select r.id, r.kind, r.question_id, q.body as question, p.name as project, r.card_key, r.reply_kind, r.body,
               r.created_at, r.fetched_at
-       from marked r join messages q on q.id = r.question_id join projects p on p.id = r.project_id
+       from marked r left join messages q on q.id = r.question_id join projects p on p.id = r.project_id
        order by r.id`,
       [agent.id, after, limit],
     );
+    return { rows: res.rows, instanceId: meta.rows[0]?.instance_id ?? null };
   });
   const replies = rows
     .filter((r) => allows(agent.permissions?.projects, r.project))
     .map((r) => ({
-      reply_id: Number(r.id),
-      question_id: Number(r.question_id),
+      reply_id: formatWireId(r.id),
+      reply_id_str: formatWireIdStr(r.id),
+      message_type: r.kind,
+      question_id: r.question_id === null ? null : formatWireId(r.question_id),
+      question_id_str: formatWireIdStr(r.question_id),
       project: r.project,
       key: r.card_key,
-      kind: r.reply_kind,
+      kind: r.kind === 'task' ? 'task' : r.reply_kind,
       text: r.body,
-      question: r.question,
+      question: r.question ?? null,
       created_at: r.created_at,
       claimed_at: r.fetched_at,
     }));
-  return { replies, next_after: replies.length ? replies[replies.length - 1].reply_id : after };
+  const nextAfterStr = replies.length ? replies[replies.length - 1].reply_id_str : after;
+  return {
+    board_instance_id: instanceId,
+    replies,
+    next_after: formatWireId(nextAfterStr),
+    next_after_str: nextAfterStr,
+  };
 }
 
 async function ackReplies({ pool, agent }, input) {
@@ -368,8 +393,11 @@ async function ackReplies({ pool, agent }, input) {
   if (!Array.isArray(receipts) || !receipts.length || receipts.length > 50) {
     throw new Rejection('invalid-input', 'receipts must hold 1 to 50 entries');
   }
-  for (const r of receipts) {
-    if (!r || typeof r !== 'object' || !Number.isInteger(r.reply_id) || r.reply_id < 1 || !RECEIPTS.includes(r.status)) {
+  const normalized = [];
+  for (let i = 0; i < receipts.length; i++) {
+    const r = receipts[i];
+    const idStr = r && typeof r === 'object' ? parsePgBigInt(r.reply_id) : null;
+    if (!idStr || !RECEIPTS.includes(r.status)) {
       throw new Rejection('invalid-input', 'Each receipt needs reply_id and status (delivered, checking or failed)');
     }
     for (const k of Object.keys(r)) {
@@ -382,32 +410,42 @@ async function ackReplies({ pool, agent }, input) {
       throw new Rejection('invalid-input', `refusal must be a string up to ${LIMITS.refusal} characters`);
     }
     blockCredentials(r.refusal);
+    const trimmedRefusal = (r.status === 'failed' || r.status === 'checking') && typeof r.refusal === 'string' && r.refusal.trim()
+      ? r.refusal.trim()
+      : null;
+    normalized.push({ idx: i, idStr, wireId: formatWireId(idStr), status: r.status, refusal: trimmedRefusal });
   }
+  // Lock message rows in ascending ID order to prevent lock-inversion deadlocks across concurrent batches.
+  const ordered = [...normalized].sort((a, b) => (BigInt(a.idStr) < BigInt(b.idStr) ? -1 : BigInt(a.idStr) > BigInt(b.idStr) ? 1 : a.idx - b.idx));
   return tx(pool, async (c) => {
     await lockLiveAgent(c, agent.id);
-    const out = [];
-    for (const r of receipts) {
+    const out = new Array(normalized.length);
+    for (const r of ordered) {
       const updated = await c.query(
         `update messages set acked_at = now(), fetched_at = coalesce(fetched_at, now()), receipt = $3, refusal = $4
-         where id = $1 and agent_id = $2 and kind = 'reply' and acked_at is null and withdrawn_at is null
+         where id = $1::bigint and agent_id = $2 and kind in ('reply', 'task')
+           and acked_at is null and withdrawn_at is null and cancelled_at is null and superseded_by is null
          returning id, receipt`,
-        [r.reply_id, agent.id, r.status, r.status === 'failed' ? r.refusal.trim() : null],
+        [r.idStr, agent.id, r.status, r.refusal],
       );
       if (updated.rows.length) {
-        out.push({ reply_id: r.reply_id, status: r.status });
+        out[r.idx] = { reply_id: r.wireId, status: r.status };
         await audit(c, {
           actor: `agent:${agent.id}`,
           action: 'reply.ack',
-          target: `reply:${r.reply_id}`,
-          detail: { status: r.status, refusal: r.status === 'failed' ? r.refusal.trim() : undefined },
+          target: `reply:${r.idStr}`,
+          detail: { status: r.status, refusal: r.refusal ?? undefined },
         });
         continue;
       }
       const known = await c.query(
-        "select receipt from messages where id = $1 and agent_id = $2 and kind = 'reply'",
-        [r.reply_id, agent.id],
+        `select receipt, withdrawn_at, cancelled_at, superseded_by from messages
+         where id = $1::bigint and agent_id = $2 and kind in ('reply', 'task')`,
+        [r.idStr, agent.id],
       );
-      out.push({ reply_id: r.reply_id, status: known.rows[0]?.receipt ?? 'not-found' });
+      const row = known.rows[0];
+      const finalStatus = !row ? 'not-found' : (row.receipt ?? (row.cancelled_at || row.superseded_by || row.withdrawn_at ? 'withdrawn' : 'not-found'));
+      out[r.idx] = { reply_id: r.wireId, status: finalStatus };
     }
     return { receipts: out };
   });
