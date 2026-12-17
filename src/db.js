@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,7 +17,16 @@ export async function migrate(pool) {
   await tx(pool, async (c) => {
     await c.query("select pg_advisory_xact_lock(hashtext('workboard-core:schema'))");
     await c.query(sql);
+    await c.query(
+      'insert into board_meta (id, instance_id) values (1, $1) on conflict (id) do nothing',
+      [crypto.randomUUID()],
+    );
   });
+}
+
+export async function getBoardInstanceId(pool) {
+  const { rows } = await pool.query('select instance_id from board_meta where id = 1');
+  return rows[0]?.instance_id ?? null;
 }
 
 export async function tx(pool, fn) {
