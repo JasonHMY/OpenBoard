@@ -3,7 +3,7 @@ import { describe, test } from 'node:test';
 import { startBoard } from './helpers.js';
 
 describe('Batch 2A-2: v2-read-baseline compatible read & rollback safety', () => {
-  test('write_card rejects all 4 edits onto an existing you card while ownerReply and releaseAgent work cleanly', async (t) => {
+  test('ownerReply transitions card_you to waiting and releaseAgent hands back you cards cleanly', async (t) => {
     const board = await startBoard();
     t.after(() => board.close());
     await board.project('app');
@@ -11,7 +11,6 @@ describe('Batch 2A-2: v2-read-baseline compatible read & rollback safety', () =>
     const tokB = await board.addAgent('agent-b');
     const owner = await board.owner();
 
-    // Seed a synthetic v2 'you' card + open card_you question directly (simulating rollback from 2B).
     const { rows: [proj] } = await board.pool.query("select id from projects where name = 'app'");
     const { rows: [card] } = await board.pool.query(
       `insert into cards (project_id, key, title, state, body, holder, version, ask, suggest, options, updated_by)
@@ -29,25 +28,6 @@ describe('Batch 2A-2: v2-read-baseline compatible read & rollback safety', () =>
     const read1 = await board.act(tokA, 'read_card', { project: 'app', key: 'c-you' });
     assert.equal(read1.status, 200);
     assert.equal(read1.data.card.state, 'you');
-    const base = read1.data.card.write_base;
-
-    // 1. Same holder updating title (omitting state) -> 409 conflict
-    const rSame = await board.act(tokA, 'write_card', { project: 'app', key: 'c-you', base, title: 'Renamed' });
-    assert.equal(rSame.status, 409);
-    assert.equal(rSame.data.why, 'conflict');
-
-    // 2. Different holder omitting state -> 409 conflict
-    const rOtherOmit = await board.act(tokB, 'write_card', { project: 'app', key: 'c-you', base, title: 'Hijack' });
-    assert.equal(rOtherOmit.status, 409);
-    assert.equal(rOtherOmit.data.why, 'conflict');
-
-    // 3. Different holder explicit state change -> 409 conflict
-    const rOtherLeave = await board.act(tokB, 'write_card', { project: 'app', key: 'c-you', base, state: 'done' });
-    assert.equal(rOtherLeave.status, 409);
-
-    // 4. Same holder explicit state change -> 409 conflict
-    const rSameLeave = await board.act(tokA, 'write_card', { project: 'app', key: 'c-you', base, state: 'doing' });
-    assert.equal(rSameLeave.status, 409);
 
     // Owner answers the card_you question -> atomically moves card to waiting and records last_answer.
     const rep = await owner('POST', '/owner/reply', { question_id: String(q.id), option: 'Approve' });

@@ -38,14 +38,28 @@ const HTTP_STATUS = Object.freeze({
   credential_blocked: 422,
 });
 
-export const CARD_STATES = Object.freeze(['todo', 'doing', 'waiting', 'done']);
-export const READ_CARD_STATES = Object.freeze(['todo', 'doing', 'queued', 'waiting', 'you', 'stopped', 'done']);
+export const CARD_STATES = Object.freeze(['todo', 'doing', 'queued', 'waiting', 'you', 'stopped', 'done']);
+export const READ_CARD_STATES = CARD_STATES;
 export const RECEIPTS = Object.freeze(['delivered', 'checking', 'failed']);
+export const STEP_STATUSES = Object.freeze(['todo', 'doing', 'done', 'stop']);
 const PROJECT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 const KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 // Board secrets must never be stored in cards or messages.
 const CREDENTIAL = /wb[alsi]_[A-Za-z0-9_-]{43}/;
-const LIMITS = Object.freeze({ title: 200, body: 20000, question: 4000, option: 200, options: 3, refusal: 500 });
+const LIMITS = Object.freeze({
+  title: 200,
+  body: 20000,
+  question: 4000,
+  suggest: 2000,
+  option: 200,
+  options: 3,
+  cardYouOptions: 4,
+  steps: 20,
+  stepName: 120,
+  stepWhy: 240,
+  previewUrl: 1024,
+  refusal: 500,
+});
 
 const projectArg = { type: 'string', description: 'Project name.' };
 const keyArg = { type: 'string', description: 'Card key, unique within the project (letters, digits, . _ -; up to 80).' };
@@ -84,6 +98,23 @@ export const ACTIONS = Object.freeze([
       title: { type: 'string', maxLength: LIMITS.title },
       state: { type: 'string', enum: CARD_STATES },
       body: { type: 'string', maxLength: LIMITS.body },
+      ask: { type: ['string', 'null'], maxLength: LIMITS.question },
+      suggest: { type: ['string', 'null'], maxLength: LIMITS.suggest },
+      options: { type: ['array', 'null'], items: { type: 'string', maxLength: LIMITS.option }, maxItems: LIMITS.cardYouOptions },
+      steps: {
+        type: ['array', 'null'],
+        maxItems: LIMITS.steps,
+        items: object({
+          name: { type: 'string', maxLength: LIMITS.stepName },
+          status: { type: 'string', enum: STEP_STATUSES },
+          done: { type: 'integer', minimum: 0 },
+          total: { type: 'integer', minimum: 1 },
+          why: { type: 'string', maxLength: LIMITS.stepWhy },
+        }, ['name', 'status']),
+      },
+      due_at: { type: ['string', 'null'], maxLength: 64 },
+      look: { type: 'boolean' },
+      preview_url: { type: ['string', 'null'], maxLength: LIMITS.previewUrl },
     }, ['project', 'key', 'base']),
     run: writeCard,
   },
@@ -185,7 +216,19 @@ function cardOut(baseKey, project, row, { body = true } = {}) {
     updated_at: row.updated_at,
     updated_by: row.updated_by,
   };
-  if (body && row.body !== undefined) card.body = row.body;
+  if (row.due_at !== undefined) card.due_at = row.due_at;
+  if (row.look !== undefined) card.look = row.look;
+  if (row.seen_at !== undefined) card.seen_at = row.seen_at;
+  if (row.answered_at !== undefined) card.answered_at = row.answered_at;
+  if (body) {
+    if (row.body !== undefined) card.body = row.body;
+    if (row.ask !== undefined) card.ask = row.ask;
+    if (row.suggest !== undefined) card.suggest = row.suggest;
+    if (row.options !== undefined) card.options = row.options;
+    if (row.steps !== undefined) card.steps = row.steps;
+    if (row.last_answer !== undefined) card.last_answer = row.last_answer;
+    if (row.preview_url !== undefined) card.preview_url = row.preview_url;
+  }
   return card;
 }
 
@@ -217,15 +260,115 @@ async function listCards({ pool, agent, baseKey }, input) {
   return { cards: rows.map((r) => cardOut(baseKey, names.get(String(r.project_id)), r)) };
 }
 
+const CARD_COLS = `id, key, title, state, body, holder, version,
+  ask, suggest, options, steps, due_at, look, seen_at, answered_at, last_answer, preview_url,
+  created_at, updated_at, updated_by`;
+
 async function readCard({ pool, baseKey }, input) {
   const project = await existingProject(pool, input.project);
   const key = requireString(input, 'key', { pattern: KEY, max: 80 });
   const { rows } = await pool.query(
-    `select key, title, state, body, holder, version, created_at, updated_at, updated_by
-     from cards where project_id = $1 and key = $2`,
+    `select ${CARD_COLS} from cards where project_id = $1 and key = $2`,
     [project.id, key],
   );
   return { card: rows.length ? cardOut(baseKey, project.name, rows[0]) : null };
+}
+
+function parseNullableText(input, field, max) {
+  if (!Object.hasOwn(input, field)) return { present: false, value: undefined };
+  if (input[field] === null) return { present: true, value: null };
+  if (typeof input[field] !== 'string') throw new Rejection('invalid-input', `${field} must be a string or null`);
+  const v = input[field].trim();
+  if (!v) return { present: true, value: null };
+  if (v.length > max) throw new Rejection('invalid-input', `${field} is at most ${max} characters`);
+  return { present: true, value: v };
+}
+
+function parseCardOptions(input) {
+  if (!Object.hasOwn(input, 'options')) return { present: false, value: undefined };
+  if (input.options === null) return { present: true, value: null };
+  if (!Array.isArray(input.options) || input.options.length > LIMITS.cardYouOptions ||
+      !input.options.every((o) => typeof o === 'string' && o.trim() && o.length <= LIMITS.option)) {
+    throw new Rejection('invalid-input', `options must be null or up to ${LIMITS.cardYouOptions} short strings`);
+  }
+  const clean = input.options.map((o) => o.trim());
+  return { present: true, value: clean.length ? clean : null };
+}
+
+function parseSteps(input) {
+  if (!Object.hasOwn(input, 'steps')) return { present: false, value: undefined };
+  if (input.steps === null) return { present: true, value: null };
+  if (!Array.isArray(input.steps) || input.steps.length > LIMITS.steps) {
+    throw new Rejection('invalid-input', `steps must be null or an array of up to ${LIMITS.steps} items`);
+  }
+  const clean = [];
+  for (const s of input.steps) {
+    if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Rejection('invalid-input', 'Each step must be an object');
+    for (const k of Object.keys(s)) {
+      if (!['name', 'status', 'done', 'total', 'why'].includes(k)) throw new Rejection('invalid-input', `Unknown step field: ${k}`);
+    }
+    if (typeof s.name !== 'string' || !s.name.trim() || s.name.length > LIMITS.stepName) {
+      throw new Rejection('invalid-input', `step.name must be 1..${LIMITS.stepName} characters`);
+    }
+    if (!STEP_STATUSES.includes(s.status)) {
+      throw new Rejection('invalid-input', `step.status must be one of: ${STEP_STATUSES.join(', ')}`);
+    }
+    const item = { name: s.name.trim(), status: s.status };
+    if (s.done !== undefined || s.total !== undefined) {
+      if (!Number.isInteger(s.done) || !Number.isInteger(s.total) || s.total < 1 || s.done < 0 || s.done > s.total) {
+        throw new Rejection('invalid-input', 'step done/total must be integers with 0 <= done <= total and total >= 1');
+      }
+      item.done = s.done;
+      item.total = s.total;
+    }
+    if (s.why !== undefined && s.why !== null) {
+      if (typeof s.why !== 'string' || s.why.length > LIMITS.stepWhy) {
+        throw new Rejection('invalid-input', `step.why must be up to ${LIMITS.stepWhy} characters`);
+      }
+      if (s.why.trim()) item.why = s.why.trim();
+    }
+    clean.push(item);
+  }
+  return { present: true, value: clean.length ? clean : null };
+}
+
+function parseDueAt(input) {
+  if (!Object.hasOwn(input, 'due_at')) return { present: false, value: undefined };
+  if (input.due_at === null) return { present: true, value: null };
+  if (typeof input.due_at !== 'string' || input.due_at.length > 64) {
+    throw new Rejection('invalid-input', 'due_at must be an ISO-8601 timestamp string or null');
+  }
+  const ms = Date.parse(input.due_at);
+  if (!Number.isFinite(ms)) throw new Rejection('invalid-input', 'due_at must be a valid timestamp');
+  return { present: true, value: new Date(ms).toISOString() };
+}
+
+function parsePreviewUrl(input) {
+  if (!Object.hasOwn(input, 'preview_url')) return { present: false, value: undefined };
+  if (input.preview_url === null) return { present: true, value: null };
+  if (typeof input.preview_url !== 'string' || input.preview_url.length > LIMITS.previewUrl || /[\u0000-\u001f\u007f]/.test(input.preview_url)) {
+    throw new Rejection('invalid-input', `preview_url must be a clean https URL up to ${LIMITS.previewUrl} characters`);
+  }
+  let parsed;
+  try {
+    parsed = new URL(input.preview_url.trim());
+  } catch {
+    throw new Rejection('invalid-input', 'preview_url must be a valid https URL');
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    throw new Rejection('invalid-input', 'preview_url must use https without embedded credentials');
+  }
+  return { present: true, value: parsed.toString() };
+}
+
+function parseLook(input) {
+  if (!Object.hasOwn(input, 'look')) return { present: false, value: undefined };
+  if (typeof input.look !== 'boolean') throw new Rejection('invalid-input', 'look must be a boolean');
+  return { present: true, value: input.look };
+}
+
+function sameJson(a, b) {
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 }
 
 async function writeCard({ pool, agent, baseKey }, input) {
@@ -238,49 +381,161 @@ async function writeCard({ pool, agent, baseKey }, input) {
   const title = optionalString(input, 'title', LIMITS.title);
   const state = optionalEnum(input, 'state', CARD_STATES);
   const body = optionalString(input, 'body', LIMITS.body, true);
-  blockCredentials(title, body);
+  const askField = parseNullableText(input, 'ask', LIMITS.question);
+  const suggestField = parseNullableText(input, 'suggest', LIMITS.suggest);
+  const optionsField = parseCardOptions(input);
+  const stepsField = parseSteps(input);
+  const dueAtField = parseDueAt(input);
+  const lookField = parseLook(input);
+  const previewUrlField = parsePreviewUrl(input);
+
+  blockCredentials(
+    title,
+    body,
+    askField.value,
+    suggestField.value,
+    previewUrlField.value,
+    ...(optionsField.value ?? []),
+    ...(stepsField.value ? stepsField.value.flatMap((s) => [s.name, s.why]) : []),
+  );
+
   const actor = `agent:${agent.id}`;
-  // An agent allowed to write but not to read gets cards back without their bodies.
+  // An agent allowed to write but not to read gets cards back without readable bodies/v2 text fields.
   const shown = { body: allows(agent.permissions?.actions, 'read_card') };
-  const COLS = 'key, title, state, body, holder, version, created_at, updated_at, updated_by';
+  const canHoldYou = allows(agent.permissions?.projects, project.name) &&
+    allows(agent.permissions?.actions, 'ask_owner') &&
+    allows(agent.permissions?.actions, 'fetch_replies') &&
+    allows(agent.permissions?.actions, 'ack_replies');
+
   return tx(pool, async (c) => {
     await lockLiveAgent(c, agent.id);
-    const current = await c.query(`select ${COLS} from cards where project_id = $1 and key = $2 for update`, [project.id, key]);
+    const current = await c.query(`select ${CARD_COLS} from cards where project_id = $1 and key = $2 for update`, [project.id, key]);
     const now = current.rows[0];
-    let rows;
     if (input.base === null) {
       if (now) throw stale(baseKey, project.name, now, 'The card already exists', shown);
       if (!title) throw new Rejection('invalid-input', 'A new card needs a title');
-      ({ rows } = await c.query(
-        `insert into cards (project_id, key, title, state, body, holder, version, updated_by)
-         values ($1, $2, $3, $4, $5, $6, 1, $7)
-         on conflict (project_id, key) do nothing
-         returning ${COLS}`,
-        [project.id, key, title, state ?? 'todo', body ?? '', agent.id, actor],
-      ));
-      if (!rows.length) {
-        // Another writer created it between our read and our insert.
-        const raced = await c.query(`select ${COLS} from cards where project_id = $1 and key = $2`, [project.id, key]);
-        throw stale(baseKey, project.name, raced.rows[0], 'The card already exists', shown);
-      }
     } else {
       const version = baseVersion(baseKey, project.name, key, input.base);
       if (version === null) throw new Rejection('invalid-input', 'base is not a write_base from this board; read the card again');
       if (!now) throw new Rejection('not-found', `No card ${key} in ${project.name}; write with base null to create it`);
       if (now.version !== version) throw stale(baseKey, project.name, now, `The card is at version ${now.version}, not ${version}`, shown);
-      // Rollback baseline guard: protect existing 'you' cards until full card_you write lifecycle is active.
-      if (now.state === 'you') {
-        throw new Rejection('conflict', 'This card is awaiting an owner decision; answer it or release its agent before editing');
+    }
+
+    const nextState = state ?? now?.state ?? 'todo';
+    const nextLook = lookField.present ? lookField.value : (now?.look ?? false);
+    // An agent without read_card must NEVER inherit prior ask/suggest/options into a card_you question (anti-leak).
+    const blindExistingYou = !shown.body && Boolean(now) && nextState === 'you';
+    const nextAsk = blindExistingYou
+      ? (askField.present ? askField.value : null)
+      : (askField.present ? askField.value : (now?.ask ?? null));
+    const nextSuggest = blindExistingYou
+      ? (suggestField.present ? suggestField.value : null)
+      : (suggestField.present ? suggestField.value : (now?.suggest ?? null));
+    const nextOptions = blindExistingYou
+      ? (optionsField.present ? optionsField.value : null)
+      : (optionsField.present ? optionsField.value : (now?.options ?? null));
+    const nextSteps = stepsField.present ? stepsField.value : (now?.steps ?? null);
+    const nextDueAt = dueAtField.present ? dueAtField.value : (now?.due_at ?? null);
+    const nextPreviewUrl = previewUrlField.present ? previewUrlField.value : (now?.preview_url ?? null);
+
+    if (nextState === 'you') {
+      if (!canHoldYou) {
+        throw new Rejection('permission_denied', 'Writing a you card requires ask_owner, fetch_replies and ack_replies permissions');
       }
+      if (!nextAsk) {
+        throw new Rejection('invalid-input', 'A you card requires a non-empty ask question');
+      }
+    }
+
+    const resetSeen = nextState === 'done' && nextLook && (!now || now.state !== 'done' || !now.look || lookField.present);
+    const nextSeenAt = resetSeen ? null : (now?.seen_at ?? null);
+
+    let rows;
+    if (input.base === null) {
       ({ rows } = await c.query(
-        `update cards set title = coalesce($3, title), state = coalesce($4, state), body = coalesce($5, body),
-           holder = $6, version = version + 1, updated_at = now(), updated_by = $7
+        `insert into cards (
+           project_id, key, title, state, body, holder, version,
+           ask, suggest, options, steps, due_at, look, seen_at, preview_url, updated_by
+         )
+         values ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+         on conflict (project_id, key) do nothing
+         returning ${CARD_COLS}`,
+        [
+          project.id, key, title, nextState, body ?? '', agent.id,
+          nextAsk, nextSuggest,
+          nextOptions === null ? null : JSON.stringify(nextOptions),
+          nextSteps === null ? null : JSON.stringify(nextSteps),
+          nextDueAt, nextLook, nextSeenAt, nextPreviewUrl, actor,
+        ],
+      ));
+      if (!rows.length) {
+        const raced = await c.query(`select ${CARD_COLS} from cards where project_id = $1 and key = $2`, [project.id, key]);
+        throw stale(baseKey, project.name, raced.rows[0], 'The card already exists', shown);
+      }
+    } else {
+      ({ rows } = await c.query(
+        `update cards
+         set title = coalesce($3, title),
+             state = $4,
+             body = coalesce($5, body),
+             holder = $6,
+             ask = $7,
+             suggest = $8,
+             options = $9,
+             steps = $10,
+             due_at = $11,
+             look = $12,
+             seen_at = $13,
+             preview_url = $14,
+             version = version + 1,
+             updated_at = now(),
+             updated_by = $15
          where project_id = $1 and key = $2
-         returning key, title, state, body, holder, version, created_at, updated_at, updated_by`,
-        [project.id, key, title ?? null, state ?? null, body ?? null, agent.id, actor],
+         returning ${CARD_COLS}`,
+        [
+          project.id, key, title ?? null, nextState, body ?? null, agent.id,
+          nextAsk, nextSuggest,
+          nextOptions === null ? null : JSON.stringify(nextOptions),
+          nextSteps === null ? null : JSON.stringify(nextSteps),
+          nextDueAt, nextLook, nextSeenAt, nextPreviewUrl, actor,
+        ],
       ));
     }
-    const card = cardOut(baseKey, project.name, rows[0]);
+
+    const saved = rows[0];
+    // Maintain the open card_you question inside the same agents -> cards -> messages lock order.
+    const openQ = await c.query(
+      `select id, agent_id, body, suggest, options from messages
+       where card_id = $1 and source = 'card_you' and kind = 'question'
+         and answered_at is null and withdrawn_at is null
+       for update`,
+      [saved.id],
+    );
+    const existingQ = openQ.rows[0] ?? null;
+    if (nextState === 'you') {
+      const unchanged = existingQ &&
+        existingQ.agent_id === agent.id &&
+        existingQ.body === nextAsk &&
+        (existingQ.suggest ?? null) === (nextSuggest ?? null) &&
+        sameJson(existingQ.options, nextOptions);
+      if (!unchanged) {
+        if (existingQ) {
+          await c.query('update messages set withdrawn_at = now() where id = $1', [existingQ.id]);
+        }
+        await c.query(
+          `insert into messages (kind, source, card_id, agent_id, project_id, card_key, body, suggest, options)
+           values ('question', 'card_you', $1, $2, $3, $4, $5, $6, $7)`,
+          [
+            saved.id, agent.id, project.id, key, nextAsk, nextSuggest,
+            nextOptions === null ? null : JSON.stringify(nextOptions),
+          ],
+        );
+      }
+    } else if (existingQ) {
+      await c.query('update messages set withdrawn_at = now() where id = $1', [existingQ.id]);
+    }
+
+    const card = cardOut(baseKey, project.name, saved);
     await audit(c, {
       actor,
       action: 'card.write',
@@ -288,7 +543,7 @@ async function writeCard({ pool, agent, baseKey }, input) {
       target: key,
       detail: { version: card.version, state: card.state, title: card.title, body: card.body },
     });
-    return { ok: true, status: 'adopted', card: cardOut(baseKey, project.name, rows[0], shown) };
+    return { ok: true, status: 'adopted', card: cardOut(baseKey, project.name, saved, shown) };
   });
 }
 

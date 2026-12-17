@@ -196,6 +196,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     if (rest === 'state' && req.method === 'GET') return send(res, 200, await ownerState(url));
     if (rest === 'audit' && req.method === 'GET') return send(res, 200, await auditPage(url));
     if (rest === 'reply' && req.method === 'POST') return send(res, 200, await ownerReply(await readJson(req)));
+    if (rest === 'seen' && req.method === 'POST') return send(res, 200, await ownerSeen(await readJson(req)));
     if (rest === 'task/withdraw' && req.method === 'POST') return send(res, 200, await ownerTaskWithdraw(await readJson(req)));
     if (rest === 'task/retry' && req.method === 'POST') return send(res, 200, await ownerTaskRetry(await readJson(req)));
     return send(res, 404, { error: 'not_found' });
@@ -366,6 +367,30 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
         detail: { question_id: formatWireId(q.id), question_id_str: formatWireIdStr(q.id), agent: q.agent_id, kind, text },
       });
       return { ok: true, reply_id: replyId, reply_id_str: replyIdStr };
+    });
+  }
+
+  async function ownerSeen(body) {
+    const project = typeof body?.project === 'string' ? body.project : '';
+    const key = typeof body?.key === 'string' ? body.key : '';
+    if (!project || !key) throw new HttpError(400, { error: 'invalid_input', message: 'project and key are required' });
+    return tx(pool, async (c) => {
+      const { rows } = await c.query(
+        `select c.id, c.state, c.look, c.seen_at from cards c join projects p on p.id = c.project_id
+         where p.name = $1 and c.key = $2 for update of c`,
+        [project, key],
+      );
+      const card = rows[0];
+      if (!card) throw new HttpError(404, { error: 'not_found' });
+      if (card.state !== 'done' || !card.look) {
+        throw new HttpError(409, { error: 'not_waiting_to_look', message: 'Only completed cards marked look=true can be marked seen' });
+      }
+      const updated = await c.query(
+        'update cards set seen_at = coalesce(seen_at, now()) where id = $1 returning seen_at',
+        [card.id],
+      );
+      await audit(c, { actor: 'owner', action: 'card.seen', project, target: key });
+      return { ok: true, seen_at: updated.rows[0].seen_at };
     });
   }
 
