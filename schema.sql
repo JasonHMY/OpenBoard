@@ -109,17 +109,18 @@ alter table messages add column if not exists cancelled_at timestamptz;
 alter table messages add column if not exists superseded_by bigint references messages(id);
 
 -- Upgrade unnamed v1 CHECK constraints to validated named v2 constraints (fail-closed on unknown/tampered shapes).
+-- Case-preserving ASCII normalization (no locale-dependent lower()) so non-English locales such as Turkish work safely.
 do $$
 declare
   rec record;
   v1_name text;
   norm text;
-  want_cards_v2 text := 'check((state=any(array[''todo''::text,''doing''::text,''queued''::text,''waiting''::text,''you''::text,''stopped''::text,''done''::text])))';
-  want_cards_v1 text := 'check((state=any(array[''todo''::text,''doing''::text,''waiting''::text,''done''::text])))';
-  want_kind_v2 text := 'check((kind=any(array[''question''::text,''reply''::text,''task''::text])))';
-  want_kind_v1 text := 'check((kind=any(array[''question''::text,''reply''::text])))';
-  want_qlink text := 'check(((kind=''reply''::text)=(question_idisnotnull)))';
-  want_card_you text := 'check(((source<>''card_you''::text)or((kind=''question''::text)and(card_idisnotnull))))';
+  want_cards_v2 text := 'CHECK((state=ANY(ARRAY[''todo''::text,''doing''::text,''queued''::text,''waiting''::text,''you''::text,''stopped''::text,''done''::text])))';
+  want_cards_v1 text := 'CHECK((state=ANY(ARRAY[''todo''::text,''doing''::text,''waiting''::text,''done''::text])))';
+  want_kind_v2 text := 'CHECK((kind=ANY(ARRAY[''question''::text,''reply''::text,''task''::text])))';
+  want_kind_v1 text := 'CHECK((kind=ANY(ARRAY[''question''::text,''reply''::text])))';
+  want_qlink text := 'CHECK(((kind=''reply''::text)=(question_idISNOTNULL)))';
+  want_card_you text := 'CHECK(((source<>''card_you''::text)OR((kind=''question''::text)AND(card_idISNOTNULL))))';
 begin
   -- 1. cards_state_v2_check (replaces v1 state check)
   select conname, convalidated, pg_get_constraintdef(oid) as def
@@ -127,15 +128,15 @@ begin
     from pg_constraint
    where conrelid = 'cards'::regclass and contype = 'c' and conname = 'cards_state_v2_check';
   if found then
-    norm := regexp_replace(lower(rec.def), '\s+', '', 'g');
-    if not rec.convalidated or norm <> want_cards_v2 then
+    norm := regexp_replace(rec.def, '\s+', '', 'g');
+    if not rec.convalidated or norm collate "C" <> want_cards_v2 collate "C" then
       raise exception 'cards_state_v2_check invalid or tampered: validated=%, def=%', rec.convalidated, rec.def;
     end if;
   else
     select conname into v1_name
       from pg_constraint
      where conrelid = 'cards'::regclass and contype = 'c'
-       and regexp_replace(lower(pg_get_constraintdef(oid)), '\s+', '', 'g') = want_cards_v1
+       and regexp_replace(pg_get_constraintdef(oid), '\s+', '', 'g') collate "C" = want_cards_v1 collate "C"
      limit 1;
     if v1_name is null then
       raise exception 'cards_state_v2_check migration failed: expected v1 state constraint not found';
@@ -151,15 +152,15 @@ begin
     from pg_constraint
    where conrelid = 'messages'::regclass and contype = 'c' and conname = 'messages_kind_v2_check';
   if found then
-    norm := regexp_replace(lower(rec.def), '\s+', '', 'g');
-    if not rec.convalidated or norm <> want_kind_v2 then
+    norm := regexp_replace(rec.def, '\s+', '', 'g');
+    if not rec.convalidated or norm collate "C" <> want_kind_v2 collate "C" then
       raise exception 'messages_kind_v2_check invalid or tampered: validated=%, def=%', rec.convalidated, rec.def;
     end if;
   else
     select conname into v1_name
       from pg_constraint
      where conrelid = 'messages'::regclass and contype = 'c'
-       and regexp_replace(lower(pg_get_constraintdef(oid)), '\s+', '', 'g') = want_kind_v1
+       and regexp_replace(pg_get_constraintdef(oid), '\s+', '', 'g') collate "C" = want_kind_v1 collate "C"
      limit 1;
     if v1_name is null then
       raise exception 'messages_kind_v2_check migration failed: expected v1 kind constraint not found';
@@ -175,15 +176,15 @@ begin
     from pg_constraint
    where conrelid = 'messages'::regclass and contype = 'c' and conname = 'messages_question_link_v2_check';
   if found then
-    norm := regexp_replace(lower(rec.def), '\s+', '', 'g');
-    if not rec.convalidated or norm <> want_qlink then
+    norm := regexp_replace(rec.def, '\s+', '', 'g');
+    if not rec.convalidated or norm collate "C" <> want_qlink collate "C" then
       raise exception 'messages_question_link_v2_check invalid or tampered: validated=%, def=%', rec.convalidated, rec.def;
     end if;
   else
     select conname into v1_name
       from pg_constraint
      where conrelid = 'messages'::regclass and contype = 'c'
-       and regexp_replace(lower(pg_get_constraintdef(oid)), '\s+', '', 'g') = want_qlink
+       and regexp_replace(pg_get_constraintdef(oid), '\s+', '', 'g') collate "C" = want_qlink collate "C"
      limit 1;
     if v1_name is null then
       raise exception 'messages_question_link_v2_check migration failed: expected v1 question_id link constraint not found';
@@ -199,8 +200,8 @@ begin
     from pg_constraint
    where conrelid = 'messages'::regclass and contype = 'c' and conname = 'messages_card_you_link_check';
   if found then
-    norm := regexp_replace(lower(rec.def), '\s+', '', 'g');
-    if not rec.convalidated or norm <> want_card_you then
+    norm := regexp_replace(rec.def, '\s+', '', 'g');
+    if not rec.convalidated or norm collate "C" <> want_card_you collate "C" then
       raise exception 'messages_card_you_link_check invalid or tampered: validated=%, def=%', rec.convalidated, rec.def;
     end if;
   else

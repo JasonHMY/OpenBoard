@@ -9,12 +9,18 @@ import { REPO, requireCluster } from './helpers.js';
 const CLUSTER = process.env.WBCORE_TEST_PG;
 const V1_COMMIT = 'cb999ac';
 
-async function freshDatabase(t) {
+async function freshDatabase(t, { icuLocale = null } = {}) {
   requireCluster();
   const dbName = `s2_${crypto.randomBytes(6).toString('hex')}`;
   const root = new pg.Client({ connectionString: CLUSTER });
   await root.connect();
-  await root.query(`create database ${dbName}`);
+  if (icuLocale) {
+    await root.query(
+      `create database ${dbName} template template0 encoding 'UTF8' locale_provider icu icu_locale '${icuLocale}'`,
+    );
+  } else {
+    await root.query(`create database ${dbName}`);
+  }
   await root.end();
   const url = new URL(CLUSTER);
   url.pathname = `/${dbName}`;
@@ -182,5 +188,34 @@ describe('schema v2 idempotent migration', () => {
     await p3.query('alter table cards drop constraint cards_state_check');
     await p3.query("alter table cards add constraint cards_custom_weird_check check (state in ('todo', 'custom'))");
     await assert.rejects(migrate(p3), /cards_state_v2_check/);
+
+    // 4. Tampered literal casing in named constraint is rejected (case-preserving comparison)
+    const p4 = await freshDatabase(t);
+    await migrate(p4);
+    await p4.query('alter table cards drop constraint cards_state_v2_check');
+    await p4.query(
+      "alter table cards add constraint cards_state_v2_check check (state in ('TODO', 'doing', 'queued', 'waiting', 'you', 'stopped', 'done'))",
+    );
+    await assert.rejects(migrate(p4), /cards_state_v2_check/);
+  });
+
+  test('works under Turkish ICU locale (tr-TR) for fresh init, v1 upgrade, and repeated starts', async (t) => {
+    // 1. Fresh Turkish-locale database + repeated start
+    const freshTr = await freshDatabase(t, { icuLocale: 'tr-TR' });
+    // Confirm Turkish lower('I') produces dotless i in this database!
+    const { rows: [probe] } = await freshTr.query("select lower('IS NOT NULL') as v");
+    assert.notEqual(probe.v, 'is not null');
+    await migrate(freshTr);
+    const id1 = await getBoardInstanceId(freshTr);
+    await migrate(freshTr);
+    assert.equal(await getBoardInstanceId(freshTr), id1);
+
+    // 2. Real v1 upgrade under Turkish locale + repeated start
+    const upgTr = await freshDatabase(t, { icuLocale: 'tr-TR' });
+    const v1Sql = execFileSync('git', ['show', `${V1_COMMIT}:schema.sql`], { cwd: REPO, encoding: 'utf8' });
+    await upgTr.query(v1Sql);
+    await migrate(upgTr);
+    await migrate(upgTr);
+    assert.match(await getBoardInstanceId(upgTr), /^[0-9a-f-]{36}$/);
   });
 });
