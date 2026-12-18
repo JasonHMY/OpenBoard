@@ -255,9 +255,9 @@ function getDisplayData() {
 
   const pendingByCard = new Map();
   for (const entry of pendingReplies.values()) {
-    if (!entry.cardId) continue;
     const rawQ = rawQById.get(entry.qKey);
-    if (rawQ && rawQ.source === 'card_you') pendingByCard.set(entry.cardId, entry);
+    const keyForCard = entry.cardId || (rawQ?.project && rawQ?.key ? `${rawQ.project}/${rawQ.key}` : null);
+    if (keyForCard && rawQ && rawQ.source === 'card_you') pendingByCard.set(keyForCard, entry);
   }
 
   const cards = (d.cards ?? []).map((c) => {
@@ -294,11 +294,13 @@ function commitReplyEntry(entry, { keepalive = false } = {}) {
     try {
       r = await api('/owner/reply', entry.payload, { keepalive });
     } catch {
-      if (reqEpoch === sessionEpoch && !loggingOut) {
+      if (reqEpoch === sessionEpoch) {
         pendingReplies.delete(entry.qKey);
         if (entry.draftBackup) ui.drafts.set(entry.qKey, entry.draftBackup);
-        render({ animateFlip: true });
-        showStatusError(t('replyFailed'));
+        if (!loggingOut) {
+          render({ animateFlip: true });
+          showStatusError(t('replyFailed'));
+        }
       }
       return false;
     }
@@ -314,9 +316,9 @@ function commitReplyEntry(entry, { keepalive = false } = {}) {
       }
       return true;
     }
+    pendingReplies.delete(entry.qKey);
+    if (entry.draftBackup) ui.drafts.set(entry.qKey, entry.draftBackup);
     if (!loggingOut) {
-      pendingReplies.delete(entry.qKey);
-      if (entry.draftBackup) ui.drafts.set(entry.qKey, entry.draftBackup);
       render({ animateFlip: true });
       showStatusError(r.data?.message || r.data?.error || t('replyFailed'));
     }
@@ -954,11 +956,36 @@ function renderChrome() {
   syncSideGlide();
 }
 
-// Preserve DOM identity when reordering/updating children (never tear down focused ancestors).
+// Preserve DOM identity and NEVER move an element containing document.activeElement (prevents focus/IME loss).
 function syncChildList(parent, nextNodes) {
   const nextSet = new Set(nextNodes);
   for (const cur of [...parent.children]) {
     if (!nextSet.has(cur)) cur.remove();
+  }
+  const active = document.activeElement;
+  const anchorIdx = active && parent.contains(active)
+    ? nextNodes.findIndex((node) => node.parentNode === parent && node.contains(active))
+    : -1;
+  if (anchorIdx >= 0) {
+    const anchor = nextNodes[anchorIdx];
+    let beforeRef = anchor;
+    for (let i = anchorIdx - 1; i >= 0; i -= 1) {
+      const node = nextNodes[i];
+      if (node.parentNode !== parent || node.nextSibling !== beforeRef) {
+        parent.insertBefore(node, beforeRef);
+      }
+      beforeRef = node;
+    }
+    let afterRef = anchor.nextSibling;
+    for (let i = anchorIdx + 1; i < nextNodes.length; i += 1) {
+      const node = nextNodes[i];
+      if (node === afterRef) {
+        afterRef = afterRef.nextSibling;
+      } else {
+        parent.insertBefore(node, afterRef);
+      }
+    }
+    return;
   }
   let cursor = parent.firstElementChild;
   for (const node of nextNodes) {
@@ -1450,7 +1477,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
 
     topEl.addEventListener('click', () => toggleCardExpanded(entry, id, entry.isYou));
     topEl.addEventListener('keydown', (ev) => {
-      if (isComposingEvent(ev)) return;
+      if (ev.target !== topEl || isComposingEvent(ev)) return;
       if (ev.key === 'Enter' || ev.key === ' ') {
         ev.preventDefault();
         toggleCardExpanded(entry, id, entry.isYou);
@@ -1529,7 +1556,7 @@ function renderStandaloneQuestionCard(q, showProject) {
           h('span', { class: 'card-title', text: q.key ? `${t('askLabel')} · ${q.key}` : t('askLabel') })),
         h('div', { class: 'card-sub-row' },
           h('span', { text: `${agentName(q.agent_id)} · ${when(q.created_at)}` })))),
-    h('div', { class: 'card-body-wrap' }, renderDecisionBox({ ask: q.body, suggest: q.suggest, options: q.options }, q, cardEl)),
+    h('div', { class: 'card-body-wrap' }, renderDecisionBox({ project: q.project, key: q.key, ask: q.body, suggest: q.suggest, options: q.options }, q, cardEl)),
   );
   return cardEl;
 }
@@ -2000,7 +2027,16 @@ const doLogout = async () => {
     if (entry.state === 'undoable') flushPromises.push(commitReplyEntry(entry));
     else if (entry.commitPromise) flushPromises.push(entry.commitPromise);
   }
-  if (flushPromises.length) await Promise.allSettled(flushPromises);
+  if (flushPromises.length) {
+    const results = await Promise.allSettled(flushPromises);
+    if (logoutEpoch !== sessionEpoch) return;
+    if (results.some((r) => r.status !== 'fulfilled' || r.value !== true)) {
+      loggingOut = false;
+      render({ animateFlip: true });
+      showStatusError(t('replyFailed'));
+      return;
+    }
+  }
   if (logoutEpoch !== sessionEpoch) return;
   loadSeq += 1;
   try {
@@ -2463,6 +2499,7 @@ document.addEventListener('keydown', (ev) => {
     return;
   }
   if (ev.key === 'Escape') {
+    if ($('cmdk-dialog')?.open || $('projects-dialog')?.open || $('shortcuts-dialog')?.open) return;
     if ($('pv-drawer')?.open) { closePreview({ restoreFocus: true }); return; }
     if (composerOpen && !$('compose-dock').contains(document.activeElement)) {
       requestCloseComposer();

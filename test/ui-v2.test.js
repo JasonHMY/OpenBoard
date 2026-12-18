@@ -801,6 +801,92 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     );
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
 
+    // 7b. R1 P2/P3 regressions:
+    // (a) Pressing Enter on a child button inside .card-top must NOT toggle card expand/collapse.
+    // (b) Opening Cmd+K over open composer + pressing Escape must NOT close the underlying composer!
+    // (c) Replying to a card_you question from Questions view keeps Board state consistent during 5s Undo!
+    // (d) Logout with a 503-failing pending reply MUST abort logout, keep user signed in, and restore card + draft!
+    await cdp.evalJs(`(() => {
+      const card = document.querySelector('[data-card="backend/queue-worker"]');
+      const wasOpen = card.classList.contains('open');
+      // Dispatch Enter on a synthetic child button inside .card-top -> card expand state must stay unchanged.
+      const top = card.querySelector('.card-top');
+      const probeBtn = document.createElement('button');
+      probeBtn.type = 'button';
+      top.append(probeBtn);
+      probeBtn.focus();
+      probeBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      window.__childBtnKeptCardState = card.classList.contains('open') === wasOpen;
+      probeBtn.remove();
+
+      // Open composer, then open Cmd+K on top, then dispatch Escape on document -> composer MUST stay open!
+      document.getElementById('compose-toggle').click();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true }));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      window.__composerSurvivedCmdkEsc = document.getElementById('compose-dock').dataset.mode === 'tray';
+      document.getElementById('cmdk-close').click();
+      document.getElementById('compose-cancel').click();
+    })()`);
+    assert.equal(await cdp.evalJs(`window.__childBtnKeptCardState`), true);
+    assert.equal(await cdp.evalJs(`window.__composerSurvivedCmdkEsc`), true);
+
+    // Questions-view reply on a card_you item -> switching back to Board shows card in waiting (consistent!).
+    await board.act(tokA, 'write_card', {
+      project: 'backend',
+      key: 'qview-sync',
+      base: null,
+      title: 'Questions view sync card',
+      state: 'you',
+      ask: 'Approve from Inbox view?',
+      options: ['Approve Inbox'],
+    });
+    await cdp.evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }))`);
+    for (let i = 0; i < 30; i += 1) {
+      if (await cdp.evalJs(`Boolean(document.querySelector('[data-card="backend/qview-sync"]'))`)) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    await cdp.evalJs(`(() => {
+      document.querySelector('#vlist [data-nav-key="view:questions"]').click();
+      const qCard = [...document.querySelectorAll('.card[data-question]')].find((el) => el.textContent.includes('Approve from Inbox view?'));
+      qCard?.querySelector('.opt-first')?.click();
+      document.querySelector('#plist [data-nav-key="proj:__all__"]').click();
+    })()`);
+    for (let i = 0; i < 20; i += 1) {
+      if (await cdp.evalJs(`Boolean(document.querySelector('[data-section="waiting"] [data-card="backend/qview-sync"]'))`)) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(
+      await cdp.evalJs(`Boolean(document.querySelector('[data-section="waiting"] [data-card="backend/qview-sync"]'))`),
+      true,
+      'replying to card_you from Questions view must move card to waiting on Board during Undo window',
+    );
+    // Undo qview-sync cleanly so it doesn't interfere with logout test.
+    await cdp.evalJs(`document.querySelector('.ds-toast-stack__action')?.click()`);
+    await new Promise((r) => setTimeout(r, 100));
+
+    // Logout with 503 on pending reply MUST abort logout and restore card + draft!
+    await cdp.evalJs(`(() => {
+      const ta = document.querySelector('[data-card="backend/qview-sync"] textarea');
+      ta.value = 'Must survive 503 logout';
+      ta.dispatchEvent(new Event('input'));
+      window.__failNextReply = true;
+      document.querySelector('[data-card="backend/qview-sync"] .reply-form').requestSubmit();
+    })()`);
+    await new Promise((r) => setTimeout(r, 100));
+    await cdp.evalJs(`document.getElementById('logout-side').click()`);
+    for (let i = 0; i < 30; i += 1) {
+      const restored = await cdp.evalJs(`document.querySelector('[data-section="you"] [data-card="backend/qview-sync"] textarea')?.value === 'Must survive 503 logout'`);
+      if (restored) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(
+      await cdp.evalJs(`!document.querySelector('.sign-in-box') && document.querySelector('[data-section="you"] [data-card="backend/qview-sync"] textarea')?.value === 'Must survive 503 logout'`),
+      true,
+      '503 during logout flush must abort logout and restore card + draft',
+    );
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+
     // 7. Test 4-card Undo stack cap (max 3 visible undoable toasts; 4th flushes oldest cleanly!) & logout flush!
     for (const n of [1, 2, 3, 4]) {
       await board.act(tokA, 'write_card', {
