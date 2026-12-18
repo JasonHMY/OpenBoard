@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  governance:
+    name: Governance and packaging checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate changelog fragments
+        run: node scripts/check-changelog.mjs
+
+      - name: Run governance tests
+        run: node --test test/governance.test.js
+
+      - name: Advisory production dependency audit
+        continue-on-error: true
+        run: npm audit --omit=dev --audit-level=high
+
+  test-postgres:
+    name: Test suite (PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-test-password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run full test suite against PostgreSQL
+        env:
+          CI_PG_PASSWORD: ci-test-password
+        run: |
+          tmp=$(mktemp -d "${RUNNER_TEMP}/wb-test.XXXXXX")
+          chmod 700 "$tmp"
+          export WBCORE_TEST_TMP="$tmp"
+          export WBCORE_TEST_PG="postgres://postgres:${CI_PG_PASSWORD}@127.0.0.1:5432/postgres"
+          node --test --test-concurrency=4 test/*.test.js
+
+  docker-smoke:
+    name: Docker image build smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Build OpenBoard container image
+        run: docker build -t openboard-app:ci-smoke .

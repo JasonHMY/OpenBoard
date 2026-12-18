@@ -1,0 +1,56 @@
+name: Feature request
+description: Propose a focused new capability or behavior change before writing a PR.
+title: "[Feature]: "
+labels:
+  - enhancement
+  - needs-triage
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Core features, behavior changes, schema changes, and new dependencies need maintainer
+        approval (`approved` label) before opening a PR. See CONTRIBUTING.md.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and discussions for similar requests.
+          required: true
+        - label: This proposal is generally useful and does not hardcode personal setup details.
+          required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem to solve
+      description: What workflow is missing or painful today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the smallest clean change that solves the problem.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Where does this belong?
+      options:
+        - Core OpenBoard (needed by most users)
+        - Optional module / adapter (off by default unless configured)
+        - Agent preset / integration docs
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds or simpler approaches you evaluated.

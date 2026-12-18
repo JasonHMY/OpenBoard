@@ -1,0 +1,90 @@
+name: Bug report
+description: Report broken behavior, regressions, crashes, or reliability issues.
+title: "[Bug]: "
+labels:
+  - bug
+  - needs-triage
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for broken behavior, regressions, crashes, or reliability problems.
+        Search existing issues first and keep one problem per report.
+        Security vulnerabilities must be reported privately per SECURITY.md.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: I removed all tokens (wba_*, wbl_*, wbs_*, wbi_*), .env secrets, and private paths.
+          required: true
+        - label: This is not a security vulnerability report.
+          required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Web UI (public/)
+        - HTTP / MCP / Agent API (src/)
+        - CLI and install / uninstall (bin/board, src/cli.js)
+        - Host push relay (src/relay.js)
+        - Database / schema / Docker
+        - Docs or CI
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Release version, git tag, or commit SHA.
+      placeholder: v0.1.0 / main @ d86cef5
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Node version, deployment mode (local or Docker), and agent client if relevant.
+      placeholder: macOS 15.3, Node v24.24.0, Docker Compose, Claude Code
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run ...
+        2. Send ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs or command output
+      description: Include only the relevant lines. Redact all secrets and private paths.
+      render: shell
