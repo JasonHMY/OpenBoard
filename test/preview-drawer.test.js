@@ -276,31 +276,75 @@ describe('Batch 3C-1: Preview Drawer allowlist, dynamic frame-src CSP & sandbox 
     assert.equal(probe.storageBlocked, true);
     assert.equal(probe.parentBlocked, true);
 
-    const frameMeta = await cdp.evalJs(`({
-      drawerHidden: document.getElementById('pv-drawer').hidden,
-      sandbox: document.getElementById('pv-frame').getAttribute('sandbox'),
-      referrerPolicy: document.getElementById('pv-frame').getAttribute('referrerpolicy'),
-      outsideMain: !document.getElementById('main').contains(document.getElementById('pv-drawer')),
-    })`);
-    assert.equal(frameMeta.drawerHidden, false);
+    const frameMeta = await cdp.evalJs(`(() => {
+      const drw = document.getElementById('pv-drawer');
+      const stage = document.querySelector('[data-ds-drawer-stage]');
+      const fixedInsideStage = stage
+        ? [...stage.querySelectorAll('*')].filter((el) => getComputedStyle(el).position === 'fixed').length
+        : -1;
+      return {
+        tagName: drw.tagName,
+        isDsDrawer: drw.classList.contains('ds-drawer'),
+        drawerOpen: drw.open,
+        sandbox: document.getElementById('pv-frame').getAttribute('sandbox'),
+        referrerPolicy: document.getElementById('pv-frame').getAttribute('referrerpolicy'),
+        outsideMain: !document.getElementById('main').contains(drw),
+        stageExists: Boolean(stage),
+        stageNotBody: Boolean(stage && stage !== document.body && !stage.classList.contains('ds-page')),
+        fixedInsideStage,
+      };
+    })()`);
+    assert.equal(frameMeta.tagName, 'DIALOG');
+    assert.equal(frameMeta.isDsDrawer, true);
+    assert.equal(frameMeta.drawerOpen, true);
     assert.equal(frameMeta.sandbox, 'allow-scripts');
     assert.equal(frameMeta.referrerPolicy, 'no-referrer');
     assert.equal(frameMeta.outsideMain, true);
+    assert.equal(frameMeta.stageExists, true);
+    assert.equal(frameMeta.stageNotBody, true);
+    assert.equal(frameMeta.fixedInsideStage, 0);
     assert.equal(pvRequests, 1);
+
+    // Handle pointerdown shields iframe pointer-events so fast drags across the iframe boundary stay captured.
+    const handleDragCheck = await cdp.evalJs(`(() => {
+      const handle = document.querySelector('#pv-drawer [data-ds-drawer-handle]');
+      const frame = document.getElementById('pv-frame');
+      handle.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1, clientX: 500, clientY: 200, bubbles: true }));
+      const during = getComputedStyle(frame).pointerEvents;
+      window.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 1, bubbles: true }));
+      const after = getComputedStyle(frame).pointerEvents;
+      return { during, after };
+    })()`);
+    assert.equal(handleDragCheck.during, 'none');
+    assert.notEqual(handleDragCheck.after, 'none');
 
     // Triggering a board re-render (e.g. toggling theme) must NOT reload the preview iframe!
     await cdp.evalJs(`document.getElementById('theme-side').click()`);
     await new Promise((r) => setTimeout(r, 200));
     assert.equal(pvRequests, 1);
 
-    // Closing drawer resets iframe to about:blank.
+    // Closing drawer resets iframe to about:blank, releases stage transform, and restores focus to trigger button.
     await cdp.evalJs(`document.getElementById('pv-close').click()`);
-    const closedMeta = await cdp.evalJs(`({
-      hidden: document.getElementById('pv-drawer').hidden,
-      src: document.getElementById('pv-frame').getAttribute('src'),
-    })`);
-    assert.equal(closedMeta.hidden, true);
+    let stageTransform = '';
+    for (let i = 0; i < 25; i += 1) {
+      stageTransform = await cdp.evalJs(`getComputedStyle(document.querySelector('[data-ds-drawer-stage]')).transform`);
+      if (stageTransform === 'none') break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const closedMeta = await cdp.evalJs(`(() => {
+      const drw = document.getElementById('pv-drawer');
+      const stage = document.querySelector('[data-ds-drawer-stage]');
+      return {
+        open: drw.open,
+        src: document.getElementById('pv-frame').getAttribute('src'),
+        stageTransform: getComputedStyle(stage).transform,
+        focusOnTrigger: Boolean(document.activeElement?.matches?.('[data-preview-open]')),
+      };
+    })()`);
+    assert.equal(closedMeta.open, false);
     assert.equal(closedMeta.src, 'about:blank');
+    assert.equal(closedMeta.stageTransform, 'none');
+    assert.equal(closedMeta.focusOnTrigger, true);
 
     assert.deepEqual(pageErrors, []);
     assert.deepEqual(consoleErrors, []);

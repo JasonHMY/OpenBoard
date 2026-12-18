@@ -1,8 +1,8 @@
 /* OpenBoard focus single-column layout built on /design-system/tokens.css and /wb-tokens.css. */
 :root {
-  --card-you: color-mix(in srgb, var(--you) 8%, var(--card));
-  --tint-done: color-mix(in srgb, var(--done) 8%, var(--card));
-  --tint-stop: color-mix(in srgb, var(--stop) 8%, var(--card));
+  --card-you: color-mix(in srgb, var(--you) 5%, var(--card));
+  --tint-done: color-mix(in srgb, var(--done) 7%, var(--card));
+  --tint-stop: color-mix(in srgb, var(--stop) 7%, var(--card));
   --queued: var(--color-status-queued);
   --follow: var(--color-status-follow);
   --hold: var(--color-status-hold);
@@ -13,16 +13,16 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --card-you: color-mix(in srgb, var(--you) 12%, var(--card));
-    --tint-done: color-mix(in srgb, var(--done) 12%, var(--card));
-    --tint-stop: color-mix(in srgb, var(--stop) 12%, var(--card));
+    --card-you: color-mix(in srgb, var(--you) 10%, var(--card));
+    --tint-done: color-mix(in srgb, var(--done) 11%, var(--card));
+    --tint-stop: color-mix(in srgb, var(--stop) 11%, var(--card));
   }
 }
 
 html[data-theme="dark"] {
-  --card-you: color-mix(in srgb, var(--you) 12%, var(--card));
-  --tint-done: color-mix(in srgb, var(--done) 12%, var(--card));
-  --tint-stop: color-mix(in srgb, var(--stop) 12%, var(--card));
+  --card-you: color-mix(in srgb, var(--you) 10%, var(--card));
+  --tint-done: color-mix(in srgb, var(--done) 11%, var(--card));
+  --tint-stop: color-mix(in srgb, var(--stop) 11%, var(--card));
 }
 
 * { box-sizing: border-box; }
@@ -239,9 +239,32 @@ button:disabled { opacity: var(--disabled-opacity); cursor: default; }
 .side-fold-btn svg { transform: rotate(180deg); }
 .side-rail { display: none; }
 .side-rail svg { width: 15px; height: 15px; }
-.side-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: 2px 0; }
-.plist, .vlist { display: flex; flex-direction: column; gap: 2px; }
-.side-sep { height: 1px; background: var(--line); margin: 10px 6px; }
+.side-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0;
+}
+.side-glide {
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: 0 1px 2px rgb(11 20 48 / 5%);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .side-glide {
+    box-shadow: inset 0 1px 0 var(--material-glass-highlight), 0 1px 3px rgb(0 0 0 / 32%);
+  }
+}
+html[data-theme="dark"] .side-glide {
+  box-shadow: inset 0 1px 0 var(--material-glass-highlight), 0 1px 3px rgb(0 0 0 / 32%);
+}
+.plist, .vlist { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 2px; }
+.pothers { position: relative; z-index: 1; }
+.side-sep { position: relative; z-index: 1; height: 1px; background: var(--line); margin: 10px 6px; }
 .side-foot {
   border-top: 1px solid var(--line);
   padding-top: 8px;
@@ -265,6 +288,8 @@ button:disabled { opacity: var(--disabled-opacity); cursor: default; }
 .foot-utils { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding: 0 2px; }
 
 .pj {
+  position: relative;
+  z-index: 1;
   display: grid;
   grid-template-columns: 1fr auto;
   align-items: center;
@@ -284,6 +309,10 @@ button:disabled { opacity: var(--disabled-opacity); cursor: default; }
   color: var(--ink);
   font-weight: var(--w-strong);
   box-shadow: 0 1px 2px rgb(11 20 48 / 5%);
+}
+.side-scroll[data-glide-active="true"] .pj[aria-current="page"] {
+  background: transparent;
+  box-shadow: none;
 }
 .pj:active:not(:disabled) { transform: none; }
 .pj-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -414,18 +443,35 @@ html[data-theme="dark"] .panel {
   border-radius: 12px;
   box-shadow: none;
   overflow: hidden;
-  transition: box-shadow var(--dur-quick) var(--ease-std), background-color var(--dur-fade) var(--ease-fade);
+  transition:
+    box-shadow var(--dur-quick) var(--ease-std),
+    background-color var(--dur-fade) var(--ease-fade),
+    opacity var(--ds-fade-exit) var(--motion-easing-fade),
+    filter var(--ds-fade-exit) var(--motion-easing-fade),
+    transform var(--ds-quick-exit) var(--motion-spring-quick-easing);
 }
 .card.is-you { background: var(--card-you); }
 .card.is-look { background: var(--tint-done); }
 .card.is-stop { background: var(--tint-stop); }
+.card.is-resolving {
+  opacity: 0;
+  filter: blur(4px);
+  transform: scale(0.985);
+  pointer-events: none;
+}
 .card.open:not(.in-calm) {
   box-shadow: 0 2px 6px rgb(11 20 48 / 6%), 0 12px 28px rgb(11 20 48 / 10%);
 }
 @media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .card:not(.in-calm) {
+    box-shadow: inset 0 1px 0 var(--material-glass-highlight);
+  }
   :root:not([data-theme="light"]) .card.open:not(.in-calm) {
     box-shadow: inset 0 1px 0 var(--material-glass-highlight), 0 0 0 1px rgb(242 244 250 / 12%), 0 12px 28px rgb(0 0 0 / 50%);
   }
+}
+html[data-theme="dark"] .card:not(.in-calm) {
+  box-shadow: inset 0 1px 0 var(--material-glass-highlight);
 }
 html[data-theme="dark"] .card.open:not(.in-calm) {
   box-shadow: inset 0 1px 0 var(--material-glass-highlight), 0 0 0 1px rgb(242 244 250 / 12%), 0 12px 28px rgb(0 0 0 / 50%);
@@ -542,8 +588,21 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
   font-weight: var(--w-strong);
 }
 
+/* Strict 2-layer autoHeight container: outer clips/animates height, inner sizer stays in flow for ResizeObserver. */
+.card-body-outer { overflow: hidden; }
+.card-body-outer[data-collapsed="false"] { overflow: visible; }
+.card-body-sizer {
+  padding: 0;
+  opacity: 1;
+  transition: opacity var(--ds-fade) var(--motion-easing-fade);
+}
+.card-body-sizer[data-collapsed="true"] {
+  height: 0;
+  overflow: visible;
+  opacity: 0;
+  pointer-events: none;
+}
 .card-body-wrap { padding: 0 14px 14px 32px; display: flex; flex-direction: column; gap: 10px; }
-.card-meta-line { font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 10px; }
 
 /* Steps segmented bar & clean icon checklist (board-visual-plan-1211) */
 .steps-box {
@@ -626,6 +685,12 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
 .opt-btn.opt-first {
   background: var(--accent);
   color: var(--accent-ink);
+  box-shadow: none;
+  font-weight: var(--w-strong);
+}
+.opt-btn.is-confirmed {
+  background: var(--done);
+  color: var(--card);
   box-shadow: none;
   font-weight: var(--w-strong);
 }
@@ -848,31 +913,101 @@ dialog.modal::backdrop { background: rgb(0 0 0 / 48%); }
   white-space: nowrap;
 }
 
-/* Bottom task composer */
+/* Top async status pill (outside #shell, Ref-16) */
+.async-pill-dock {
+  position: fixed;
+  top: calc(14px + env(safe-area-inset-top));
+  left: 50%;
+  z-index: 30;
+  transform: translateX(-50%) translateY(0) scale(1);
+  max-width: min(360px, calc(100vw - 24px));
+}
+.async-pill-dock[data-state="idle"] {
+  transform: translateX(-50%) translateY(-6px) scale(0.94);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .async-pill-dock {
+    box-shadow: inset 0 1px 0 var(--material-glass-highlight), var(--shadow-md);
+  }
+}
+html[data-theme="dark"] .async-pill-dock {
+  box-shadow: inset 0 1px 0 var(--material-glass-highlight), var(--shadow-md);
+}
+
+/* Bottom task composer (continuous single-surface ds.morphTray, Ref-15) */
 .compose-dock {
   position: fixed;
-  right: 20px;
-  bottom: 20px;
+  inset: 0;
   z-index: 12;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 10px;
+  pointer-events: none;
+}
+.compose-dock .ds-morph-tray__surface {
+  left: auto;
+  right: 20px;
+  bottom: calc(20px + env(safe-area-inset-bottom));
+  transform: none;
+  width: max-content;
+  min-width: 112px;
+  height: 42px;
   max-width: calc(100vw - 24px);
+  border-radius: 12px;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+.compose-dock[data-mode="tray"] .ds-morph-tray__surface {
+  width: min(460px, calc(100vw - 24px));
+  height: auto;
+  min-height: 196px;
+  max-height: min(440px, calc(100dvh - 40px));
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .compose-dock[data-mode="tray"] .ds-morph-tray__surface {
+    box-shadow: inset 0 1px 0 var(--material-glass-highlight), 0 0 0 1px var(--line), var(--shadow-lg);
+  }
+}
+html[data-theme="dark"] .compose-dock[data-mode="tray"] .ds-morph-tray__surface {
+  box-shadow: inset 0 1px 0 var(--material-glass-highlight), 0 0 0 1px var(--line), var(--shadow-lg);
+}
+.compose-dock .ds-morph-tray__pane--fab {
+  position: relative;
+  inset: auto;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+.compose-dock[data-mode="tray"] .ds-morph-tray__pane--fab {
+  position: absolute;
+  inset: 0;
 }
 .compose-fab {
+  width: auto;
+  height: 42px;
   padding: 9px 16px;
-  min-height: 40px;
-  border-radius: 11px;
-  box-shadow: 0 6px 18px rgb(0 0 0 / 20%);
+  min-height: 42px;
+  border-radius: 12px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font: inherit;
+  font-weight: var(--w-strong);
+  box-shadow: var(--shadow-md);
+  white-space: nowrap;
 }
 .compose-panel {
-  width: min(460px, calc(100vw - 24px));
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 16px;
   padding: 12px;
-  box-shadow: 0 14px 36px rgb(0 0 0 / 26%);
+  width: 100%;
+  box-sizing: border-box;
+}
+.compose-dock[data-mode="tray"] .compose-panel[data-active="true"] {
+  position: relative;
+  inset: auto;
+  max-height: min(440px, calc(100dvh - 40px));
+  overflow-y: auto;
 }
 .compose-form { display: flex; flex-direction: column; gap: 8px; }
 .compose-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -890,35 +1025,30 @@ dialog.modal::backdrop { background: rgb(0 0 0 / 48%); }
 .compose-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .compose-hint { font-size: 12px; }
 
-/* Cmd+K quick jump palette & Shortcuts sheet */
-.cmdk-modal { padding: 12px; }
-.cmdk-head { display: flex; align-items: center; gap: 8px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+/* Cmd+K quick jump palette (.ds-cmd) & Shortcuts sheet */
+.cmdk-modal {
+  padding: 0;
+}
+.cmdk-head {
+  padding: 8px 12px;
+}
 .cmdk-input {
-  flex: 1;
-  min-width: 0;
-  min-height: 38px;
-  padding: 6px 10px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--bg);
-  color: var(--ink);
+  height: 40px;
 }
-.cmdk-list { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; max-height: 360px; overflow-y: auto; }
-.cmdk-group { font-size: 11.5px; font-weight: var(--w-strong); color: var(--muted); padding: 6px 8px 2px; text-transform: uppercase; letter-spacing: .03em; }
-.cmdk-item {
+.cmdk-list {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  background: transparent;
-  color: var(--ink);
-  text-align: left;
-  padding: 8px 10px;
-  border-radius: 10px;
-  min-height: 36px;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  max-height: 360px;
+  overflow-y: auto;
 }
-.cmdk-item:hover, .cmdk-item.is-active { background: var(--sunk); }
+.cmdk-group { font-size: 11.5px; font-weight: var(--w-strong); color: var(--muted); padding: 6px 10px 2px; text-transform: uppercase; letter-spacing: .03em; }
+.cmdk-item {
+  min-height: 36px;
+  padding: 7px 10px;
+  border-radius: 10px;
+}
 .cmdk-item:active:not(:disabled) { transform: none; }
 .cmdk-item-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cmdk-item-sub { font-size: 12px; color: var(--muted); flex: none; }
@@ -939,34 +1069,14 @@ kbd {
   color: var(--ink);
 }
 
-/* Preview side drawer (mounted outside #main so polling never reloads the iframe) */
-.pv-scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 15;
-  background: rgb(0 0 0 / 45%);
-}
-.pv-drawer {
-  position: fixed;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 16;
+/* Preview side drawer (<dialog class="ds-drawer">, mounted outside #shell and #main so polling never reloads the iframe) */
+dialog.ds-drawer.pv-drawer {
+  --ds-drawer-width: 760px;
   width: min(760px, 92vw);
-  display: flex;
-  flex-direction: column;
   background: var(--bg);
-  border-left: 1px solid var(--line);
-  box-shadow: -12px 0 36px rgb(0 0 0 / 26%);
 }
 .pv-head {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--line);
+  padding: 10px 14px 10px 20px;
   background: var(--card);
 }
 .pv-title {
@@ -980,7 +1090,12 @@ kbd {
 }
 .pv-acts { display: flex; align-items: center; gap: 6px; flex: none; }
 .pv-ext-link { display: inline-flex; align-items: center; text-decoration: none; color: var(--accent-text); font-weight: var(--w-strong); }
-.pv-frame { flex: 1; width: 100%; min-height: 0; border: 0; background: var(--bg); display: block; }
+.pv-body { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.pv-frame { flex: 1; width: 100%; height: 100%; min-height: 0; border: 0; background: var(--bg); display: block; }
+dialog.ds-drawer.pv-drawer[data-handle-drag="1"] .pv-frame,
+dialog.ds-drawer.pv-drawer[data-dragging] .pv-frame {
+  pointer-events: none;
+}
 
 .pv-pill {
   display: inline-flex;
@@ -997,18 +1112,13 @@ kbd {
 }
 .pv-pill:hover { background: color-mix(in srgb, var(--fill) 14%, var(--card)); }
 
-/* Toast */
-.toast {
-  position: fixed;
-  left: 50%;
-  bottom: 24px;
-  transform: translateX(-50%);
-  z-index: 20;
-  background: var(--ink);
-  color: var(--bg);
-  padding: 8px 16px;
-  border-radius: 12px;
-  font-size: 13.5px;
-  box-shadow: 0 6px 20px rgb(0 0 0 / 24%);
-  max-width: calc(100vw - 32px);
+@media (prefers-reduced-motion: reduce) {
+  .card,
+  .card-body-sizer {
+    transition-duration: 0ms !important;
+  }
+  .card.is-resolving {
+    filter: none;
+    transform: none;
+  }
 }

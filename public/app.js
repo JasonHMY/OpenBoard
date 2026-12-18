@@ -1,3 +1,6 @@
+import {
+  asyncPill, autoHeight, drawer, flip, glide, morphTray, numberFlow, toastStack,
+} from './design-system/ds.js';
 import { BODY_PATTERNS, BODY_TAG_CLASS, STRINGS } from './i18n.js';
 import { createRichBodyRenderer, hydrateMeters } from './wb-body.js';
 
@@ -6,6 +9,10 @@ import { createRichBodyRenderer, hydrateMeters } from './wb-body.js';
 
 const ALL_PROJECT = '__all__';
 const THEMES = ['auto', 'light', 'dark'];
+const MAX_PENDING_UNDOS = 3;
+const KEEPALIVE_BYTE_BUDGET = 56 * 1024;
+const CSP_NONCE = document.querySelector('meta[name="csp-nonce"]')?.getAttribute('content') || undefined;
+const UTF8 = new TextEncoder();
 
 const ui = {
   lang: 'en',
@@ -41,6 +48,9 @@ try {
 
 const t = (key) => STRINGS[ui.lang]?.[key] ?? STRINGS.en[key] ?? key;
 const $ = (id) => document.getElementById(id);
+const currentLocale = () => (ui.lang === 'zh' ? 'zh-CN' : 'en-US');
+const prefersReducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function remember(key, value) {
   try { localStorage.setItem(key, value); } catch { /* ignore */ }
@@ -89,13 +99,42 @@ function svgIcon(id, cls = 'chev') {
   return s;
 }
 
-let toastTimer = null;
-function showToast(msg) {
-  const el = $('toast');
-  el.textContent = msg;
-  el.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, 2400);
+// Track active IME composition globally so native <dialog> cancel and keydown shortcuts never fire mid-composition.
+let imeComposing = false;
+document.addEventListener('compositionstart', () => { imeComposing = true; }, true);
+document.addEventListener('compositionend', () => { imeComposing = false; }, true);
+window.addEventListener('blur', () => { imeComposing = false; });
+const isComposingEvent = (ev) => imeComposing || Boolean(ev?.isComposing) || ev?.keyCode === 229;
+
+// Top async status pill + dedicated 3-slot Top Layer undo toast stack.
+const pillApi = asyncPill($('async-pill'));
+const undoStack = toastStack({ maxVisible: MAX_PENDING_UNDOS, gap: 10, duration: 5000 });
+function syncUndoStackLabel() {
+  undoStack?.el?.setAttribute('aria-label', t('notificationsLabel'));
+}
+syncUndoStackLabel();
+
+function showStatusDone(msg, opts) {
+  pillApi?.done(msg, opts);
+}
+
+function showStatusError(msg, opts) {
+  pillApi?.error(msg, opts);
+}
+
+// Keyed NumberFlow helper preserving inner <number-flow> across updates and locale switches.
+const flowRegistry = new WeakMap();
+function setFlowCount(host, value) {
+  const num = Number(value) || 0;
+  const locales = currentLocale();
+  const existing = flowRegistry.get(host);
+  if (existing && existing.el?.isConnected && host.contains(existing.el)) {
+    existing.update(num, { locales });
+    return;
+  }
+  const api = numberFlow(host, num, { nonce: CSP_NONCE, locales });
+  if (api) flowRegistry.set(host, api);
+  else host.textContent = String(num);
 }
 
 function when(value) {
@@ -161,6 +200,8 @@ function renderRichBody(text, updatedAt) {
 // Owner session lives strictly in origin-bound localStorage (never in cookies).
 let session = null;
 try { session = localStorage.getItem('wb-session'); } catch { /* ignore */ }
+let sessionEpoch = 0;
+let loggingOut = false;
 
 function keepSession(value) {
   session = value;
@@ -170,13 +211,199 @@ function keepSession(value) {
   } catch { /* ignore */ }
 }
 
-async function api(pathname, body) {
+async function api(pathname, body, { keepalive = false } = {}) {
   const headers = session ? { authorization: `Bearer ${session}` } : {};
-  const res = await fetch(pathname, body === undefined
+  const init = body === undefined
     ? { headers, credentials: 'omit' }
-    : { method: 'POST', credentials: 'omit', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    : {
+      method: 'POST',
+      credentials: 'omit',
+      keepalive,
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    };
+  const res = await fetch(pathname, init);
   const data = await res.json().catch(() => ({}));
   return { status: res.status, data };
+}
+
+// Deferred 5-second Undo state machine for Needs-you replies (strictly scoped by immutable question_id).
+const pendingReplies = new Map();
+let replyEntrySeq = 0;
+
+function qIdStr(q) {
+  return q ? (q.id_str ?? String(q.id)) : null;
+}
+
+function cardId(c) {
+  return `${c.project}/${c.key}`;
+}
+
+function getDisplayData() {
+  const d = ui.data;
+  if (!d) return null;
+  if (!pendingReplies.size) return d;
+
+  const rawQuestions = d.questions ?? [];
+  const rawQById = new Map(rawQuestions.map((q) => [qIdStr(q), q]));
+  const visibleQuestions = rawQuestions.filter((q) => !pendingReplies.has(qIdStr(q)));
+
+  const stillHasCardYouQ = new Set();
+  for (const q of visibleQuestions) {
+    if (q.source === 'card_you' && q.key) stillHasCardYouQ.add(`${q.project}/${q.key}`);
+  }
+
+  const pendingByCard = new Map();
+  for (const entry of pendingReplies.values()) {
+    if (!entry.cardId) continue;
+    const rawQ = rawQById.get(entry.qKey);
+    if (rawQ && rawQ.source === 'card_you') pendingByCard.set(entry.cardId, entry);
+  }
+
+  const cards = (d.cards ?? []).map((c) => {
+    const id = cardId(c);
+    const pending = pendingByCard.get(id);
+    if (c.state === 'you' && pending && !stillHasCardYouQ.has(id)) {
+      return { ...c, state: 'waiting', last_answer: pending.answerPreview };
+    }
+    return c;
+  });
+
+  return { ...d, cards, questions: visibleQuestions };
+}
+
+function pruneSyncedReplies(serverData) {
+  const serverQIds = new Set((serverData?.questions ?? []).map((q) => qIdStr(q)));
+  for (const [qKey, entry] of pendingReplies) {
+    if (entry.state === 'committed_awaiting_sync' && !serverQIds.has(qKey)) {
+      pendingReplies.delete(qKey);
+    }
+  }
+}
+
+function commitReplyEntry(entry, { keepalive = false } = {}) {
+  if (!entry) return Promise.resolve(false);
+  if (entry.commitPromise) return entry.commitPromise;
+  if (entry.state !== 'undoable' || entry.sessionEpoch !== sessionEpoch) {
+    return Promise.resolve(false);
+  }
+  entry.state = 'committing';
+  const reqEpoch = entry.sessionEpoch;
+  entry.commitPromise = (async () => {
+    let r;
+    try {
+      r = await api('/owner/reply', entry.payload, { keepalive });
+    } catch {
+      if (reqEpoch === sessionEpoch && !loggingOut) {
+        pendingReplies.delete(entry.qKey);
+        if (entry.draftBackup) ui.drafts.set(entry.qKey, entry.draftBackup);
+        render({ animateFlip: true });
+        showStatusError(t('replyFailed'));
+      }
+      return false;
+    }
+    if (reqEpoch !== sessionEpoch) return false;
+    if (r.status === 401) {
+      handleUnauthorized(reqEpoch);
+      return false;
+    }
+    if (r.status === 200) {
+      entry.state = 'committed_awaiting_sync';
+      if (!loggingOut) {
+        load({ preservePages: true, forceRender: false });
+      }
+      return true;
+    }
+    if (!loggingOut) {
+      pendingReplies.delete(entry.qKey);
+      if (entry.draftBackup) ui.drafts.set(entry.qKey, entry.draftBackup);
+      render({ animateFlip: true });
+      showStatusError(r.data?.message || r.data?.error || t('replyFailed'));
+    }
+    return false;
+  })();
+  return entry.commitPromise;
+}
+
+function undoReplyEntry(entry) {
+  if (!entry || entry.state !== 'undoable' || entry.sessionEpoch !== sessionEpoch || loggingOut) return;
+  entry.state = 'undone';
+  entry.suppressedDismiss = true;
+  pendingReplies.delete(entry.qKey);
+  if (entry.draftBackup) ui.drafts.set(entry.qKey, entry.draftBackup);
+  render({ animateFlip: true });
+  showStatusDone(t('undone'));
+}
+
+function flushOldestUndoableIfAtCap() {
+  const undoables = [...pendingReplies.values()].filter((e) => e.state === 'undoable');
+  while (undoables.length >= MAX_PENDING_UNDOS) {
+    const oldest = undoables.shift();
+    if (!oldest) break;
+    oldest.suppressedDismiss = true;
+    if (oldest.toastId) undoStack.dismiss(oldest.toastId, 'flush');
+    commitReplyEntry(oldest);
+  }
+}
+
+async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl, cardEl }) {
+  if (!qKey || loggingOut || pendingReplies.has(qKey)) return;
+
+  // 1. Synchronous registration BEFORE any micro-delay or animation (zero loss window).
+  flushOldestUndoableIfAtCap();
+  const draftBackup = ui.drafts.get(qKey) ?? '';
+  ui.drafts.delete(qKey);
+  const entry = {
+    id: ++replyEntrySeq,
+    sessionEpoch,
+    qKey,
+    cardId: card ? cardId(card) : null,
+    payload: { question_id: qKey, ...payload },
+    answerPreview,
+    draftBackup,
+    state: 'undoable',
+    suppressedDismiss: false,
+    toastId: 0,
+    commitPromise: null,
+  };
+  pendingReplies.set(qKey, entry);
+
+  // 2. In-place green confirmation -> subtle blur collapse (0ms under prefers-reduced-motion).
+  if (cardEl) {
+    cardEl.querySelectorAll('.decision-box button, .decision-box textarea').forEach((el) => { el.disabled = true; });
+  }
+  if (buttonEl) {
+    buttonEl.classList.add('is-confirmed');
+    if (payload.option) buttonEl.textContent = `✓ ${payload.option}`;
+  }
+  if (!prefersReducedMotion()) {
+    await sleep(160);
+    if (entry.sessionEpoch !== sessionEpoch || entry.state !== 'undoable') return;
+    if (cardEl && cardEl.isConnected) {
+      cardEl.classList.add('is-resolving');
+      await sleep(140);
+      cardEl.classList.remove('is-resolving');
+    }
+  }
+  if (entry.sessionEpoch !== sessionEpoch || entry.state !== 'undoable') return;
+
+  // 3. Optimistic FLIP refill + dedicated 3-slot Top Layer Undo stack.
+  render({ animateFlip: true });
+  const toastMsg = payload.option
+    ? `${t('repliedChoice')}: ${payload.option}`
+    : t('repliedText');
+  entry.toastId = undoStack.push(toastMsg, {
+    duration: 5000,
+    action: {
+      label: t('undo'),
+      run: () => undoReplyEntry(entry),
+    },
+    onDismiss: (reason) => {
+      if (reason !== 'action' && !entry.suppressedDismiss) {
+        commitReplyEntry(entry);
+      }
+    },
+  });
 }
 
 async function signInFromLink() {
@@ -186,46 +413,78 @@ async function signInFromLink() {
   if (!token) return;
   $('main').replaceChildren(h('div', { class: 'panel sign-in-box' }, t('signingIn')));
   const { status, data } = await api('/owner/login', { token });
-  if (status === 200 && data.session) keepSession(data.session);
-  else ui.error = t(data.error) || t('link_invalid');
+  if (status === 200 && data.session) {
+    sessionEpoch += 1;
+    keepSession(data.session);
+  } else {
+    ui.error = t(data.error) || t('link_invalid');
+  }
 }
 
-function isTypingInMain() {
+function focusedReplyQuestionKey(newData) {
   const active = document.activeElement;
-  if (!active || !$('main')?.contains(active)) return false;
-  return active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || active.tagName === 'SELECT';
+  if (!active || !$('main')?.contains(active)) return { typing: false, questionGone: false };
+  const isField = active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || active.tagName === 'SELECT';
+  if (!isField) return { typing: false, questionGone: false };
+  const focusedQKey = active.getAttribute('data-qkey');
+  if (!focusedQKey) return { typing: true, questionGone: false };
+  const nextQIds = new Set((newData?.questions ?? []).map((q) => qIdStr(q)));
+  return { typing: true, questionGone: !nextQIds.has(focusedQKey) };
 }
 
 let loadSeq = 0;
 let loadingMoreTasks = false;
 
-function handleUnauthorized() {
+function handleUnauthorized(expectedEpoch = sessionEpoch) {
+  if (expectedEpoch !== sessionEpoch) return;
+  sessionEpoch += 1;
+  loggingOut = false;
   loadSeq += 1;
+  for (const entry of pendingReplies.values()) {
+    entry.suppressedDismiss = true;
+    entry.state = 'aborted';
+  }
+  pendingReplies.clear();
+  undoStack.clear();
   keepSession(null);
   ui.data = null;
   ui.openTasks = [];
-  closePreview();
-  closeComposer(true);
+  ui.audit = [];
+  teardownBoardRegistry();
+  closePreview({ restoreFocus: false });
+  forceCloseComposer(true);
   if ($('cmdk-dialog')?.open) $('cmdk-dialog').close();
   if ($('shortcuts-dialog')?.open) $('shortcuts-dialog').close();
+  if ($('projects-dialog')?.open) $('projects-dialog').close();
   render();
 }
 
-async function load({ preservePages = true, forceRender = false } = {}) {
+async function load({ preservePages = true, forceRender = false, userTriggered = false } = {}) {
   const seq = ++loadSeq;
+  const reqEpoch = sessionEpoch;
   if (!session) {
     ui.data = null;
     render();
     return;
   }
-  const { status, data } = await api('/owner/state');
-  if (seq !== loadSeq) return;
+  if (userTriggered) pillApi?.busy(t('syncing'));
+  let res;
+  try {
+    res = await api('/owner/state');
+  } catch {
+    if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
+    if (userTriggered) showStatusError(t('loadFailed'));
+    return;
+  }
+  if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
+  const { status, data } = res;
   if (status === 401) {
-    handleUnauthorized();
+    handleUnauthorized(reqEpoch);
     return;
   }
   if (status !== 200) {
     ui.error = t('loadFailed');
+    if (userTriggered) showStatusError(t('loadFailed'));
     render();
     return;
   }
@@ -238,9 +497,9 @@ async function load({ preservePages = true, forceRender = false } = {}) {
   let pagesFetched = 1;
   while (pagesFetched < targetPages && hasMore && nextAfter) {
     const nextRes = await api(`/owner/state?tasks_after=${encodeURIComponent(nextAfter)}`);
-    if (seq !== loadSeq) return;
+    if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
     if (nextRes.status === 401) {
-      handleUnauthorized();
+      handleUnauthorized(reqEpoch);
       return;
     }
     if (nextRes.status !== 200) break;
@@ -256,37 +515,43 @@ async function load({ preservePages = true, forceRender = false } = {}) {
     pagesFetched += 1;
     if (!chunk.length) break;
   }
-  if (seq !== loadSeq) return;
+  if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
   data.has_more_open_tasks = hasMore;
   data.open_tasks_next_after = nextAfter;
   ui.taskPagesLoaded = pagesFetched;
   ui.openTasks = allTasks;
   ui.data = data;
+  pruneSyncedReplies(data);
 
   const visibleProjects = data.projects.filter((p) => !p.hidden);
   if (ui.project !== ALL_PROJECT && !visibleProjects.some((p) => p.name === ui.project)) {
     ui.project = ALL_PROJECT;
   }
-  if (!forceRender && isTypingInMain()) {
+  if (userTriggered) showStatusDone(t('synced'));
+
+  const typingState = focusedReplyQuestionKey(getDisplayData());
+  if (!forceRender && typingState.typing && !typingState.questionGone) {
     ui.dirtyWhileTyping = true;
     renderChrome();
     return;
   }
   ui.dirtyWhileTyping = false;
-  render();
+  render({ animateFlip: true });
 }
 
 async function loadMoreTasks() {
   if (loadingMoreTasks || !ui.data?.has_more_open_tasks || !ui.data.open_tasks_next_after) return;
   loadingMoreTasks = true;
   const seq = ++loadSeq;
+  const reqEpoch = sessionEpoch;
   try {
     const { status, data } = await api(`/owner/state?tasks_after=${encodeURIComponent(ui.data.open_tasks_next_after)}`);
+    if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
     if (status === 401) {
-      handleUnauthorized();
+      handleUnauthorized(reqEpoch);
       return;
     }
-    if (status !== 200 || seq !== loadSeq) return;
+    if (status !== 200) return;
     const seen = new Set(ui.openTasks.map((tk) => tk.id_str));
     for (const tk of data.open_tasks ?? []) {
       if (!seen.has(tk.id_str)) {
@@ -304,12 +569,14 @@ async function loadMoreTasks() {
 }
 
 async function loadAudit(more = false) {
+  const reqEpoch = sessionEpoch;
   const last = ui.audit[ui.audit.length - 1];
   const beforeId = more && last ? (last.id_str ?? String(last.id)) : '';
   const before = beforeId ? `&before=${encodeURIComponent(beforeId)}` : '';
   const { status, data } = await api(`/owner/audit?limit=100${before}`);
+  if (reqEpoch !== sessionEpoch) return;
   if (status === 401) {
-    handleUnauthorized();
+    handleUnauthorized(reqEpoch);
     return;
   }
   if (status !== 200) return;
@@ -347,16 +614,15 @@ function eligibleAgentsForProject(projectName) {
   ));
 }
 
-function visibleProjectSet() {
-  return new Set((ui.data?.projects ?? []).filter((p) => !p.hidden).map((p) => p.name));
+function visibleProjectSet(d = getDisplayData()) {
+  return new Set((d?.projects ?? []).filter((p) => !p.hidden).map((p) => p.name));
 }
 
-function projectCounts(projectName) {
-  const d = ui.data;
-  const visible = visibleProjectSet();
+function projectCounts(projectName, d = getDisplayData()) {
+  const visible = visibleProjectSet(d);
   const match = (proj) => (projectName === ALL_PROJECT ? visible.has(proj) : proj === projectName);
-  const cards = d.cards.filter((c) => match(c.project));
-  const standaloneQs = d.questions.filter((q) => q.source !== 'card_you' && match(q.project));
+  const cards = (d?.cards ?? []).filter((c) => match(c.project));
+  const standaloneQs = (d?.questions ?? []).filter((q) => q.source !== 'card_you' && match(q.project));
   const you = cards.filter((c) => c.state === 'you').length + standaloneQs.length;
   const look = cards.filter((c) => c.state === 'done' && c.look && !c.seen_at).length;
   const stop = cards.filter((c) => c.state === 'stopped').length;
@@ -387,35 +653,125 @@ function renderStackBar(counts) {
   return bar;
 }
 
+function syncBadgesInPlace(wrap, counts, { useFlow = false } = {}) {
+  const desired = [];
+  if (counts.you) desired.push(['you', 'pill pill-you', counts.you]);
+  if (counts.look) desired.push(['look', 'pill pill-look', counts.look]);
+  if (counts.stop) desired.push(['stop', 'pill pill-stop', counts.stop]);
+  if (!counts.you && !counts.look && !counts.stop && counts.doing) {
+    desired.push(['doing', 'pill pill-doing', counts.doing]);
+  }
+  const existing = new Map([...wrap.children].map((el) => [el.dataset.pillKey, el]));
+  const nodes = desired.map(([key, cls, num]) => {
+    let pill = existing.get(key);
+    if (!pill) {
+      pill = h('span', { class: cls, 'data-pill-key': key });
+    } else {
+      pill.className = cls;
+    }
+    if (useFlow) setFlowCount(pill, num);
+    else pill.textContent = String(num);
+    return pill;
+  });
+  wrap.replaceChildren(...nodes);
+}
+
 function renderBadges(counts) {
   const wrap = h('span', { class: 'pj-badges' });
-  if (counts.you) wrap.append(h('span', { class: 'pill pill-you', text: String(counts.you) }));
-  if (counts.look) wrap.append(h('span', { class: 'pill pill-look', text: String(counts.look) }));
-  if (counts.stop) wrap.append(h('span', { class: 'pill pill-stop', text: String(counts.stop) }));
-  if (!counts.you && !counts.look && !counts.stop && counts.doing) {
-    wrap.append(h('span', { class: 'pill pill-doing', text: String(counts.doing) }));
-  }
+  syncBadgesInPlace(wrap, counts, { useFlow: false });
   return wrap;
 }
 
 function selectProject(proj) {
+  const changed = ui.view !== 'board' || ui.project !== proj;
   ui.view = 'board';
   ui.project = proj;
   remember('wb-tab', 'board');
   remember('wb-project', proj);
-  render();
+  render({ animateFlip: !changed });
 }
 
 function selectView(view) {
   ui.view = view;
   remember('wb-tab', view);
   if (view === 'activity' && !ui.audit.length) loadAudit();
-  render();
+  render({ animateFlip: false });
+}
+
+// Keyed sidebar buttons so ds.glide and ds.numberFlow persist across updates.
+const sideNavRegistry = new Map();
+let sideGlideHandle = null;
+
+function ensureSideProjectBtn(navKey, label, counts, isActive, onClick) {
+  let rec = sideNavRegistry.get(navKey);
+  if (!rec) {
+    const nameEl = h('span', { class: 'pj-name' });
+    const badgesEl = h('span', { class: 'pj-badges' });
+    const btn = h('button', { type: 'button', class: 'pj', 'data-nav-key': navKey }, nameEl, badgesEl);
+    rec = { btn, nameEl, badgesEl, stackEl: null, onClick };
+    btn.addEventListener('click', () => rec.onClick());
+    sideNavRegistry.set(navKey, rec);
+  }
+  rec.onClick = onClick;
+  rec.nameEl.textContent = label;
+  rec.btn.setAttribute('aria-current', isActive ? 'page' : 'false');
+  syncBadgesInPlace(rec.badgesEl, counts, { useFlow: true });
+  const nextStack = renderStackBar(counts);
+  if (rec.stackEl) rec.stackEl.remove();
+  rec.stackEl = nextStack;
+  if (nextStack) rec.btn.append(nextStack);
+  return rec.btn;
+}
+
+function ensureSideViewBtn(navKey, label, count, pillCls, isActive, onClick) {
+  let rec = sideNavRegistry.get(navKey);
+  if (!rec) {
+    const nameEl = h('span', { class: 'pj-name' });
+    const pillEl = h('span', { class: pillCls });
+    const btn = h('button', { type: 'button', class: 'pj', 'data-nav-key': navKey }, nameEl, pillEl);
+    rec = { btn, nameEl, pillEl, onClick };
+    btn.addEventListener('click', () => rec.onClick());
+    sideNavRegistry.set(navKey, rec);
+  }
+  rec.onClick = onClick;
+  rec.nameEl.textContent = label;
+  rec.btn.setAttribute('aria-current', isActive ? 'page' : 'false');
+  rec.pillEl.className = pillCls;
+  rec.pillEl.hidden = !count;
+  if (count) setFlowCount(rec.pillEl, count);
+  return rec.btn;
+}
+
+function syncSideGlide() {
+  const scrollEl = $('side-scroll');
+  const layerEl = $('side-glide');
+  if (!scrollEl || !layerEl) return;
+  const signedIn = Boolean(ui.data);
+  if (!signedIn || ui.sideFolded || $('side').hidden) {
+    scrollEl.dataset.glideActive = 'false';
+    sideGlideHandle = glide(layerEl, null);
+    return;
+  }
+  const activeBtn = scrollEl.querySelector('.pj[aria-current="page"]');
+  if (!activeBtn || activeBtn.offsetParent === null) {
+    scrollEl.dataset.glideActive = 'false';
+    sideGlideHandle = glide(layerEl, null);
+    return;
+  }
+  scrollEl.dataset.glideActive = 'true';
+  sideGlideHandle = glide(layerEl, activeBtn);
+}
+
+if (typeof ResizeObserver === 'function' && $('side-scroll')) {
+  new ResizeObserver(() => {
+    if ($('side-scroll')?.dataset.glideActive === 'true') sideGlideHandle?.sync?.();
+  }).observe($('side-scroll'));
 }
 
 function renderChrome() {
   document.documentElement.lang = ui.lang;
   document.title = t('title');
+  syncUndoStackLabel();
   $('brand-name').textContent = t('title');
   $('brand-name-mobile').textContent = t('title');
   $('theme-side').textContent = themeLabel();
@@ -440,17 +796,18 @@ function renderChrome() {
   $('shortcuts-title').textContent = t('shortcutsTitle');
   $('shortcuts-close').textContent = t('close');
 
-  const signedIn = Boolean(ui.data);
+  const d = getDisplayData();
+  const signedIn = Boolean(d);
   $('shell').classList.toggle('signed-in', signedIn);
   $('shell').classList.toggle('side-folded', ui.sideFolded);
   $('side').hidden = !signedIn;
   $('logout-top').hidden = !signedIn;
   $('cmdk-top').hidden = !signedIn;
   $('mobile-nav').hidden = !signedIn;
-  const hasVisibleProjects = signedIn && (ui.data?.projects ?? []).some((p) => !p.hidden);
+  const hasVisibleProjects = signedIn && (d?.projects ?? []).some((p) => !p.hidden);
   $('compose-dock').hidden = !hasVisibleProjects;
-  if (!hasVisibleProjects) closeComposer(false);
-  else if (!$('compose-panel').hidden) syncComposerControls();
+  if (!hasVisibleProjects) forceCloseComposer(false);
+  else if (composerOpen) syncComposerControls();
 
   $('side-fold').setAttribute('aria-label', t('collapseSidebar'));
   $('side-fold').setAttribute('title', t('collapseSidebar'));
@@ -461,10 +818,10 @@ function renderChrome() {
 
   if (!signedIn) {
     $('view-title').textContent = t('title');
+    syncSideGlide();
     return;
   }
 
-  const d = ui.data;
   const visibleProjects = d.projects.filter((p) => !p.hidden);
   const mainProjects = visibleProjects.filter((p) => !p.in_others);
   const otherProjects = visibleProjects.filter((p) => p.in_others);
@@ -479,47 +836,64 @@ function renderChrome() {
     $('view-title').textContent = t('tabActivity');
   }
 
-  // Desktop project list
-  const plist = $('plist');
-  const allCounts = projectCounts(ALL_PROJECT);
-  plist.replaceChildren(
-    h('button', {
-      type: 'button',
-      class: 'pj',
-      'aria-current': ui.view === 'board' && ui.project === ALL_PROJECT ? 'page' : 'false',
-      onclick: () => selectProject(ALL_PROJECT),
-    }, h('span', { class: 'pj-name', text: t('allFocus') }), renderBadges(allCounts), renderStackBar(allCounts)),
-    ...mainProjects.map((p) => {
-      const c = projectCounts(p.name);
-      return h('button', {
-        type: 'button',
-        class: 'pj',
-        'aria-current': ui.view === 'board' && ui.project === p.name ? 'page' : 'false',
-        onclick: () => selectProject(p.name),
-      }, h('span', { class: 'pj-name', text: p.display_name || p.name }), renderBadges(c), renderStackBar(c));
-    }),
-  );
+  const liveNavKeys = new Set();
 
-  // Collapsible Others group
+  // Keyed desktop project list
+  const plist = $('plist');
+  const allCounts = projectCounts(ALL_PROJECT, d);
+  const mainNodes = [];
+  liveNavKeys.add(`proj:${ALL_PROJECT}`);
+  mainNodes.push(ensureSideProjectBtn(
+    `proj:${ALL_PROJECT}`,
+    t('allFocus'),
+    allCounts,
+    ui.view === 'board' && ui.project === ALL_PROJECT,
+    () => selectProject(ALL_PROJECT),
+  ));
+  for (const p of mainProjects) {
+    const key = `proj:${p.name}`;
+    liveNavKeys.add(key);
+    mainNodes.push(ensureSideProjectBtn(
+      key,
+      p.display_name || p.name,
+      projectCounts(p.name, d),
+      ui.view === 'board' && ui.project === p.name,
+      () => selectProject(p.name),
+    ));
+  }
+  syncChildList(plist, mainNodes);
+
+  // Collapsible Others group (keyed rows inside)
   const pothers = $('pothers');
   if (otherProjects.length) {
-    const toggle = h('button', {
-      type: 'button',
-      class: 'pothers-btn',
-      'aria-expanded': ui.othersOpen ? 'true' : 'false',
-      onclick: () => { ui.othersOpen = !ui.othersOpen; renderChrome(); },
-    }, svgIcon('i-chev'), h('span', { text: `${t('othersGroup')} (${otherProjects.length})` }));
-    const list = h('div', { class: 'pothers-list', hidden: !ui.othersOpen },
-      ...otherProjects.map((p) => {
-        const c = projectCounts(p.name);
-        return h('button', {
-          type: 'button',
-          class: 'pj',
-          'aria-current': ui.view === 'board' && ui.project === p.name ? 'page' : 'false',
-          onclick: () => selectProject(p.name),
-        }, h('span', { class: 'pj-name', text: p.display_name || p.name }), renderBadges(c), renderStackBar(c));
-      }));
-    pothers.replaceChildren(toggle, list);
+    let toggle = pothers.querySelector(':scope > .pothers-btn');
+    let list = pothers.querySelector(':scope > .pothers-list');
+    if (!toggle || !list) {
+      toggle = h('button', {
+        type: 'button',
+        class: 'pothers-btn',
+        'data-ds-instant': true,
+        onclick: () => { ui.othersOpen = !ui.othersOpen; renderChrome(); },
+      }, svgIcon('i-chev'), h('span', { class: 'pothers-label' }));
+      list = h('div', { class: 'pothers-list' });
+      pothers.replaceChildren(toggle, list);
+    }
+    toggle.setAttribute('aria-expanded', ui.othersOpen ? 'true' : 'false');
+    const lbl = toggle.querySelector('.pothers-label');
+    if (lbl) lbl.textContent = `${t('othersGroup')} (${otherProjects.length})`;
+    list.hidden = !ui.othersOpen;
+    const otherNodes = otherProjects.map((p) => {
+      const key = `proj:${p.name}`;
+      liveNavKeys.add(key);
+      return ensureSideProjectBtn(
+        key,
+        p.display_name || p.name,
+        projectCounts(p.name, d),
+        ui.view === 'board' && ui.project === p.name,
+        () => selectProject(p.name),
+      );
+    });
+    syncChildList(list, otherNodes);
   } else {
     pothers.replaceChildren();
   }
@@ -531,45 +905,99 @@ function renderChrome() {
     ['agents', t('tabAgents'), d.agents.filter((a) => !a.revoked_at).length],
     ['activity', t('tabActivity'), 0],
   ];
-  $('vlist').replaceChildren(...views.map(([id, label, count]) => h('button', {
-    type: 'button',
-    class: 'pj',
-    'aria-current': ui.view === id ? 'page' : 'false',
-    onclick: () => selectView(id),
-  }, h('span', { class: 'pj-name', text: label }), count ? h('span', { class: id === 'questions' ? 'pill pill-you' : 'pill pill-muted', text: String(count) }) : null)));
+  const viewNodes = views.map(([id, label, count]) => {
+    const key = `view:${id}`;
+    liveNavKeys.add(key);
+    return ensureSideViewBtn(
+      key,
+      label,
+      count,
+      id === 'questions' ? 'pill pill-you' : 'pill pill-muted',
+      ui.view === id,
+      () => selectView(id),
+    );
+  });
+  syncChildList($('vlist'), viewNodes);
+
+  for (const key of [...sideNavRegistry.keys()]) {
+    if (!liveNavKeys.has(key)) sideNavRegistry.delete(key);
+  }
 
   // Mobile nav bars
   $('mobile-projects').replaceChildren(
     h('button', {
       type: 'button',
       class: 'mtab',
+      'data-ds-instant': true,
       'aria-selected': ui.view === 'board' && ui.project === ALL_PROJECT ? 'true' : 'false',
       onclick: () => selectProject(ALL_PROJECT),
-    }, t('allFocus'), renderBadges(projectCounts(ALL_PROJECT))),
+    }, t('allFocus'), renderBadges(projectCounts(ALL_PROJECT, d))),
     ...visibleProjects.map((p) => h('button', {
       type: 'button',
       class: 'mtab',
+      'data-ds-instant': true,
       'aria-selected': ui.view === 'board' && ui.project === p.name ? 'true' : 'false',
       onclick: () => selectProject(p.name),
-    }, p.display_name || p.name, renderBadges(projectCounts(p.name)))),
+    }, p.display_name || p.name, renderBadges(projectCounts(p.name, d)))),
   );
   $('mobile-views').replaceChildren(
     ...views.map(([id, label, count]) => h('button', {
       type: 'button',
       class: 'mview',
+      'data-ds-instant': true,
       'aria-selected': ui.view === id ? 'true' : 'false',
       onclick: () => selectView(id),
     }, count ? `${label} (${count})` : label)),
-    h('button', { type: 'button', class: 'mview', onclick: openProjectsDialog }, t('manageProjects')),
+    h('button', { type: 'button', class: 'mview', 'data-ds-instant': true, onclick: openProjectsDialog }, t('manageProjects')),
   );
+
+  syncSideGlide();
 }
 
-function render() {
+// Preserve DOM identity when reordering/updating children (never tear down focused ancestors).
+function syncChildList(parent, nextNodes) {
+  const nextSet = new Set(nextNodes);
+  for (const cur of [...parent.children]) {
+    if (!nextSet.has(cur)) cur.remove();
+  }
+  let cursor = parent.firstElementChild;
+  for (const node of nextNodes) {
+    if (cursor === node) {
+      cursor = cursor.nextElementSibling;
+    } else {
+      parent.insertBefore(node, cursor);
+    }
+  }
+}
+
+// Keyed board registries for persistent cards, 2-layer autoHeight, and decoupled FLIP.
+let boardHost = null;
+let boardLastProject = null;
+const sectionRegistry = new Map();
+const cardRegistry = new Map();
+const standaloneQRegistry = new Map();
+const activeAutoHeightCards = new Set();
+
+function teardownBoardRegistry() {
+  for (const entry of cardRegistry.values()) {
+    entry.autoHeightApi?.destroy?.();
+  }
+  cardRegistry.clear();
+  sectionRegistry.clear();
+  standaloneQRegistry.clear();
+  activeAutoHeightCards.clear();
+  boardHost = null;
+  boardLastProject = null;
+}
+
+function render({ animateFlip = false } = {}) {
   applyTheme();
   renderChrome();
   const main = $('main');
   main.classList.toggle('wide', ui.view === 'agents' || ui.view === 'activity');
-  if (!ui.data) {
+  const d = getDisplayData();
+  if (!d) {
+    teardownBoardRegistry();
     main.replaceChildren(h('div', { class: 'panel sign-in-box' },
       h('img', { src: '/icon.svg', alt: '', width: 48, height: 48 }),
       h('h2', { text: t('signInTitle') }),
@@ -577,23 +1005,39 @@ function render() {
       h('p', { class: 'muted', text: t('signInBody') })));
     return;
   }
+  if (ui.view === 'board') {
+    const canFlip = animateFlip
+      && boardHost?.isConnected
+      && main.contains(boardHost)
+      && boardLastProject === ui.project
+      && !prefersReducedMotion();
+    if (canFlip) {
+      const targets = [...boardHost.querySelectorAll('.card[data-card], .card[data-question]')].filter((el) => {
+        if (activeAutoHeightCards.has(el)) return false;
+        const outer = el.querySelector(':scope > .card-body-outer');
+        if (outer && typeof outer.getAnimations === 'function' && outer.getAnimations().length > 0) return false;
+        return true;
+      });
+      flip(targets, () => syncBoardView(d, main), { scale: true, scaleCorrect: true });
+    } else {
+      syncBoardView(d, main);
+    }
+    boardLastProject = ui.project;
+    return;
+  }
+  teardownBoardRegistry();
   const viewFn = {
-    board: boardView,
-    questions: questionsView,
-    agents: agentsView,
-    activity: activityView,
-  }[ui.view] ?? boardView;
-  main.replaceChildren(viewFn());
+    questions: () => questionsView(d),
+    agents: () => agentsView(d),
+    activity: () => activityView(),
+  }[ui.view];
+  main.replaceChildren(viewFn ? viewFn() : h('div'));
 }
 
-function cardId(c) {
-  return `${c.project}/${c.key}`;
-}
-
-function findCardQuestion(c) {
-  return (ui.data?.questions ?? []).find((q) => (
+function findCardQuestion(c, d = getDisplayData()) {
+  return (d?.questions ?? []).find((q) => (
     q.project === c.project && q.key === c.key && q.source === 'card_you'
-  )) ?? (ui.data?.questions ?? []).find((q) => q.project === c.project && q.key === c.key) ?? null;
+  )) ?? (d?.questions ?? []).find((q) => q.project === c.project && q.key === c.key) ?? null;
 }
 
 function renderStepsRing(steps) {
@@ -653,13 +1097,13 @@ function renderStepsBox(steps) {
     })));
 }
 
-function renderDecisionBox(c, q) {
+function renderDecisionBox(c, q, cardEl) {
   const askText = q?.body || c.ask;
   const suggestText = q?.suggest || c.suggest;
   const options = (q?.options?.length ? q.options : c.options) ?? [];
-  const qKey = q ? (q.id_str ?? String(q.id)) : null;
+  const qKey = qIdStr(q);
 
-  const box = h('div', { class: 'decision-box' });
+  const box = h('div', { class: 'decision-box', 'data-qkey': qKey || '' });
   if (askText) box.append(h('div', { class: 'ask-text', text: askText }));
   if (suggestText) {
     box.append(h('div', { class: 'suggest-line' },
@@ -674,38 +1118,50 @@ function renderDecisionBox(c, q) {
     placeholder: t('replyPlaceholder'),
     maxlength: 4000,
     rows: 1,
+    'data-qkey': qKey,
     oninput: (ev) => { ui.drafts.set(qKey, ev.target.value); },
     onblur: () => { if (ui.dirtyWhileTyping) load({ forceRender: true }); },
   });
   textarea.value = ui.drafts.get(qKey) ?? '';
 
-  const sendReply = async (payload) => {
-    statusEl.textContent = '…';
-    const { status: code, data } = await api('/owner/reply', { question_id: qKey, ...payload });
-    if (code === 200) {
-      ui.drafts.delete(qKey);
-      showToast(t('sent'));
-      await load({ forceRender: true });
-    } else {
-      statusEl.textContent = data.message || data.error || String(code);
-    }
-  };
-
   if (options.length) {
-    box.append(h('div', { class: 'opt-row' }, ...options.map((opt, idx) => h('button', {
-      type: 'button',
-      class: idx === 0 ? 'opt-btn opt-first' : 'opt-btn',
-      onclick: (ev) => { ev.stopPropagation(); sendReply({ option: opt }); },
-    }, opt))));
+    box.append(h('div', { class: 'opt-row' }, ...options.map((opt, idx) => {
+      const btn = h('button', {
+        type: 'button',
+        class: idx === 0 ? 'opt-btn opt-first' : 'opt-btn',
+        onclick: (ev) => {
+          ev.stopPropagation();
+          queueReplyWithUndo({
+            qKey,
+            card: c.project && c.key ? c : null,
+            payload: { option: opt },
+            answerPreview: opt,
+            buttonEl: btn,
+            cardEl,
+          });
+        },
+      }, opt);
+      return btn;
+    })));
   }
 
+  const sendBtn = h('button', { type: 'submit', class: 'pri-btn', text: t('send') });
   const form = h('form', {
     class: 'reply-form',
     onsubmit: (ev) => {
       ev.preventDefault();
-      if (textarea.value.trim()) sendReply({ text: textarea.value.trim() });
+      const text = textarea.value.trim();
+      if (!text) return;
+      queueReplyWithUndo({
+        qKey,
+        card: c.project && c.key ? c : null,
+        payload: { text },
+        answerPreview: text,
+        buttonEl: sendBtn,
+        cardEl,
+      });
     },
-  }, textarea, h('button', { type: 'submit', class: 'pri-btn', text: t('send') }), statusEl);
+  }, textarea, sendBtn, statusEl);
   box.append(form);
   return box;
 }
@@ -727,27 +1183,69 @@ function isAllowedPreviewUrl(raw) {
   return (ui.data?.preview_origins ?? []).includes(u.origin);
 }
 
-function openPreview(title, url) {
+// Vaul-style native Top Layer side preview drawer (<dialog class="ds-drawer">).
+let pvTriggerEl = null;
+let pvTriggerCardId = null;
+
+function clearDrawerHandleDrag() {
+  const el = $('pv-drawer');
+  if (el) delete el.dataset.handleDrag;
+}
+
+function onPreviewClosed() {
+  clearDrawerHandleDrag();
+  $('pv-frame')?.setAttribute('src', 'about:blank');
+  if (pvTriggerEl && !pvTriggerEl.isConnected && pvTriggerCardId) {
+    const fallback = document.querySelector(`[data-card="${CSS.escape(pvTriggerCardId)}"] [data-preview-open]`)
+      || document.querySelector(`[data-card="${CSS.escape(pvTriggerCardId)}"] .card-top`);
+    fallback?.focus?.({ preventScroll: true });
+  }
+  pvTriggerEl = null;
+  pvTriggerCardId = null;
+}
+
+const pvDrawerApi = drawer($('pv-drawer'), {
+  stage: $('shell'),
+  side: 'right',
+  onClose: onPreviewClosed,
+});
+
+const pvHandleEl = $('pv-drawer')?.querySelector('[data-ds-drawer-handle]');
+if (pvHandleEl) {
+  pvHandleEl.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== undefined && ev.button !== 0) return;
+    $('pv-drawer').dataset.handleDrag = '1';
+  });
+  window.addEventListener('pointerup', clearDrawerHandleDrag);
+  window.addEventListener('pointercancel', clearDrawerHandleDrag);
+}
+
+function openPreview(title, url, triggerEl = document.activeElement, triggerCardId = null) {
   if (!isAllowedPreviewUrl(url)) return;
   const u = parseHttpsPreviewUrl(url);
   if (!u) return;
+  pvTriggerEl = triggerEl instanceof HTMLElement ? triggerEl : null;
+  pvTriggerCardId = triggerCardId;
   $('pv-title').textContent = title || t('previewDrawerTitle');
   $('pv-ext').setAttribute('href', u.toString());
   const frame = $('pv-frame');
   if (frame.getAttribute('src') !== u.toString()) frame.setAttribute('src', u.toString());
-  $('pv-scrim').hidden = false;
-  $('pv-drawer').hidden = false;
+  pvDrawerApi?.open(pvTriggerEl || document.activeElement);
 }
 
-function closePreview() {
-  $('pv-drawer').hidden = true;
-  $('pv-scrim').hidden = true;
-  $('pv-frame').setAttribute('src', 'about:blank');
+function closePreview({ restoreFocus = true } = {}) {
+  if ($('pv-drawer')?.open) {
+    pvDrawerApi?.close({ restoreFocus });
+  } else {
+    clearDrawerHandleDrag();
+    $('pv-frame')?.setAttribute('src', 'about:blank');
+  }
 }
 
 function renderPreviewControl(c) {
   const u = parseHttpsPreviewUrl(c.preview_url);
   if (!u) return null;
+  const id = cardId(c);
   if (isAllowedPreviewUrl(c.preview_url)) {
     return h('button', {
       type: 'button',
@@ -756,7 +1254,7 @@ function renderPreviewControl(c) {
       text: t('previewLink'),
       onclick: (ev) => {
         ev.stopPropagation();
-        openPreview(c.title, u.toString());
+        openPreview(c.title, u.toString(), ev.currentTarget, id);
       },
     });
   }
@@ -771,127 +1269,313 @@ function renderPreviewControl(c) {
   });
 }
 
-function renderCard(c, { section, inCalm = false, showProject = false } = {}) {
+async function markCardSeen(c, cardEl, btnEl) {
+  if (loggingOut || btnEl.disabled) return;
+  btnEl.disabled = true;
+  const reqEpoch = sessionEpoch;
+  if (!prefersReducedMotion() && cardEl?.isConnected) {
+    cardEl.classList.add('is-resolving');
+  }
+  let r;
+  try {
+    r = await api('/owner/seen', { project: c.project, key: c.key });
+  } catch {
+    if (reqEpoch === sessionEpoch) {
+      btnEl.disabled = false;
+      cardEl?.classList.remove('is-resolving');
+      showStatusError(t('loadFailed'));
+    }
+    return;
+  }
+  if (reqEpoch !== sessionEpoch) return;
+  if (r.status === 401) {
+    handleUnauthorized(reqEpoch);
+    return;
+  }
+  if (r.status === 200) {
+    cardEl?.classList.remove('is-resolving');
+    showStatusDone(t('markedSeen'));
+    await load({ forceRender: true });
+  } else {
+    btnEl.disabled = false;
+    cardEl?.classList.remove('is-resolving');
+    showStatusError(r.data?.message || r.data?.error || String(r.status));
+  }
+}
+
+function populateCardBody(entry, c, { isYou, q }) {
+  const bodyWrap = entry.bodyWrap;
+  const active = document.activeElement;
+  const activeIsSameReply = Boolean(
+    isYou
+    && q
+    && active
+    && bodyWrap.contains(active)
+    && active.tagName === 'TEXTAREA'
+    && active.getAttribute('data-qkey') === qIdStr(q)
+    && entry.questionId === qIdStr(q),
+  );
+  if (activeIsSameReply) return;
+
+  const nodes = [];
+  if (c.body) nodes.push(renderRichBody(c.body, c.updated_at));
+  if (c.steps?.length) nodes.push(renderStepsBox(c.steps));
+  if (c.last_answer && !isYou) {
+    nodes.push(h('div', { class: 'last-ans', text: `${t('lastAnswerLabel')}: ${c.last_answer}` }));
+  }
+  if (isYou) {
+    nodes.push(renderDecisionBox(c, q, entry.el));
+  }
+  bodyWrap.replaceChildren(...nodes);
+  entry.questionId = isYou ? qIdStr(q) : null;
+}
+
+function toggleCardExpanded(entry, id, isYou) {
+  if (isYou) {
+    if (ui.collapsedYou.has(id)) ui.collapsedYou.delete(id);
+    else ui.collapsedYou.add(id);
+  } else if (ui.openCards.has(id)) {
+    ui.openCards.delete(id);
+  } else {
+    ui.openCards.add(id);
+  }
+  const nextOpen = isYou ? !ui.collapsedYou.has(id) : ui.openCards.has(id);
+  setCardOpenState(entry, nextOpen, { animate: true });
+}
+
+function setCardOpenState(entry, nextOpen, { animate = false } = {}) {
+  const { el, topEl, bodyOuter, bodySizer } = entry;
+  const wasOpen = entry.isOpen;
+  entry.isOpen = nextOpen;
+  el.classList.toggle('open', nextOpen);
+  topEl.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+  const seq = ++entry.animSeq;
+
+  if (nextOpen && entry.latestData) {
+    populateCardBody(entry, entry.latestData.c, entry.latestData);
+    // Hide compact steps ring when open, show when closed.
+    const ring = entry.subRowEl.querySelector('.steps-ring');
+    if (ring) ring.hidden = true;
+  } else {
+    const ring = entry.subRowEl.querySelector('.steps-ring');
+    if (ring) ring.hidden = false;
+  }
+
+  if (!animate || wasOpen === nextOpen || prefersReducedMotion()) {
+    bodyOuter.dataset.collapsed = nextOpen ? 'false' : 'true';
+    bodySizer.dataset.collapsed = nextOpen ? 'false' : 'true';
+    bodyOuter.inert = !nextOpen;
+    activeAutoHeightCards.delete(el);
+    return;
+  }
+
+  // Keep bodyOuter inert while animating; exclude card from any concurrent poll-triggered FLIP.
+  bodyOuter.inert = true;
+  activeAutoHeightCards.add(el);
+  bodyOuter.dataset.collapsed = nextOpen ? 'false' : 'true';
+  bodySizer.dataset.collapsed = nextOpen ? 'false' : 'true';
+
+  const settleDone = () => {
+    if (entry.animSeq !== seq) return;
+    activeAutoHeightCards.delete(el);
+    bodyOuter.inert = !entry.isOpen;
+  };
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      if (entry.animSeq !== seq) return;
+      const anims = typeof bodyOuter.getAnimations === 'function' ? bodyOuter.getAnimations() : [];
+      if (!anims.length) {
+        settleDone();
+        return;
+      }
+      Promise.allSettled(anims.map((a) => a.finished)).then(settleDone);
+    });
+  });
+}
+
+function ensureCardNode(c, { section, inCalm = false, showProject = false, displayData }) {
   const id = cardId(c);
   const isYou = section === 'you';
   const isLook = section === 'look';
   const isStop = section === 'stopped';
   const isOpen = isYou ? !ui.collapsedYou.has(id) : ui.openCards.has(id);
+  const q = isYou ? findCardQuestion(c, displayData) : null;
+
+  let entry = cardRegistry.get(id);
+  if (!entry) {
+    const dotEl = h('span', { class: 'dot' });
+    const titleRowEl = h('div', { class: 'card-title-row' });
+    const subRowEl = h('div', { class: 'card-sub-row' });
+    const headMainEl = h('div', { class: 'card-head-main', 'data-ds-flip-keep': true }, titleRowEl, subRowEl);
+    const topActsEl = h('div', { class: 'card-top-acts', 'data-ds-flip-keep': true });
+    const topEl = h('div', {
+      class: 'card-top',
+      role: 'button',
+      tabindex: '0',
+      'aria-expanded': isOpen ? 'true' : 'false',
+    }, dotEl, headMainEl, topActsEl);
+
+    const bodyWrap = h('div', { class: 'card-body-wrap' });
+    const bodySizer = h('div', {
+      class: 'card-body-sizer',
+      'data-ds-auto-height-content': true,
+      'data-collapsed': isOpen ? 'false' : 'true',
+    }, bodyWrap);
+    const bodyOuter = h('div', {
+      class: 'card-body-outer',
+      'data-collapsed': isOpen ? 'false' : 'true',
+    }, bodySizer);
+    bodyOuter.inert = !isOpen;
+
+    const el = h('article', { class: 'card', 'data-card': id }, topEl, bodyOuter);
+    const autoHeightApi = autoHeight(bodyOuter, { content: bodySizer });
+    entry = {
+      id,
+      el,
+      topEl,
+      dotEl,
+      titleRowEl,
+      subRowEl,
+      topActsEl,
+      bodyOuter,
+      bodySizer,
+      bodyWrap,
+      autoHeightApi,
+      isOpen,
+      isYou,
+      questionId: null,
+      animSeq: 0,
+      latestData: null,
+    };
+
+    topEl.addEventListener('click', () => toggleCardExpanded(entry, id, entry.isYou));
+    topEl.addEventListener('keydown', (ev) => {
+      if (isComposingEvent(ev)) return;
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        toggleCardExpanded(entry, id, entry.isYou);
+      }
+    });
+    cardRegistry.set(id, entry);
+  }
+
+  entry.isYou = isYou;
+  entry.latestData = { c, isYou, q };
 
   const dotClass = isLook ? 'dot-look' : `dot-${c.state}`;
   const dueMs = c.due_at ? Date.parse(c.due_at) : NaN;
   const overdue = Number.isFinite(dueMs) && dueMs < Date.now() && c.state !== 'done';
 
-  const topActs = h('div', { class: 'card-top-acts' });
-  const pvCtrl = renderPreviewControl(c);
-  if (pvCtrl) topActs.append(pvCtrl);
-  if (isLook) {
-    topActs.append(h('button', {
-      type: 'button',
-      class: 'seen-btn',
-      text: t('markSeen'),
-      onclick: async (ev) => {
-        ev.stopPropagation();
-        const r = await api('/owner/seen', { project: c.project, key: c.key });
-        if (r.status === 200) {
-          showToast(t('markedSeen'));
-          await load({ forceRender: true });
-        }
-      },
-    }));
-  }
-  topActs.append(svgIcon('i-chev', 'card-chev'));
+  entry.el.className = `card${isYou ? ' is-you' : ''}${isLook ? ' is-look' : ''}${isStop ? ' is-stop' : ''}${inCalm ? ' in-calm' : ''}${isOpen ? ' open' : ''}`;
+  entry.dotEl.className = `dot ${dotClass}`;
+  entry.topEl.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
 
-  const subRow = h('div', { class: 'card-sub-row' });
-  if (c.steps?.length && !isOpen) {
-    subRow.append(renderStepsRing(c.steps));
+  entry.titleRowEl.replaceChildren(
+    ...(showProject ? [h('span', { class: 'card-proj', text: projectLabel(c.project) })] : []),
+    h('span', { class: 'card-title', text: c.title }),
+  );
+
+  const subNodes = [];
+  if (c.steps?.length) {
+    const ring = renderStepsRing(c.steps);
+    ring.hidden = isOpen;
+    subNodes.push(ring);
   }
   if (Number.isFinite(dueMs)) {
-    subRow.append(h('span', {
+    subNodes.push(h('span', {
       class: overdue ? 'due-chip overdue' : 'due-chip',
       text: `${overdue ? t('overdueLabel') : t('dueLabel')} · ${when(c.due_at)}`,
     }));
   }
-  subRow.append(h('span', { text: `${agentName(c.holder)} · ${when(c.updated_at)}` }));
+  subNodes.push(h('span', { text: `${agentName(c.holder)} · ${when(c.updated_at)}` }));
+  entry.subRowEl.replaceChildren(...subNodes);
 
-  const cardEl = h('article', {
-    class: `card${isYou ? ' is-you' : ''}${isLook ? ' is-look' : ''}${isStop ? ' is-stop' : ''}${inCalm ? ' in-calm' : ''}${isOpen ? ' open' : ''}`,
-    'data-card': id,
-  });
-
-  const top = h('div', {
-    class: 'card-top',
-    role: 'button',
-    tabindex: '0',
-    'aria-expanded': isOpen ? 'true' : 'false',
-    onclick: () => {
-      if (isYou) {
-        if (ui.collapsedYou.has(id)) ui.collapsedYou.delete(id);
-        else ui.collapsedYou.add(id);
-      } else if (ui.openCards.has(id)) {
-        ui.openCards.delete(id);
-      } else {
-        ui.openCards.add(id);
-      }
-      render();
-    },
-    onkeydown: (ev) => {
-      if (ev.key === 'Enter' || ev.key === ' ') {
-        ev.preventDefault();
-        top.click();
-      }
-    },
-  },
-  h('span', { class: `dot ${dotClass}` }),
-  h('div', { class: 'card-head-main' },
-    h('div', { class: 'card-title-row' },
-      showProject ? h('span', { class: 'card-proj', text: projectLabel(c.project) }) : null,
-      h('span', { class: 'card-title', text: c.title })),
-    subRow),
-  topActs);
-  cardEl.append(top);
+  const actNodes = [];
+  const pvCtrl = renderPreviewControl(c);
+  if (pvCtrl) actNodes.push(pvCtrl);
+  if (isLook) {
+    const seenBtn = h('button', {
+      type: 'button',
+      class: 'seen-btn',
+      text: t('markSeen'),
+      onclick: (ev) => {
+        ev.stopPropagation();
+        markCardSeen(c, entry.el, seenBtn);
+      },
+    });
+    actNodes.push(seenBtn);
+  }
+  actNodes.push(svgIcon('i-chev', 'card-chev'));
+  entry.topActsEl.replaceChildren(...actNodes);
 
   if (isOpen) {
-    const bodyWrap = h('div', { class: 'card-body-wrap' });
-    if (c.body) bodyWrap.append(renderRichBody(c.body, c.updated_at));
-    if (c.steps?.length) bodyWrap.append(renderStepsBox(c.steps));
-    if (c.last_answer && !isYou) {
-      bodyWrap.append(h('div', { class: 'last-ans', text: `${t('lastAnswerLabel')}: ${c.last_answer}` }));
-    }
-    if (isYou) {
-      bodyWrap.append(renderDecisionBox(c, findCardQuestion(c)));
-    }
-    bodyWrap.append(h('div', { class: 'card-meta-line' },
-      h('span', { text: `${c.key} · ${t('version')}${c.version}` }),
-      h('span', { text: `${t('updated')} ${when(c.updated_at)} ${t('by')} ${actorName(c.updated_by)}` })));
-    cardEl.append(bodyWrap);
+    populateCardBody(entry, c, { isYou, q });
   }
-  return cardEl;
+  if (entry.isOpen !== isOpen) {
+    setCardOpenState(entry, isOpen, { animate: false });
+  }
+  return entry.el;
 }
 
 function renderStandaloneQuestionCard(q, showProject) {
-  const qKey = q.id_str ?? String(q.id);
-  const cardEl = h('article', { class: 'card is-you open' });
+  const qKey = qIdStr(q);
+  const cardEl = h('article', { class: 'card is-you open', 'data-question': qKey });
   cardEl.append(
     h('div', { class: 'card-top' },
       h('span', { class: 'dot dot-you' }),
-      h('div', { class: 'card-head-main' },
+      h('div', { class: 'card-head-main', 'data-ds-flip-keep': true },
         h('div', { class: 'card-title-row' },
           showProject ? h('span', { class: 'card-proj', text: projectLabel(q.project) }) : null,
           h('span', { class: 'card-title', text: q.key ? `${t('askLabel')} · ${q.key}` : t('askLabel') })),
         h('div', { class: 'card-sub-row' },
           h('span', { text: `${agentName(q.agent_id)} · ${when(q.created_at)}` })))),
-    h('div', { class: 'card-body-wrap' }, renderDecisionBox({ ask: q.body, suggest: q.suggest, options: q.options }, q)),
+    h('div', { class: 'card-body-wrap' }, renderDecisionBox({ ask: q.body, suggest: q.suggest, options: q.options }, q, cardEl)),
   );
-  void qKey;
   return cardEl;
 }
 
-function boardView() {
-  const d = ui.data;
-  if (!d.projects.length) return h('div', { class: 'empty-box', text: t('noProjects') });
+function ensureStandaloneQuestionNode(q, showProject) {
+  const qKey = qIdStr(q);
+  const existing = standaloneQRegistry.get(qKey);
+  if (existing && existing.el.contains(document.activeElement) && document.activeElement?.getAttribute('data-qkey') === qKey) {
+    return existing.el;
+  }
+  const el = renderStandaloneQuestionCard(q, showProject);
+  standaloneQRegistry.set(qKey, { el });
+  return el;
+}
 
-  const visible = visibleProjectSet();
+function ensureSectionNode(secKey, titleText, count, { calm = false } = {}) {
+  let rec = sectionRegistry.get(secKey);
+  if (!rec) {
+    const titleSpan = h('span');
+    const countSpan = h('span', { class: 'sec-count num' });
+    const listEl = h('div', { class: calm ? 'calm-list' : 'card-stack' });
+    const secEl = h('section', { class: 'sec', 'data-section': secKey },
+      h('div', { class: 'sec-head' }, h('h2', {}, titleSpan, countSpan)),
+      listEl);
+    rec = { secEl, titleSpan, countSpan, listEl };
+    sectionRegistry.set(secKey, rec);
+  }
+  rec.titleSpan.textContent = titleText;
+  setFlowCount(rec.countSpan, count);
+  rec.listEl.className = calm ? 'calm-list' : 'card-stack';
+  return rec;
+}
+
+function syncBoardView(d, main) {
+  if (!d.projects.length) {
+    teardownBoardRegistry();
+    main.replaceChildren(h('div', { class: 'empty-box', text: t('noProjects') }));
+    return;
+  }
+
+  if (!boardHost || !main.contains(boardHost)) {
+    boardHost = h('div', { class: 'focus-col' });
+    main.replaceChildren(boardHost);
+  }
+
+  const visible = visibleProjectSet(d);
   const isAll = ui.project === ALL_PROJECT;
   const match = (proj) => (isAll ? visible.has(proj) : proj === ui.project);
 
@@ -908,60 +1592,112 @@ function boardView() {
   const secTodo = cards.filter((c) => c.state === 'todo');
   const secDone = cards.filter((c) => c.state === 'done' && (!c.look || c.seen_at));
 
-  const wrap = h('div', { class: 'focus-col' });
-  const sectionBlock = (titleKey, list, { section, calm = false, extraNodes = [] } = {}) => {
-    const total = list.length + extraNodes.length;
+  const liveCardIds = new Set();
+  const liveQIds = new Set();
+  const liveSectionKeys = new Set();
+  const nextSections = [];
+
+  const mountCardSection = (titleKey, list, { section, calm = false, extraQs = [] } = {}) => {
+    const total = list.length + extraQs.length;
     if (!total) return;
-    const container = h('div', { class: calm ? 'calm-list' : 'card-stack' },
-      ...list.map((c) => renderCard(c, { section, inCalm: calm, showProject: isAll })),
-      ...extraNodes);
-    wrap.append(h('section', { class: 'sec', 'data-section': section },
-      h('div', { class: 'sec-head' },
-        h('h2', {}, t(titleKey), h('span', { class: 'sec-count num', text: String(total) }))),
-      container));
+    liveSectionKeys.add(section);
+    const rec = ensureSectionNode(section, t(titleKey), total, { calm });
+    const childNodes = [];
+    for (const c of list) {
+      liveCardIds.add(cardId(c));
+      childNodes.push(ensureCardNode(c, { section, inCalm: calm, showProject: isAll, displayData: d }));
+    }
+    for (const q of extraQs) {
+      liveQIds.add(qIdStr(q));
+      childNodes.push(ensureStandaloneQuestionNode(q, isAll));
+    }
+    syncChildList(rec.listEl, childNodes);
+    nextSections.push(rec.secEl);
   };
 
-  sectionBlock('secYou', secYou, {
-    section: 'you',
-    extraNodes: standaloneQs.map((q) => renderStandaloneQuestionCard(q, isAll)),
-  });
-  sectionBlock('secLook', secLook, { section: 'look' });
-  sectionBlock('secStopped', secStop, { section: 'stopped' });
-  sectionBlock('secDoing', secDoing, { section: 'doing', calm: true });
-  sectionBlock('secQueued', secQueued, { section: 'queued', calm: true });
-  sectionBlock('secWaiting', secWaiting, { section: 'waiting', calm: true });
-  sectionBlock('secTodo', secTodo, { section: 'todo', calm: true });
+  mountCardSection('secYou', secYou, { section: 'you', extraQs: standaloneQs });
+  mountCardSection('secLook', secLook, { section: 'look' });
+  mountCardSection('secStopped', secStop, { section: 'stopped' });
+  mountCardSection('secDoing', secDoing, { section: 'doing', calm: true });
+  mountCardSection('secQueued', secQueued, { section: 'queued', calm: true });
+  mountCardSection('secWaiting', secWaiting, { section: 'waiting', calm: true });
+  mountCardSection('secTodo', secTodo, { section: 'todo', calm: true });
 
   if (projTasks.length || d.has_more_open_tasks) {
-    wrap.append(h('section', { class: 'sec', 'data-section': 'tasks' },
-      h('div', { class: 'sec-head' },
-        h('h2', {}, t('openTasks'), h('span', { class: 'sec-count num', text: String(projTasks.length) }))),
-      h('div', { class: 'panel' },
-        ...(projTasks.length ? projTasks.map(openTaskRow) : [h('p', { class: 'muted', text: t('noTasks') })]),
-        d.has_more_open_tasks
-          ? h('p', {}, h('button', { type: 'button', class: 'ghost-btn', onclick: loadMoreTasks }, t('loadMore')))
-          : null)));
+    liveSectionKeys.add('tasks');
+    let tasksRec = sectionRegistry.get('tasks');
+    if (!tasksRec) {
+      const titleSpan = h('span');
+      const countSpan = h('span', { class: 'sec-count num' });
+      const panelEl = h('div', { class: 'panel' });
+      const secEl = h('section', { class: 'sec', 'data-section': 'tasks' },
+        h('div', { class: 'sec-head' }, h('h2', {}, titleSpan, countSpan)),
+        panelEl);
+      tasksRec = { secEl, titleSpan, countSpan, panelEl };
+      sectionRegistry.set('tasks', tasksRec);
+    }
+    tasksRec.titleSpan.textContent = t('openTasks');
+    setFlowCount(tasksRec.countSpan, projTasks.length);
+    tasksRec.panelEl.replaceChildren(
+      ...(projTasks.length ? projTasks.map(openTaskRow) : [h('p', { class: 'muted', text: t('noTasks') })]),
+      ...(d.has_more_open_tasks
+        ? [h('p', {}, h('button', { type: 'button', class: 'ghost-btn', onclick: loadMoreTasks }, t('loadMore')))]
+        : []),
+    );
+    nextSections.push(tasksRec.secEl);
   }
 
   if (secDone.length) {
-    const foldBtn = h('button', {
-      type: 'button',
-      class: 'fold-head',
-      'aria-expanded': ui.doneOpen ? 'true' : 'false',
-      onclick: () => { ui.doneOpen = !ui.doneOpen; render(); },
-    }, svgIcon('i-chev'), h('span', { text: t('secDone') }), h('span', { class: 'sec-count num', text: String(secDone.length) }));
-    const doneWrap = h('section', { class: 'sec', 'data-section': 'done' }, foldBtn);
-    if (ui.doneOpen) {
-      doneWrap.append(h('div', { class: 'calm-list' },
-        ...secDone.map((c) => renderCard(c, { section: 'done', inCalm: true, showProject: isAll }))));
+    liveSectionKeys.add('done');
+    let doneRec = sectionRegistry.get('done');
+    if (!doneRec) {
+      const labelSpan = h('span');
+      const countSpan = h('span', { class: 'sec-count num' });
+      const foldBtn = h('button', {
+        type: 'button',
+        class: 'fold-head',
+        onclick: () => { ui.doneOpen = !ui.doneOpen; render({ animateFlip: false }); },
+      }, svgIcon('i-chev'), labelSpan, countSpan);
+      const listEl = h('div', { class: 'calm-list' });
+      const secEl = h('section', { class: 'sec', 'data-section': 'done' }, foldBtn, listEl);
+      doneRec = { secEl, foldBtn, labelSpan, countSpan, listEl };
+      sectionRegistry.set('done', doneRec);
     }
-    wrap.append(doneWrap);
+    doneRec.foldBtn.setAttribute('aria-expanded', ui.doneOpen ? 'true' : 'false');
+    doneRec.labelSpan.textContent = t('secDone');
+    setFlowCount(doneRec.countSpan, secDone.length);
+    doneRec.listEl.hidden = !ui.doneOpen;
+    if (ui.doneOpen) {
+      const doneNodes = secDone.map((c) => {
+        liveCardIds.add(cardId(c));
+        return ensureCardNode(c, { section: 'done', inCalm: true, showProject: isAll, displayData: d });
+      });
+      syncChildList(doneRec.listEl, doneNodes);
+    } else {
+      doneRec.listEl.replaceChildren();
+    }
+    nextSections.push(doneRec.secEl);
   }
 
-  if (!wrap.childNodes.length) {
-    wrap.append(h('div', { class: 'empty-box', text: t('noCards') }));
+  if (!nextSections.length) {
+    nextSections.push(h('div', { class: 'empty-box', text: t('noCards') }));
   }
-  return wrap;
+  syncChildList(boardHost, nextSections);
+
+  // Clean up removed card ResizeObservers & section entries.
+  for (const [id, entry] of [...cardRegistry.entries()]) {
+    if (!liveCardIds.has(id)) {
+      entry.autoHeightApi?.destroy?.();
+      activeAutoHeightCards.delete(entry.el);
+      cardRegistry.delete(id);
+    }
+  }
+  for (const qKey of [...standaloneQRegistry.keys()]) {
+    if (!liveQIds.has(qKey)) standaloneQRegistry.delete(qKey);
+  }
+  for (const secKey of [...sectionRegistry.keys()]) {
+    if (!liveSectionKeys.has(secKey)) sectionRegistry.delete(secKey);
+  }
 }
 
 function openTaskRow(task) {
@@ -978,9 +1714,12 @@ function openTaskRow(task) {
   }
 
   const cancel = async () => {
+    const reqEpoch = sessionEpoch;
     const { status: code, data } = await api('/owner/task/withdraw', { task_id: task.id_str });
+    if (reqEpoch !== sessionEpoch) return;
+    if (code === 401) { handleUnauthorized(reqEpoch); return; }
     if (code === 200) {
-      showToast(t('taskCancelled'));
+      showStatusDone(t('taskCancelled'));
       await load({ forceRender: true });
     } else {
       statusEl.textContent = data.message || data.error || String(code);
@@ -991,13 +1730,16 @@ function openTaskRow(task) {
     const claimed = task.status === 'claimed';
     if (claimed && !window.confirm(t('taskRetryClaimedWarn'))) return;
     const chosen = targetSelect ? targetSelect.value : task.agent_id;
+    const reqEpoch = sessionEpoch;
     const { status: code, data } = await api('/owner/task/retry', {
       task_id: task.id_str,
       agent_id: chosen,
       force_claimed: claimed,
     });
+    if (reqEpoch !== sessionEpoch) return;
+    if (code === 401) { handleUnauthorized(reqEpoch); return; }
     if (code === 200) {
-      showToast(t('taskRetried'));
+      showStatusDone(t('taskRetried'));
       await load({ forceRender: true });
     } else {
       statusEl.textContent = data.message || data.error || String(code);
@@ -1028,8 +1770,7 @@ function receiptBadge(q) {
   return h('span', { class: 'badge', text: t('receipt_queued') });
 }
 
-function questionsView() {
-  const d = ui.data;
+function questionsView(d) {
   const openPanel = h('div', { class: 'panel' },
     h('h2', { text: `${t('openQuestions')} (${d.questions.length})` }),
     d.questions.length
@@ -1064,8 +1805,7 @@ function formatPermissions(p) {
   return `${projs} · ${acts}`;
 }
 
-function agentsView() {
-  const d = ui.data;
+function agentsView(d) {
   if (!d.agents.length) return h('div', { class: 'empty-box', text: t('noAgents') });
   return h('div', { class: 'panel table-wrap' }, h('table', { class: 'data-tbl' },
     h('thead', {}, h('tr', {}, [
@@ -1102,6 +1842,26 @@ function activityView() {
     ui.auditDone ? null : h('p', {}, h('button', { type: 'button', class: 'ghost-btn', onclick: () => loadAudit(true) }, t('loadMore'))));
 }
 
+// Helper for backdrop click-to-close + IME-safe native dialog cancel.
+function wireModalDialog(dlg, onClose) {
+  if (!dlg) return;
+  dlg.addEventListener('cancel', (ev) => {
+    if (imeComposing) {
+      ev.preventDefault();
+      return;
+    }
+    onClose?.();
+  });
+  dlg.addEventListener('click', (ev) => {
+    if (ev.target !== dlg) return;
+    const r = dlg.getBoundingClientRect();
+    if (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom) {
+      if (typeof dlg.close === 'function' && dlg.open) dlg.close();
+      onClose?.();
+    }
+  });
+}
+
 // Manage Projects dialog
 function renderProjectsDialog() {
   const d = ui.data;
@@ -1125,6 +1885,8 @@ function renderProjectsDialog() {
     hiddenBox.checked = Boolean(p.hidden);
 
     const saveRow = async () => {
+      const reqEpoch = sessionEpoch;
+      pillApi?.busy(t('saving'));
       const r = await api('/owner/projects', {
         action: 'update',
         name: p.name,
@@ -1132,12 +1894,16 @@ function renderProjectsDialog() {
         in_others: inOthersBox.checked,
         hidden: hiddenBox.checked,
       });
+      if (reqEpoch !== sessionEpoch) return;
+      if (r.status === 401) { handleUnauthorized(reqEpoch); return; }
       if (r.status === 200) {
-        showToast(t('projectUpdated'));
+        showStatusDone(t('projectUpdated'));
         await load({ forceRender: true });
         renderProjectsDialog();
       } else {
-        $('projects-err').textContent = r.data.message || r.data.error || String(r.status);
+        const msg = r.data.message || r.data.error || String(r.status);
+        $('projects-err').textContent = msg;
+        showStatusError(msg);
       }
     };
 
@@ -1146,7 +1912,10 @@ function renderProjectsDialog() {
       if (target < 0 || target >= projects.length) return;
       const order = projects.map((x) => x.name);
       [order[idx], order[target]] = [order[target], order[idx]];
+      const reqEpoch = sessionEpoch;
       const r = await api('/owner/projects', { action: 'reorder', order });
+      if (reqEpoch !== sessionEpoch) return;
+      if (r.status === 401) { handleUnauthorized(reqEpoch); return; }
       if (r.status === 200) {
         await load({ forceRender: true });
         renderProjectsDialog();
@@ -1171,10 +1940,14 @@ function renderProjectsDialog() {
 function openProjectsDialog() {
   renderProjectsDialog();
   const dlg = $('projects-dialog');
-  if (typeof dlg.showModal === 'function') dlg.showModal();
-  else dlg.setAttribute('open', '');
+  if (typeof dlg.showModal === 'function') {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute('open', '');
+  }
 }
 
+wireModalDialog($('projects-dialog'));
 $('projects-close').addEventListener('click', () => {
   const dlg = $('projects-dialog');
   if (typeof dlg.close === 'function') dlg.close();
@@ -1186,19 +1959,25 @@ $('projects-add-form').addEventListener('submit', async (ev) => {
   $('projects-err').textContent = '';
   const name = $('proj-new-slug').value.trim();
   const displayName = $('proj-new-display').value.trim();
+  const reqEpoch = sessionEpoch;
+  pillApi?.busy(t('saving'));
   const r = await api('/owner/projects', {
     action: 'add',
     name,
     ...(displayName ? { display_name: displayName } : {}),
   });
+  if (reqEpoch !== sessionEpoch) return;
+  if (r.status === 401) { handleUnauthorized(reqEpoch); return; }
   if (r.status === 200 || r.status === 201) {
     $('proj-new-slug').value = '';
     $('proj-new-display').value = '';
-    showToast(t('projectAdded'));
+    showStatusDone(t('projectAdded'));
     await load({ forceRender: true });
     renderProjectsDialog();
   } else {
-    $('projects-err').textContent = r.data.message || r.data.error || String(r.status);
+    const msg = r.data.message || r.data.error || String(r.status);
+    $('projects-err').textContent = msg;
+    showStatusError(msg);
   }
 });
 
@@ -1209,11 +1988,27 @@ const toggleLang = () => {
   render();
   if ($('projects-dialog').open) renderProjectsDialog();
 };
+
 const doLogout = async () => {
+  if (loggingOut) return;
+  loggingOut = true;
+  const logoutEpoch = sessionEpoch;
+  const flushPromises = [];
+  for (const entry of [...pendingReplies.values()]) {
+    entry.suppressedDismiss = true;
+    if (entry.toastId) undoStack.dismiss(entry.toastId, 'abort');
+    if (entry.state === 'undoable') flushPromises.push(commitReplyEntry(entry));
+    else if (entry.commitPromise) flushPromises.push(entry.commitPromise);
+  }
+  if (flushPromises.length) await Promise.allSettled(flushPromises);
+  if (logoutEpoch !== sessionEpoch) return;
   loadSeq += 1;
-  await api('/owner/logout', {});
-  handleUnauthorized();
+  try {
+    await api('/owner/logout', {});
+  } catch { /* ignore network errors on logout */ }
+  handleUnauthorized(logoutEpoch);
 };
+
 const toggleSidebar = () => {
   ui.sideFolded = !ui.sideFolded;
   remember('wb-side-folded', ui.sideFolded ? '1' : '0');
@@ -1227,12 +2022,58 @@ $('theme-top').addEventListener('click', cycleTheme);
 $('logout-side').addEventListener('click', doLogout);
 $('logout-top').addEventListener('click', doLogout);
 $('manage-projects').addEventListener('click', openProjectsDialog);
-// Task Composer ("New task" / POST /owner/task)
+
+// Task Composer ("New task" / POST /owner/task) powered by single-surface ds.morphTray.
 // Explicit recipient state machine so background refreshes never silently substitute a disappeared agent.
+let composerOpen = false;
 let composeSubmitting = false;
 let composeSelectedProject = '';
 let composeRecipient = '';
 let composeNeedsReconfirm = false;
+let composeHideTimer = null;
+
+function clearComposeHideTimer() {
+  if (composeHideTimer !== null) {
+    clearTimeout(composeHideTimer);
+    composeHideTimer = null;
+  }
+}
+
+function onComposerClosed() {
+  composerOpen = false;
+  if ($('compose-err')) $('compose-err').textContent = '';
+  composeSelectedProject = '';
+  composeRecipient = '';
+  composeNeedsReconfirm = false;
+  clearComposeHideTimer();
+  const hideNow = () => {
+    composeHideTimer = null;
+    if (!composerOpen && $('compose-panel')) $('compose-panel').hidden = true;
+  };
+  if (prefersReducedMotion()) hideNow();
+  else composeHideTimer = setTimeout(hideNow, 260);
+}
+
+// Capture-phase guards run BEFORE ds.morphTray's bubble listeners so submit lock and IME Escape never close the tray.
+$('compose-dock').addEventListener('click', (ev) => {
+  if (!composeSubmitting) return;
+  if (ev.target?.classList?.contains('ds-morph-tray__scrim') || ev.target?.closest?.('[data-ds-tray-close]')) {
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+  }
+}, true);
+
+$('compose-dock').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && (composeSubmitting || isComposingEvent(ev))) {
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+  }
+}, true);
+
+const trayApi = morphTray($('compose-dock'), {
+  initial: 'fab',
+  onDismiss: onComposerClosed,
+});
 
 function setComposerLocked(locked) {
   $('compose-project').disabled = locked;
@@ -1311,29 +2152,36 @@ function openComposer() {
   if (!ui.data) return;
   const visible = ui.data.projects.filter((p) => !p.hidden);
   if (!visible.length) return;
+  clearComposeHideTimer();
+  const wasOpen = composerOpen;
+  composerOpen = true;
   $('compose-err').textContent = '';
-  syncComposerControls({ userInitiated: $('compose-panel').hidden });
   $('compose-panel').hidden = false;
-  $('compose-toggle').hidden = true;
-  $('compose-text').focus();
+  syncComposerControls({ userInitiated: !wasOpen });
+  trayApi?.go('tray', { focus: false });
+  $('compose-text').focus({ preventScroll: true });
 }
 
-function closeComposer(clearText = false) {
-  const panel = $('compose-panel');
-  if (panel) panel.hidden = true;
-  const toggle = $('compose-toggle');
-  if (toggle) toggle.hidden = false;
-  if ($('compose-err')) $('compose-err').textContent = '';
+function requestCloseComposer() {
+  if (composeSubmitting) return;
+  if (trayApi?.mode() !== 'fab') trayApi?.close({ restoreFocus: true });
+  else onComposerClosed();
+}
+
+function forceCloseComposer(clearText = false) {
   if (clearText && $('compose-text')) $('compose-text').value = '';
-  composeSelectedProject = '';
-  composeRecipient = '';
-  composeNeedsReconfirm = false;
+  if (trayApi?.mode() !== 'fab') {
+    trayApi?.close({ restoreFocus: false });
+  } else {
+    onComposerClosed();
+  }
+  if (!composerOpen && prefersReducedMotion() && $('compose-panel')) {
+    $('compose-panel').hidden = true;
+  }
 }
 
 $('compose-toggle').addEventListener('click', openComposer);
-$('compose-cancel').addEventListener('click', () => {
-  if (!composeSubmitting) closeComposer(false);
-});
+$('compose-cancel').addEventListener('click', requestCloseComposer);
 $('compose-project').addEventListener('change', () => {
   if (composeSubmitting) return;
   $('compose-err').textContent = '';
@@ -1349,6 +2197,7 @@ $('compose-agent').addEventListener('change', () => {
   }
 });
 $('compose-text').addEventListener('keydown', (ev) => {
+  if (isComposingEvent(ev)) return;
   if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
     ev.preventDefault();
     if (!composeSubmitting) $('compose-form').requestSubmit();
@@ -1373,42 +2222,51 @@ $('compose-form').addEventListener('submit', async (ev) => {
   }
   composeSubmitting = true;
   setComposerLocked(true);
+  const reqEpoch = sessionEpoch;
+  pillApi?.busy(t('dispatchingTask'));
   try {
     let r;
     try {
       r = await api('/owner/task', { project, text, agent_id: agentId });
     } catch {
-      $('compose-err').textContent = t('newTaskNetErr');
+      if (reqEpoch === sessionEpoch) {
+        $('compose-err').textContent = t('newTaskNetErr');
+        showStatusError(t('newTaskNetErr'));
+      }
       return;
     }
+    if (reqEpoch !== sessionEpoch) return;
     if (r.status === 401) {
-      handleUnauthorized();
+      handleUnauthorized(reqEpoch);
       return;
     }
     if (r.status === 200) {
       const stillSameDraft = $('compose-text').value.trim() === text;
-      closeComposer(stillSameDraft);
-      showToast(t('newTaskSent'));
+      forceCloseComposer(stillSameDraft);
+      showStatusDone(t('newTaskSent'));
       await load({ forceRender: true });
     } else {
-      $('compose-err').textContent = r.data.message || r.data.error || String(r.status);
+      const msg = r.data.message || r.data.error || String(r.status);
+      $('compose-err').textContent = msg;
+      showStatusError(msg);
     }
   } finally {
     composeSubmitting = false;
     setComposerLocked(false);
-    if (ui.data && !$('compose-panel').hidden) syncComposerControls();
+    if (ui.data && composerOpen) syncComposerControls();
   }
 });
 
-// Cmd+K Quick Jump Palette
+// Cmd+K Quick Jump Palette (.ds-cmd + 0ms [data-ds-instant] selection)
 let cmdkItems = [];
 let cmdkActive = 0;
+let cmdkTriggerEl = null;
 
 function buildCmdkItems(query) {
   const q = query.trim().toLowerCase();
   const matches = (...parts) => !q || parts.some((s) => String(s ?? '').toLowerCase().includes(q));
   const items = [];
-  const d = ui.data;
+  const d = getDisplayData();
   if (!d) return items;
 
   const visible = d.projects.filter((p) => !p.hidden);
@@ -1441,7 +2299,7 @@ function buildCmdkItems(query) {
           ui.openCards.add(cardId(c));
           remember('wb-tab', 'board');
           remember('wb-project', ui.project);
-          render();
+          render({ animateFlip: false });
           document.querySelector(`[data-card="${CSS.escape(cardId(c))}"]`)?.scrollIntoView?.({ block: 'nearest' });
         },
       });
@@ -1467,7 +2325,7 @@ function renderCmdkList() {
   if (cmdkActive >= cmdkItems.length) cmdkActive = Math.max(0, cmdkItems.length - 1);
   const list = $('cmdk-list');
   if (!cmdkItems.length) {
-    list.replaceChildren(h('p', { class: 'muted', text: t('cmdkEmpty') }));
+    list.replaceChildren(h('p', { class: 'ds-cmd__empty', text: t('cmdkEmpty') }));
     return;
   }
   const nodes = [];
@@ -1475,25 +2333,30 @@ function renderCmdkList() {
   cmdkItems.forEach((item, idx) => {
     if (item.group !== lastGroup) {
       lastGroup = item.group;
-      nodes.push(h('div', { class: 'cmdk-group', text: item.group }));
+      nodes.push(h('div', { class: 'ds-cmd__group cmdk-group', text: item.group }));
     }
+    const isSel = idx === cmdkActive;
     nodes.push(h('button', {
       type: 'button',
       role: 'option',
-      class: idx === cmdkActive ? 'cmdk-item is-active' : 'cmdk-item',
+      'data-ds-instant': true,
+      'aria-selected': isSel ? 'true' : 'false',
+      class: isSel ? 'ds-cmd__item cmdk-item is-active' : 'ds-cmd__item cmdk-item',
       onclick: () => {
-        closeCmdk();
+        closeCmdk({ restoreFocus: false });
         item.run();
       },
     },
     h('span', { class: 'cmdk-item-title', text: item.title }),
-    item.sub ? h('span', { class: 'cmdk-item-sub', text: item.sub }) : null));
+    item.sub ? h('span', { class: 'ds-cmd__meta cmdk-item-sub', text: item.sub }) : null));
   });
   list.replaceChildren(...nodes);
+  list.querySelector('.ds-cmd__item[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' });
 }
 
 function openCmdk() {
   if (!ui.data) return;
+  cmdkTriggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const dlg = $('cmdk-dialog');
   $('cmdk-input').value = '';
   cmdkActive = 0;
@@ -1506,23 +2369,30 @@ function openCmdk() {
   $('cmdk-input').focus();
 }
 
-function closeCmdk() {
+function closeCmdk({ restoreFocus = true } = {}) {
   const dlg = $('cmdk-dialog');
   if (typeof dlg.close === 'function') {
     if (dlg.open) dlg.close();
   } else {
     dlg.removeAttribute('open');
   }
+  if (restoreFocus && cmdkTriggerEl?.isConnected) cmdkTriggerEl.focus({ preventScroll: true });
+  cmdkTriggerEl = null;
 }
 
+wireModalDialog($('cmdk-dialog'), () => {
+  if (cmdkTriggerEl?.isConnected) cmdkTriggerEl.focus({ preventScroll: true });
+  cmdkTriggerEl = null;
+});
 $('cmdk-side').addEventListener('click', openCmdk);
 $('cmdk-top').addEventListener('click', openCmdk);
-$('cmdk-close').addEventListener('click', closeCmdk);
+$('cmdk-close').addEventListener('click', () => closeCmdk({ restoreFocus: true }));
 $('cmdk-input').addEventListener('input', () => {
   cmdkActive = 0;
   renderCmdkList();
 });
 $('cmdk-input').addEventListener('keydown', (ev) => {
+  if (isComposingEvent(ev)) return;
   if (ev.key === 'ArrowDown') {
     ev.preventDefault();
     if (cmdkItems.length) {
@@ -1539,7 +2409,7 @@ $('cmdk-input').addEventListener('keydown', (ev) => {
     ev.preventDefault();
     const chosen = cmdkItems[cmdkActive];
     if (chosen) {
-      closeCmdk();
+      closeCmdk({ restoreFocus: false });
       chosen.run();
     }
   }
@@ -1575,29 +2445,34 @@ function closeShortcuts() {
   }
 }
 
+wireModalDialog($('shortcuts-dialog'));
 $('shortcuts-side').addEventListener('click', openShortcuts);
 $('shortcuts-close').addEventListener('click', closeShortcuts);
 
 $('side-fold').addEventListener('click', toggleSidebar);
 $('side-rail').addEventListener('click', toggleSidebar);
-$('pv-close').addEventListener('click', closePreview);
-$('pv-scrim').addEventListener('click', closePreview);
+$('pv-close').addEventListener('click', () => closePreview({ restoreFocus: true }));
+
 document.addEventListener('keydown', (ev) => {
+  if (isComposingEvent(ev)) return;
   if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
     if (!ui.data) return;
     ev.preventDefault();
-    if ($('cmdk-dialog').open) closeCmdk();
+    if ($('cmdk-dialog').open) closeCmdk({ restoreFocus: true });
     else openCmdk();
     return;
   }
   if (ev.key === 'Escape') {
-    if (!$('pv-drawer').hidden) { closePreview(); return; }
-    if (!$('compose-panel').hidden) { closeComposer(false); return; }
+    if ($('pv-drawer')?.open) { closePreview({ restoreFocus: true }); return; }
+    if (composerOpen && !$('compose-dock').contains(document.activeElement)) {
+      requestCloseComposer();
+      return;
+    }
     return;
   }
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable) return;
-  if ($('projects-dialog').open || $('cmdk-dialog').open || $('shortcuts-dialog').open) return;
+  if ($('projects-dialog').open || $('cmdk-dialog').open || $('shortcuts-dialog').open || $('pv-drawer').open) return;
   if (!ui.data || ev.metaKey || ev.ctrlKey || ev.altKey) return;
   if (ev.key === '?') {
     ev.preventDefault();
@@ -1607,10 +2482,30 @@ document.addEventListener('keydown', (ev) => {
     openComposer();
   } else if (ev.key.toLowerCase() === 'r') {
     ev.preventDefault();
-    load({ preservePages: true, forceRender: true });
+    load({ preservePages: true, forceRender: true, userTriggered: true });
   } else if (ev.key.toLowerCase() === 't') {
     ev.preventDefault();
     cycleTheme();
+  }
+});
+
+// Best-effort keepalive flush on pagehide within UTF-8 shared body budget, plus bfcache reconciliation on pageshow.
+window.addEventListener('pagehide', () => {
+  let bytesUsed = 0;
+  for (const entry of pendingReplies.values()) {
+    if (entry.state !== 'undoable' || entry.sessionEpoch !== sessionEpoch) continue;
+    const estBytes = UTF8.encode(JSON.stringify(entry.payload)).length + 512;
+    if (bytesUsed + estBytes > KEEPALIVE_BYTE_BUDGET) break;
+    bytesUsed += estBytes;
+    entry.suppressedDismiss = true;
+    if (entry.toastId) undoStack.dismiss(entry.toastId, 'unload');
+    commitReplyEntry(entry, { keepalive: true });
+  }
+});
+
+window.addEventListener('pageshow', (ev) => {
+  if (ev.persisted && session && !loggingOut) {
+    load({ preservePages: true, forceRender: true });
   }
 });
 
@@ -1618,5 +2513,7 @@ await signInFromLink();
 await load({ forceRender: true });
 if (ui.view === 'activity' && ui.data) loadAudit();
 setInterval(() => {
-  if (document.visibilityState === 'visible' && ui.data && !loadingMoreTasks) load({ preservePages: true });
+  if (document.visibilityState === 'visible' && ui.data && !loadingMoreTasks && !loggingOut) {
+    load({ preservePages: true });
+  }
 }, 10_000);

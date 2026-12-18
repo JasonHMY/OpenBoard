@@ -1,0 +1,2 @@
+- Added: Keyed card reuse, decoupled `ds.flip` and 2-layer `ds.autoHeight`, and 5-second Top Layer `ds.toastStack` undo for `Needs you` replies.
+- Changed: Upgrade Task Composer to `ds.morphTray` with `ds.asyncPill`, Preview Drawer to `<dialog class="ds-drawer">`, `Cmd+K` to `.ds-cmd` with `[data-ds-instant]`, sidebar `ds.glide`, and `ds.numberFlow` counters.

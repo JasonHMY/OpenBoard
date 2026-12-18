@@ -465,14 +465,17 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     assert.ok(switchCheck.errMulti.length > 0);
     assert.ok(switchCheck.errZero.length > 0);
 
-    // Slow down POST /owner/task and fire two rapid Cmd+Enter submissions -> only 1 fetch must fire!
+      // Slow down POST /owner/task and verify:
+    // (1) Two rapid Cmd+Enter submissions send ONLY 1 request.
+    // (2) Pressing Esc or clicking the morph-tray scrim during in-flight submit is blocked by capture lock!
+    // (3) IME composing Cmd+Enter does NOT submit.
     await cdp.evalJs(`(() => {
       window.__taskPostCount = 0;
       const origFetch = window.fetch.bind(window);
       window.fetch = async (url, init) => {
         if (String(url) === '/owner/task') {
           window.__taskPostCount += 1;
-          await new Promise((r) => setTimeout(r, 150));
+          await new Promise((r) => setTimeout(r, 220));
         }
         return origFetch(url, init);
       };
@@ -482,8 +485,20 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       const txt = document.getElementById('compose-text');
       txt.value = 'Please double check migration timings';
       txt.dispatchEvent(new Event('input'));
+      // Verify compose tray surface does not clip Send button or error line.
+      const surfRect = document.querySelector('#compose-dock .ds-morph-tray__surface').getBoundingClientRect();
+      const sendRect = document.getElementById('compose-send').getBoundingClientRect();
+      window.__composeSendVisible = sendRect.bottom <= surfRect.bottom + 1 && sendRect.right <= surfRect.right + 1;
+      // IME composition must block Cmd+Enter!
+      txt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, isComposing: true, bubbles: true }));
+      window.__postsAfterImeEnter = window.__taskPostCount;
+      // Fire two rapid Cmd+Enter submissions -> only 1 fetch!
       txt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
       txt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
+      // Attempt Escape and scrim click while submitting -> MUST stay in tray mode!
+      txt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      document.querySelector('#compose-dock .ds-morph-tray__scrim').click();
+      window.__modeDuringSubmit = document.getElementById('compose-dock').dataset.mode;
     })()`);
 
     for (let i = 0; i < 40; i += 1) {
@@ -491,7 +506,11 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       if (done) break;
       await new Promise((r) => setTimeout(r, 100));
     }
+    assert.equal(await cdp.evalJs(`window.__composeSendVisible`), true);
+    assert.equal(await cdp.evalJs(`window.__postsAfterImeEnter`), 0);
+    assert.equal(await cdp.evalJs(`window.__modeDuringSubmit`), 'tray');
     assert.equal(await cdp.evalJs(`window.__taskPostCount`), 1);
+    assert.equal(await cdp.evalJs(`document.getElementById('compose-dock').dataset.mode`), 'fab');
     assert.equal(await cdp.evalJs(`document.body.textContent.includes('Please double check migration timings')`), true);
     const stAfterTask = await owner('GET', '/owner/state');
     assert.equal(stAfterTask.data.open_tasks.length, 1);
@@ -576,9 +595,27 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     assert.equal(afterProjHidden.posts, 1);
     await cdp.evalJs(`document.getElementById('compose-cancel').click()`);
 
-    // 3. Test Cmd+K palette (excludes hidden project cards!) & ? shortcuts sheet.
+    // 3. Test .ds-cmd Cmd+K palette (0ms [data-ds-instant] items, IME cancel guard, excludes hidden project cards!) & ? shortcuts sheet.
     await cdp.evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true }))`);
-    assert.equal(await cdp.evalJs(`document.getElementById('cmdk-dialog').open`), true);
+    assert.equal(await cdp.evalJs(`document.getElementById('cmdk-dialog').open && document.getElementById('cmdk-dialog').classList.contains('ds-cmd')`), true);
+    const cmdkInstantCheck = await cdp.evalJs(`(() => {
+      const item = document.querySelector('#cmdk-list .ds-cmd__item');
+      // IME compositionstart blocks native dialog cancel event
+      document.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+      const cancelEv = new Event('cancel', { cancelable: true });
+      document.getElementById('cmdk-dialog').dispatchEvent(cancelEv);
+      const cancelBlockedDuringIme = cancelEv.defaultPrevented;
+      document.dispatchEvent(new Event('compositionend', { bubbles: true }));
+      return {
+        hasInstant: Boolean(item?.hasAttribute('data-ds-instant')),
+        transDur: item ? getComputedStyle(item).transitionDuration : null,
+        cancelBlockedDuringIme,
+      };
+    })()`);
+    assert.equal(cmdkInstantCheck.hasInstant, true);
+    assert.equal(cmdkInstantCheck.transDur, '0s');
+    assert.equal(cmdkInstantCheck.cancelBlockedDuringIme, true);
+
     await cdp.evalJs(`(() => {
       const inp = document.getElementById('cmdk-input');
       inp.value = 'Hidden Secret';
@@ -601,7 +638,60 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     await cdp.evalJs(`document.getElementById('shortcuts-close').click()`);
     assert.equal(await cdp.evalJs(`document.getElementById('shortcuts-dialog').open`), false);
 
-    // 4. Test inline Seen action on 'web/dark-mode' and inline option reply on 'backend/ship-v2'.
+    // 4. Test keyed card DOM reuse, 2-layer ds.autoHeight expand/collapse, ds.glide, and live ds.numberFlow counters!
+    await cdp.evalJs(`document.querySelector('#plist .pj').click()`);
+    const motionPrimitivesCheck = await cdp.evalJs(`(async () => {
+      const card = document.querySelector('[data-card="backend/queue-worker"]');
+      window.__keptCardNode = card;
+      const outer = card.querySelector('.card-body-outer');
+      const sizer = card.querySelector('[data-ds-auto-height-content]');
+      const initialInert = outer.inert;
+      card.querySelector('.card-top').click();
+      await new Promise((r) => setTimeout(r, 600));
+      const openState = {
+        isOpen: card.classList.contains('open'),
+        inertAfterOpen: outer.inert,
+        settledHeight: outer.style.height,
+        hasSizer: Boolean(sizer),
+      };
+      card.querySelector('.card-top').click();
+      await new Promise((r) => setTimeout(r, 600));
+      const closedState = {
+        isOpen: card.classList.contains('open'),
+        inertAfterClose: outer.inert,
+        settledHeight: outer.style.height,
+      };
+      const secFlow = document.querySelector('.sec-count number-flow');
+      const glideEl = document.getElementById('side-glide');
+      return {
+        initialInert,
+        openState,
+        closedState,
+        secFlowHasRules: Boolean(secFlow?.shadowRoot?.styleSheets?.[0]?.cssRules?.length > 0),
+        glideVisible: glideEl?.dataset.visible === 'true',
+      };
+    })()`);
+    assert.equal(motionPrimitivesCheck.initialInert, true);
+    assert.equal(motionPrimitivesCheck.openState.isOpen, true);
+    assert.equal(motionPrimitivesCheck.openState.inertAfterOpen, false);
+    assert.equal(motionPrimitivesCheck.openState.settledHeight, '');
+    assert.equal(motionPrimitivesCheck.openState.hasSizer, true);
+    assert.equal(motionPrimitivesCheck.closedState.isOpen, false);
+    assert.equal(motionPrimitivesCheck.closedState.inertAfterClose, true);
+    assert.equal(motionPrimitivesCheck.closedState.settledHeight, '');
+    assert.equal(motionPrimitivesCheck.secFlowHasRules, true);
+    assert.equal(motionPrimitivesCheck.glideVisible, true);
+
+    // Trigger manual R refresh -> verify exact keyed <article> DOM node was reused & asyncPill settled cleanly!
+    await cdp.evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }))`);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(
+      await cdp.evalJs(`window.__keptCardNode === document.querySelector('[data-card="backend/queue-worker"]')`),
+      true,
+      'keyed card DOM element must be reused across refreshes',
+    );
+
+    // 5. Test inline Seen action (immediate commit) on 'web/dark-mode'.
     await cdp.evalJs(`document.querySelector('[data-card="web/dark-mode"] .seen-btn').click()`);
     for (let i = 0; i < 40; i += 1) {
       const gone = await cdp.evalJs(`!document.querySelector('[data-section="look"] [data-card="web/dark-mode"]')`);
@@ -610,17 +700,141 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     }
     assert.equal(await cdp.evalJs(`!document.querySelector('[data-section="look"] [data-card="web/dark-mode"]')`), true);
 
-    // Switch back to All Focus and reply to backend/ship-v2 via option pill.
-    await cdp.evalJs(`document.querySelector('#plist .pj').click()`);
+    // 6. Test Decision Confirm -> 5s ds.toastStack Undo -> Poll isolation -> Undo (0 server POSTs!) -> Re-confirm -> Commit to server!
+    await cdp.evalJs(`(() => {
+      window.__replyPostCount = 0;
+      const prevFetch = window.fetch.bind(window);
+      window.fetch = async (url, init) => {
+        if (String(url) === '/owner/reply') window.__replyPostCount += 1;
+        return prevFetch(url, init);
+      };
+    })()`);
     await cdp.evalJs(`document.querySelector('[data-card="backend/ship-v2"] .opt-first').click()`);
     for (let i = 0; i < 40; i += 1) {
-      const moved = await cdp.evalJs(`Boolean(document.querySelector('[data-section="waiting"] [data-card="backend/ship-v2"]'))`);
+      const moved = await cdp.evalJs(`Boolean(document.querySelector('[data-section="waiting"] [data-card="backend/ship-v2"]')) && Boolean(document.querySelector('.ds-toast-stack__action'))`);
       if (moved) break;
       await new Promise((r) => setTimeout(r, 100));
     }
     assert.equal(await cdp.evalJs(`Boolean(document.querySelector('[data-section="waiting"] [data-card="backend/ship-v2"]'))`), true);
+    assert.equal(await cdp.evalJs(`window.__replyPostCount`), 0, 'reply must not POST during 5s Undo window');
 
-    // 5. Verify mobile 390px dark viewport has zero horizontal overflow!
+    // Background refresh during 5s Undo window must NOT snap card back into Needs you!
+    await cdp.evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }))`);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(await cdp.evalJs(`Boolean(document.querySelector('[data-section="waiting"] [data-card="backend/ship-v2"]'))`), true);
+
+    // Click Undo -> card returns to Needs you with 0 server POSTs!
+    await cdp.evalJs(`document.querySelector('.ds-toast-stack__action').click()`);
+    for (let i = 0; i < 20; i += 1) {
+      const back = await cdp.evalJs(`Boolean(document.querySelector('[data-section="you"] [data-card="backend/ship-v2"]'))`);
+      if (back) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(await cdp.evalJs(`Boolean(document.querySelector('[data-section="you"] [data-card="backend/ship-v2"]'))`), true);
+    assert.equal(await cdp.evalJs(`window.__replyPostCount`), 0);
+
+    // Re-confirm option and let 5s Undo timer expire -> verify real server commit!
+    await cdp.evalJs(`document.querySelector('[data-card="backend/ship-v2"] .opt-first').click()`);
+    for (let i = 0; i < 75; i += 1) {
+      const committed = await cdp.evalJs(`window.__replyPostCount >= 1`);
+      if (committed) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(await cdp.evalJs(`window.__replyPostCount`), 1);
+    const stAfterReply = await owner('GET', '/owner/state');
+    const shipCard = stAfterReply.data.cards.find((c) => c.project === 'backend' && c.key === 'ship-v2');
+    assert.equal(shipCard.state, 'waiting');
+    assert.equal(shipCard.last_answer, 'Approve Friday');
+
+    // Language toggle updates ds.numberFlow & notifications aria-label cleanly with 0 CSP errors, then toggle back.
+    await cdp.evalJs(`document.getElementById('lang-side').click()`);
+    const zhLabel = await cdp.evalJs(`document.querySelector('.ds-toast-stack')?.getAttribute('aria-label')`);
+    assert.ok(zhLabel && zhLabel !== 'Notifications');
+    await cdp.evalJs(`document.getElementById('lang-side').click()`);
+    assert.equal(await cdp.evalJs(`document.querySelector('.ds-toast-stack')?.getAttribute('aria-label')`), 'Notifications');
+
+    // Network/server failure on commit MUST restore the card to Needs you AND restore draft text!
+    await board.act(tokA, 'write_card', {
+      project: 'backend',
+      key: 'err-restore',
+      base: null,
+      title: 'Server error restore check',
+      state: 'you',
+      ask: 'Confirm rollback check?',
+    });
+    await cdp.evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }))`);
+    for (let i = 0; i < 30; i += 1) {
+      if (await cdp.evalJs(`Boolean(document.querySelector('[data-card="backend/err-restore"] textarea'))`)) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    await cdp.evalJs(`(() => {
+      const prevFetch = window.fetch.bind(window);
+      window.__failNextReply = true;
+      window.fetch = async (url, init) => {
+        if (String(url) === '/owner/reply' && window.__failNextReply) {
+          window.__failNextReply = false;
+          return new Response(JSON.stringify({ error: 'simulated_error' }), { status: 500, headers: { 'content-type': 'application/json' } });
+        }
+        return prevFetch(url, init);
+      };
+      const ta = document.querySelector('[data-card="backend/err-restore"] textarea');
+      ta.value = 'Keep this draft on 500';
+      ta.dispatchEvent(new Event('input'));
+      document.querySelector('[data-card="backend/err-restore"] .reply-form').requestSubmit();
+    })()`);
+    // Wait for optimistic move + toast, then force flush via 4th-item cap or let 5s timer fire; wait for swipe/commit.
+    for (let i = 0; i < 30; i += 1) {
+      if (await cdp.evalJs(`!document.querySelector('[data-section="you"] [data-card="backend/err-restore"]') && document.querySelectorAll('.ds-toast-stack__item').length > 0`)) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    // Wait for 5s auto-commit -> 500 -> card & draft restored!
+    for (let i = 0; i < 75; i += 1) {
+      const restored = await cdp.evalJs(`document.querySelector('[data-section="you"] [data-card="backend/err-restore"] textarea')?.value === 'Keep this draft on 500'`);
+      if (restored) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(
+      await cdp.evalJs(`document.querySelector('[data-section="you"] [data-card="backend/err-restore"] textarea')?.value`),
+      'Keep this draft on 500',
+      'failed reply commit must restore card and user draft',
+    );
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+
+    // 7. Test 4-card Undo stack cap (max 3 visible undoable toasts; 4th flushes oldest cleanly!) & logout flush!
+    for (const n of [1, 2, 3, 4]) {
+      await board.act(tokA, 'write_card', {
+        project: 'backend',
+        key: `undo-cap-${n}`,
+        base: null,
+        title: `Undo cap card ${n}`,
+        state: 'you',
+        ask: `Approve item ${n}?`,
+        options: [`Yes ${n}`],
+      });
+    }
+    await cdp.evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }))`);
+    for (let i = 0; i < 30; i += 1) {
+      if (await cdp.evalJs(`Boolean(document.querySelector('[data-card="backend/undo-cap-4"]'))`)) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    // Switch to reduced motion so rapid 4-click stack test runs deterministically without animation lag.
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    await cdp.evalJs(`(() => {
+      for (const n of [1, 2, 3, 4]) {
+        document.querySelector('[data-card="backend/undo-cap-' + n + '"] .opt-first')?.click();
+      }
+    })()`);
+    await new Promise((r) => setTimeout(r, 300));
+    const capCheck = await cdp.evalJs(`({
+      undoButtons: document.querySelectorAll('.ds-toast-stack__action').length,
+      replyPosts: window.__replyPostCount,
+    })`);
+    assert.equal(capCheck.undoButtons, 3, '4th confirmation must flush oldest so max 3 undoable toasts remain');
+    assert.equal(capCheck.replyPosts, 2, 'oldest of the 4 confirmations must have committed immediately');
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+
+    // 8. Verify mobile 390px dark viewport has zero horizontal overflow!
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: 390,
       height: 844,
@@ -634,6 +848,18 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     if (capDir) {
       const mobShot = await cdp.send('Page.captureScreenshot', { format: 'png' });
       fs.writeFileSync(path.join(capDir, 'board-mobile-dark.png'), Buffer.from(mobShot.data, 'base64'));
+    }
+
+    // 9. Logout MUST flush the remaining 3 pending undoable replies BEFORE calling /owner/logout!
+    await cdp.evalJs(`document.getElementById('logout-top').click()`);
+    for (let i = 0; i < 40; i += 1) {
+      if (await cdp.evalJs(`Boolean(document.querySelector('.sign-in-box'))`)) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const stAfterLogout = await owner('GET', '/owner/state');
+    for (const n of [1, 2, 3, 4]) {
+      const uc = stAfterLogout.data.cards.find((c) => c.project === 'backend' && c.key === `undo-cap-${n}`);
+      assert.equal(uc.state, 'waiting', `undo-cap-${n} must be committed before logout`);
     }
 
     assert.deepEqual(pageErrors, []);
