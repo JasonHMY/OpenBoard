@@ -627,6 +627,9 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       if (typeof name !== 'string' || !PROJECT_SLUG.test(name)) {
         throw new HttpError(400, { error: 'invalid_name', message: 'Project names use letters, digits, . _ - (up to 63)' });
       }
+      if (CREDENTIAL.test(name)) {
+        throw new HttpError(422, { error: 'credential_blocked', message: 'Project name contains a board secret' });
+      }
       const displayName = Object.hasOwn(body, 'display_name') ? parseDisplayName(body.display_name) : null;
       const sortOrder = Object.hasOwn(body, 'sort_order') ? parseSortOrder(body.sort_order) : 0;
       const inOthers = Object.hasOwn(body, 'in_others') ? parseBool(body.in_others, 'in_others') : false;
@@ -757,6 +760,9 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
         const { name } = await readJson(req);
         if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(name)) {
           return send(res, 400, { error: 'invalid_name', message: 'Project names use letters, digits, . _ - (up to 63)' });
+        }
+        if (CREDENTIAL.test(name)) {
+          return send(res, 422, { error: 'credential_blocked', message: 'Project name contains a board secret' });
         }
         const created = await tx(pool, async (c) => {
           const r = await c.query('insert into projects (name) values ($1) on conflict (name) do nothing returning name', [name]);

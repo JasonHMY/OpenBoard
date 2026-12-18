@@ -69,13 +69,20 @@ describe('Batch 2D: POST /owner/projects, CLI v2 flags & bigint-safe CLI IDs', (
     const st = await owner('GET', '/owner/state');
     assert.deepEqual(st.data.projects.map((p) => p.name), ['alpha', 'beta']);
 
-    // Validation & credential rejection.
+    // Validation & credential rejection (including token-shaped project name on both owner and admin endpoints).
+    const fakeSecretSlug = `wba_${'z'.repeat(43)}`;
     assert.equal((await owner('POST', '/owner/projects', { action: 'add', name: 'bad name!' })).status, 400);
-    assert.equal((await owner('POST', '/owner/projects', { action: 'update', name: 'alpha', display_name: `tok wba_${'z'.repeat(43)}` })).status, 422);
+    assert.equal((await owner('POST', '/owner/projects', { action: 'add', name: fakeSecretSlug })).status, 422);
+    assert.equal((await board.admin('POST', '/admin/projects', { name: fakeSecretSlug })).status, 422);
+    assert.equal((await owner('POST', '/owner/projects', { action: 'update', name: 'alpha', display_name: `tok ${fakeSecretSlug}` })).status, 422);
     assert.equal((await owner('POST', '/owner/projects', { action: 'update', name: 'missing', hidden: true })).status, 404);
     assert.equal((await owner('POST', '/owner/projects', { action: 'reorder', order: ['alpha', 'missing'] })).status, 404);
     assert.equal((await owner('POST', '/owner/projects', { action: 'reorder', order: ['alpha', 'alpha'] })).status, 400);
     assert.equal((await owner('POST', '/owner/projects', { action: 'unknown' })).status, 400);
+    const afterReject = await owner('GET', '/owner/state');
+    assert.ok(!afterReject.data.projects.some((p) => p.name === fakeSecretSlug));
+    const auditAfterReject = await owner('GET', '/owner/audit?limit=50');
+    assert.ok(!JSON.stringify(auditAfterReject.data).includes(fakeSecretSlug));
 
     // Clear display_name back to null.
     const clr = await owner('POST', '/owner/projects', { action: 'update', name: 'alpha', display_name: '' });
@@ -126,9 +133,33 @@ describe('Batch 2D: POST /owner/projects, CLI v2 flags & bigint-safe CLI IDs', (
     ]);
     assert.equal(w1Data.card.preview_url, 'https://preview.example.com/p/demo');
 
-    // Update to done with --look and clear steps/options.
-    const w2 = await runCli([
+    // Explicit --clear-options=false and --clear-steps=false must preserve existing options & steps; invalid boolean rejected.
+    const wKeep = await runCli([
       '--as', 'bot-cli', 'card', 'write', 'app', 'c-v2', '--base', w1Data.card.write_base,
+      '--clear-options=false',
+      '--clear-steps=false',
+      '--title', 'Launch v2 kept',
+    ], env);
+    assert.equal(wKeep.code, 0, wKeep.stderr + wKeep.stdout);
+    const wKeepData = JSON.parse(wKeep.stdout);
+    assert.deepEqual(wKeepData.card.options, ['Ship now', 'Hold']);
+    assert.equal(wKeepData.card.steps.length, 3);
+
+    const wBadBool = await runCli([
+      '--as', 'bot-cli', 'card', 'write', 'app', 'c-v2', '--base', wKeepData.card.write_base,
+      '--clear-steps=maybe',
+    ], env);
+    assert.equal(wBadBool.code, 2);
+
+    const wConflict = await runCli([
+      '--as', 'bot-cli', 'card', 'write', 'app', 'c-v2', '--base', wKeepData.card.write_base,
+      '--clear-options', '--option', 'Oops',
+    ], env);
+    assert.equal(wConflict.code, 2);
+
+    // Update to done with --look and explicitly clear steps/options.
+    const w2 = await runCli([
+      '--as', 'bot-cli', 'card', 'write', 'app', 'c-v2', '--base', wKeepData.card.write_base,
       '--state', 'done',
       '--look',
       '--clear-steps',
@@ -144,41 +175,56 @@ describe('Batch 2D: POST /owner/projects, CLI v2 flags & bigint-safe CLI IDs', (
     assert.equal(w2Data.card.due_at, null);
     assert.equal(w2Data.card.preview_url, null);
 
-    // 2. Advance messages & audit sequences past Number.MAX_SAFE_INTEGER (9007199254740991) to test exact bigint CLI passthrough!
-    const BIG_Q = '9007199254740993';
-    const BIG_R = '9007199254740995';
-    const BIG_A = '9007199254740999';
-    await board.pool.query("select setval('messages_id_seq', $1::bigint, false)", [BIG_Q]);
-    await board.pool.query("select setval('audit_id_seq', $1::bigint, false)", [BIG_A]);
+    // 2. Advance messages & audit sequences to odd 64-bit integers above Number.MAX_SAFE_INTEGER (which IEEE-754 rounds!).
+    const BIG_Q1 = '9007199254740993'; // Number('9007199254740993') === 9007199254740992
+    const BIG_Q2 = '9007199254740995';
+    const BIG_R1 = '9007199254740997';
+    const BIG_R2 = '9007199254740999';
+    const BIG_A1 = '9007199254740993';
+    const BIG_A2 = '9007199254740995';
+    await board.pool.query("select setval('messages_id_seq', $1::bigint, false)", [BIG_Q1]);
+    await board.pool.query("select setval('audit_id_seq', $1::bigint, false)", [BIG_A1]);
 
-    const asked = await runCli(['--as', 'bot-cli', 'ask', 'app', 'Bigint question?'], env);
-    assert.equal(asked.code, 0, asked.stderr + asked.stdout);
-    const askedData = JSON.parse(asked.stdout);
-    assert.equal(askedData.question.id_str, BIG_Q);
+    const asked1 = await runCli(['--as', 'bot-cli', 'ask', 'app', 'Bigint q1?'], env);
+    assert.equal(asked1.code, 0, asked1.stderr + asked1.stdout);
+    assert.equal(JSON.parse(asked1.stdout).question.id_str, BIG_Q1);
 
-    await board.pool.query("select setval('messages_id_seq', $1::bigint, false)", [BIG_R]);
-    const replied = await runCli(['reply', BIG_Q, 'Confirmed exact bigint'], env);
-    assert.equal(replied.code, 0, replied.stderr + replied.stdout);
-    assert.match(replied.stdout, new RegExp(BIG_R));
+    await board.pool.query("select setval('messages_id_seq', $1::bigint, false)", [BIG_Q2]);
+    await board.pool.query("select setval('audit_id_seq', $1::bigint, false)", [BIG_A2]);
+    const asked2 = await runCli(['--as', 'bot-cli', 'ask', 'app', 'Bigint q2?'], env);
+    assert.equal(asked2.code, 0, asked2.stderr + asked2.stdout);
+    assert.equal(JSON.parse(asked2.stdout).question.id_str, BIG_Q2);
 
-    // Fetch with --after just below BIG_R (9007199254740994 would lose precision if cast to Number!).
-    const fetched = await runCli(['--as', 'bot-cli', 'replies', '--after', '9007199254740994'], env);
+    await board.pool.query("select setval('messages_id_seq', $1::bigint, false)", [BIG_R1]);
+    const replied1 = await runCli(['reply', BIG_Q1, 'Reply 1'], env);
+    assert.equal(replied1.code, 0, replied1.stderr + replied1.stdout);
+    assert.match(replied1.stdout, new RegExp(BIG_R1));
+
+    await board.pool.query("select setval('messages_id_seq', $1::bigint, false)", [BIG_R2]);
+    const replied2 = await runCli(['reply', BIG_Q2, 'Reply 2'], env);
+    assert.equal(replied2.code, 0, replied2.stderr + replied2.stdout);
+    assert.match(replied2.stdout, new RegExp(BIG_R2));
+
+    // Fetch with odd --after BIG_R1 (Number(BIG_R1) would round down to ...996 and wrongly include BIG_R1!).
+    const fetched = await runCli(['--as', 'bot-cli', 'replies', '--after', BIG_R1], env);
     assert.equal(fetched.code, 0, fetched.stderr + fetched.stdout);
     const fetchedData = JSON.parse(fetched.stdout);
-    assert.equal(fetchedData.replies.length, 1);
-    assert.equal(fetchedData.replies[0].reply_id_str, BIG_R);
+    assert.deepEqual(fetchedData.replies.map((r) => r.reply_id_str), [BIG_R2]);
 
-    // Ack exact BIG_R without precision loss.
-    const acked = await runCli(['--as', 'bot-cli', 'ack', BIG_R], env);
+    // Ack both exact odd bigints without precision loss.
+    const acked = await runCli(['--as', 'bot-cli', 'ack', BIG_R1, BIG_R2], env);
     assert.equal(acked.code, 0, acked.stderr + acked.stdout);
-    const ackedData = JSON.parse(acked.stdout);
-    assert.deepEqual(ackedData.receipts, [{ reply_id: BIG_R, status: 'delivered' }]);
+    assert.deepEqual(JSON.parse(acked.stdout).receipts, [
+      { reply_id: BIG_R1, status: 'delivered' },
+      { reply_id: BIG_R2, status: 'delivered' },
+    ]);
 
-    // Audit --before with exact bigint above MAX_SAFE_INTEGER.
-    const audited = await runCli(['audit', '--before', '9007199254741005', '--limit', '10', '--json'], env);
+    // Audit --before exact odd BIG_A2: must strictly exclude BIG_A2 and include BIG_A1!
+    const audited = await runCli(['audit', '--before', BIG_A2, '--limit', '10', '--json'], env);
     assert.equal(audited.code, 0, audited.stderr + audited.stdout);
     const auditEntries = JSON.parse(audited.stdout);
-    assert.ok(auditEntries.length > 0);
-    assert.ok(auditEntries.some((e) => e.id_str === BIG_A || BigInt(e.id_str ?? e.id) >= BigInt(BIG_A)));
+    assert.ok(auditEntries.some((e) => e.id_str === BIG_A1));
+    assert.ok(!auditEntries.some((e) => e.id_str === BIG_A2));
+    assert.ok(auditEntries.every((e) => BigInt(e.id_str) < BigInt(BIG_A2)));
   });
 });

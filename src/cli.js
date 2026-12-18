@@ -605,16 +605,26 @@ export async function main(argv, env = process.env) {
         if (flags['body-file'] !== undefined) input.body = fs.readFileSync(String(flags['body-file']), 'utf8');
         if (flags.ask !== undefined) input.ask = flags.ask === '' ? null : String(flags.ask);
         if (flags.suggest !== undefined) input.suggest = flags.suggest === '' ? null : String(flags.suggest);
-        if (flags.option && flags['clear-options']) {
+        const parseBoolFlag = (flagName) => {
+          const v = flags[flagName];
+          if (v === undefined) return undefined;
+          if (v === true || v === 'true') return true;
+          if (v === false || v === 'false') return false;
+          throw new CliError(2, `--${flagName} must be true or false`);
+        };
+        const clearOptions = parseBoolFlag('clear-options') === true;
+        const clearSteps = parseBoolFlag('clear-steps') === true;
+        const lookVal = parseBoolFlag('look');
+        if (flags.option && clearOptions) {
           throw new CliError(2, 'Cannot combine --option and --clear-options');
         }
-        if (flags['clear-options']) input.options = [];
+        if (clearOptions) input.options = [];
         else if (flags.option) input.options = flags.option.map(String);
-        const stepModes = [Boolean(flags.step), flags['steps-json'] !== undefined, Boolean(flags['clear-steps'])].filter(Boolean).length;
+        const stepModes = [Boolean(flags.step), flags['steps-json'] !== undefined, clearSteps].filter(Boolean).length;
         if (stepModes > 1) {
           throw new CliError(2, 'Use only one of --step, --steps-json, or --clear-steps');
         }
-        if (flags['clear-steps']) {
+        if (clearSteps) {
           input.steps = [];
         } else if (flags['steps-json'] !== undefined) {
           try {
@@ -633,11 +643,7 @@ export async function main(argv, env = process.env) {
         }
         if (flags.due !== undefined) input.due_at = flags.due === '' ? null : String(flags.due);
         if (flags['preview-url'] !== undefined) input.preview_url = flags['preview-url'] === '' ? null : String(flags['preview-url']);
-        if (flags.look !== undefined) {
-          if (flags.look === true || flags.look === 'true') input.look = true;
-          else if (flags.look === 'false') input.look = false;
-          else throw new CliError(2, '--look must be true or false');
-        }
+        if (lookVal !== undefined) input.look = lookVal;
         return action(s, as, 'write_card', input);
       }
       throw new CliError(2, 'usage: board card read PROJECT KEY | board card write PROJECT KEY --base <write_base|new> [...]');
