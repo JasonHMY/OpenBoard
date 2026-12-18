@@ -197,6 +197,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     if (rest === 'audit' && req.method === 'GET') return send(res, 200, await auditPage(url));
     if (rest === 'reply' && req.method === 'POST') return send(res, 200, await ownerReply(await readJson(req)));
     if (rest === 'seen' && req.method === 'POST') return send(res, 200, await ownerSeen(await readJson(req)));
+    if (rest === 'task' && req.method === 'POST') return send(res, 200, await ownerTask(await readJson(req)));
     if (rest === 'task/withdraw' && req.method === 'POST') return send(res, 200, await ownerTaskWithdraw(await readJson(req)));
     if (rest === 'task/retry' && req.method === 'POST') return send(res, 200, await ownerTaskRetry(await readJson(req)));
     return send(res, 404, { error: 'not_found' });
@@ -391,6 +392,95 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       );
       await audit(c, { actor: 'owner', action: 'card.seen', project, target: key });
       return { ok: true, seen_at: updated.rows[0].seen_at };
+    });
+  }
+
+  async function ownerTask(body) {
+    const projectName = typeof body?.project === 'string' ? body.project.trim() : '';
+    if (!projectName) throw new HttpError(400, { error: 'invalid_input', message: 'project is required' });
+    const text = typeof body?.text === 'string' ? body.text.trim() : '';
+    if (!text || text.length > 4000 || text.includes('\u0000')) {
+      throw new HttpError(400, { error: 'invalid_input', message: 'Write a task of up to 4000 characters' });
+    }
+    if (CREDENTIAL.test(text)) throw new HttpError(422, { error: 'credential_blocked', message: 'The task contains a board secret' });
+    let cardKey = null;
+    if (body?.key !== undefined && body.key !== null && body.key !== '') {
+      if (typeof body.key !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(body.key)) {
+        throw new HttpError(400, { error: 'invalid_input', message: 'key must be a valid card key' });
+      }
+      cardKey = body.key;
+    }
+    let explicitAgent = null;
+    if (body?.agent_id !== undefined && body.agent_id !== null && body.agent_id !== '') {
+      if (typeof body.agent_id !== 'string' || !body.agent_id.trim()) {
+        throw new HttpError(400, { error: 'invalid_input', message: 'agent_id must be a non-empty string' });
+      }
+      explicitAgent = body.agent_id.trim();
+    }
+
+    return tx(pool, async (c) => {
+      const projRes = await c.query('select id, name from projects where name = $1', [projectName]);
+      const proj = projRes.rows[0];
+      if (!proj) throw new HttpError(404, { error: 'not_found', message: `No project ${projectName}` });
+
+      let chosenAgentId;
+      if (explicitAgent !== null) {
+        const agRes = await c.query('select id, revoked_at, permissions from agents where id = $1 for share', [explicitAgent]);
+        const ag = agRes.rows[0];
+        if (!ag) throw new HttpError(404, { error: 'no_agent', message: `No agent ${explicitAgent}` });
+        if (ag.revoked_at) throw new HttpError(409, { error: 'agent_revoked', message: `Agent ${explicitAgent} is revoked` });
+        if (!allows(ag.permissions?.projects, proj.name) ||
+            !allows(ag.permissions?.actions, 'fetch_replies') ||
+            !allows(ag.permissions?.actions, 'ack_replies')) {
+          throw new HttpError(403, { error: 'permission_denied', message: `Agent ${explicitAgent} cannot receive tasks for ${proj.name}` });
+        }
+        chosenAgentId = ag.id;
+      } else {
+        const agRes = await c.query('select id, permissions from agents where revoked_at is null order by id for share');
+        const eligible = agRes.rows.filter((ag) => (
+          allows(ag.permissions?.projects, proj.name) &&
+          allows(ag.permissions?.actions, 'fetch_replies') &&
+          allows(ag.permissions?.actions, 'ack_replies')
+        ));
+        if (eligible.length === 0) {
+          throw new HttpError(400, { error: 'no_eligible_agent', message: `No active agent can receive tasks for ${proj.name}` });
+        }
+        if (eligible.length > 1) {
+          throw new HttpError(409, {
+            error: 'ambiguous_agent',
+            message: `Multiple active agents can receive tasks for ${proj.name}; specify agent_id`,
+            eligible_agents: eligible.map((a) => a.id),
+          });
+        }
+        chosenAgentId = eligible[0].id;
+      }
+
+      if (cardKey !== null) {
+        const found = await c.query('select 1 from cards where project_id = $1 and key = $2', [proj.id, cardKey]);
+        if (!found.rows.length) throw new HttpError(404, { error: 'not_found', message: `No card ${cardKey} in ${proj.name}` });
+      }
+
+      const inserted = await c.query(
+        `insert into messages (kind, agent_id, project_id, card_key, body)
+         values ('task', $1, $2, $3, $4) returning id, created_at`,
+        [chosenAgentId, proj.id, cardKey, text],
+      );
+      const taskIdStr = formatWireIdStr(inserted.rows[0].id);
+      const taskId = formatWireId(inserted.rows[0].id);
+      await audit(c, {
+        actor: 'owner',
+        action: 'task.send',
+        project: proj.name,
+        target: `task:${taskIdStr}`,
+        detail: { agent: chosenAgentId, key: cardKey, text },
+      });
+      return {
+        ok: true,
+        task_id: taskId,
+        task_id_str: taskIdStr,
+        agent_id: chosenAgentId,
+        created_at: inserted.rows[0].created_at,
+      };
     });
   }
 
