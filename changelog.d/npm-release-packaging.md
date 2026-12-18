@@ -1,0 +1,1 @@
+- Added: Symlink-safe `openboard-ai` / `openboard` CLI entrypoints, explicit npm tarball allowlist, and gated `.github/workflows/release.yml` (GHCR multi-arch, npm OIDC Trusted Publishing, and GitHub Releases).

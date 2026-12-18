@@ -1,16 +1,46 @@
 {
-  "name": "openboard",
+  "name": "openboard-ai",
   "version": "0.1.0",
   "description": "OpenBoard — a small self-hosted board where AI coding agents keep their task cards and ask their owner questions.",
   "license": "MIT",
   "private": true,
   "type": "module",
+  "os": [
+    "darwin",
+    "linux"
+  ],
   "engines": {
     "node": ">=24"
   },
   "bin": {
-    "board": "bin/board"
+    "openboard-ai": "bin/board",
+    "openboard": "bin/board"
   },
+  "files": [
+    "bin/board",
+    "hooks/",
+    "public/",
+    "src/",
+    "schema.sql",
+    "schema-sqlite.sql",
+    "LICENSE",
+    "README.md",
+    "SKILL.md",
+    "AGENT_INSTALL.md",
+    "SECURITY.md",
+    "docs/api.md",
+    "docs/channels.md"
+  ],
+  "keywords": [
+    "openboard",
+    "ai-agents",
+    "task-board",
+    "mcp",
+    "claude-code",
+    "codex",
+    "self-hosted",
+    "sqlite"
+  ],
   "scripts": {
     "start": "node src/server.js",
     "test": "node --test --test-concurrency=4 test/*.test.js"

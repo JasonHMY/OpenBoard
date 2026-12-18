@@ -5,7 +5,18 @@
 # (docker compose run) when this machine has no Node 24.
 set -euo pipefail
 
-root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+_src=${BASH_SOURCE[0]}
+while [[ -L $_src ]]; do
+  _dir=$(cd -P -- "$(dirname -- "$_src")" && pwd)
+  _target=$(readlink "$_src")
+  if [[ $_target == /* ]]; then
+    _src=$_target
+  else
+    _src=$_dir/$_target
+  fi
+done
+root=$(cd -P -- "$(dirname -- "$_src")/.." && pwd)
+unset _src _dir _target
 board_home=''
 if [[ ${1:-} != detect ]]; then
   board_home=${BOARD_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/openboard}
@@ -35,6 +46,7 @@ have_node24_sqlite() {
   have_node24 && node -e 'import("node:sqlite").then(() => process.exit(0), () => process.exit(1))' >/dev/null 2>&1
 }
 has_local_mode() { [[ -n $board_home && -f $board_home/local.env ]]; }
+has_compose_file() { [[ -f $root/docker-compose.yml ]]; }
 has_docker_mode() { [[ ( -n $board_home && -f $board_home/install.env ) || -f $root/.env ]]; }
 has_mode_conflict() { has_local_mode && has_docker_mode; }
 rootless() { "$docker_bin" info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; }
@@ -140,6 +152,7 @@ run_cli() {
     BOARD_ROOT="$root" BOARD_HOME="$board_home" node "$root/src/cli.js" "$@"
     return
   fi
+  has_compose_file || die 'needs Node 24 or newer (Docker CLI fallback is only available in a full repository checkout)'
   have_docker || die 'needs Node 24 or newer, or Docker'
   local user
   local mounts=(-v "$HOME:$HOME")
@@ -160,6 +173,7 @@ run_cli() {
 }
 
 cmd_setup() {
+  has_compose_file || die "Docker mode requires a full repository checkout (missing $root/docker-compose.yml). For npm installs, use local mode: openboard-ai up"
   local port=8080 url='' tz=UTC
   while (($#)); do
     case $1 in
@@ -308,7 +322,7 @@ cmd_detect() {
     recommended_mode=local
   elif [[ $has_local_sqlite == true ]]; then
     recommended_mode=local
-  elif [[ $has_docker == true && $has_compose == true ]]; then
+  elif has_compose_file && [[ $has_docker == true && $has_compose == true ]]; then
     recommended_mode=docker
   fi
 
@@ -412,6 +426,10 @@ cmd_doctor_env() {
       if ! run_cli_host _local-doctor; then bad=1; fi
     fi
     return "$bad"
+  fi
+  if ! has_compose_file; then
+    say 'FAIL  local mode is not configured yet (Docker mode requires a full repository checkout); run: openboard-ai up'
+    return 1
   fi
   legacy=$(legacy_install_check) || legacy_rc=$?
   if ((legacy_rc == 0)); then
@@ -557,6 +575,7 @@ cmd_uninstall_local() {
 }
 
 cmd_uninstall_docker() {
+  has_compose_file || die "Docker mode uninstall requires a full repository checkout (missing $root/docker-compose.yml). To uninstall local mode, run: openboard-ai uninstall --local"
   local force=${1:-0}
   local force_args=()
   if ((force == 1)); then force_args=(--force); fi

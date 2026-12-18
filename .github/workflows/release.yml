@@ -1,0 +1,231 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+      - "!v*-*"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Dry-run validation mode (never publishes externally)"
+        type: choice
+        default: "dry-run"
+        options:
+          - "dry-run"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-stable
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-test-password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+
+      - name: Verify release tag matches package.json and sits on origin/main
+        if: github.event_name == 'push'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Invalid stable release tag format: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          pkg_ver=$(node -e "console.log(JSON.parse(require('node:fs').readFileSync('package.json','utf8')).version)")
+          if [[ "$RELEASE_TAG" != "v$pkg_ver" ]]; then
+            echo "Tag $RELEASE_TAG does not match package.json version $pkg_ver" >&2
+            exit 1
+          fi
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          git merge-base --is-ancestor HEAD origin/main
+
+      - name: Validate changelog fragments
+        run: node scripts/check-changelog.mjs
+
+      - name: Run full SQLite test suite (no npm ci)
+        run: npm test
+
+      - name: Install dependencies for PostgreSQL parity and pack check
+        run: npm ci
+
+      - name: Run full PostgreSQL test suite
+        env:
+          CI_PG_PASSWORD: ci-test-password
+        run: |
+          tmp=$(mktemp -d "${RUNNER_TEMP}/wb-release-test.XXXXXX")
+          chmod 700 "$tmp"
+          export WBCORE_TEST_TMP="$tmp"
+          export WBCORE_TEST_PG="postgres://postgres:${CI_PG_PASSWORD}@127.0.0.1:5432/postgres"
+          node --test --test-concurrency=4 test/*.test.js
+
+      - name: Verify npm tarball allowlist
+        run: npm pack --dry-run
+
+  docker-publish:
+    name: Publish multi-arch container image to GHCR
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: >-
+      github.event_name == 'push' &&
+      vars.RELEASE_REPOSITORY != '' &&
+      github.repository == vars.RELEASE_REPOSITORY &&
+      vars.ENABLE_DOCKER_PUBLISH == 'true'
+    environment: release-docker
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/openboard
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern=v{{version}}
+            type=raw,value=latest
+
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+  npm-publish:
+    name: Publish openboard-ai package to npm (OIDC)
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: >-
+      github.event_name == 'push' &&
+      vars.RELEASE_REPOSITORY != '' &&
+      github.repository == vars.RELEASE_REPOSITORY &&
+      vars.ENABLE_NPM_PUBLISH == 'true'
+    environment: release-npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Refuse publish if package.json still has private=true
+        run: |
+          node -e "const p = JSON.parse(require('node:fs').readFileSync('package.json','utf8')); if (p.private) { console.error('package.json still has private: true; remove it in an approved release PR first.'); process.exit(1); }"
+
+      - name: Publish with OIDC provenance
+        run: npm publish --provenance --access public
+
+  github-release:
+    name: Create GitHub Release
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: >-
+      github.event_name == 'push' &&
+      vars.RELEASE_REPOSITORY != '' &&
+      github.repository == vars.RELEASE_REPOSITORY &&
+      vars.ENABLE_GH_RELEASE == 'true'
+    environment: release-github
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Publish GitHub Release from CHANGELOG.md
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const fs = require('node:fs');
+            const ref = context.ref || '';
+            const tag = ref.startsWith('refs/tags/') ? ref.slice('refs/tags/'.length) : '';
+            if (!/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag)) {
+              core.setFailed(`Unexpected release ref: ${ref}`);
+              return;
+            }
+            const ver = tag.slice(1);
+            const lines = fs.readFileSync('CHANGELOG.md', 'utf8').replace(/\r\n/g, '\n').split('\n');
+            const prefix = `## [${ver}]`;
+            const start = lines.findIndex((l) => l === prefix || l.startsWith(`${prefix} `));
+            let body = `Release ${tag}.`;
+            if (start >= 0) {
+              const section = [];
+              for (let i = start + 1; i < lines.length; i += 1) {
+                if (lines[i].startsWith('## [')) break;
+                section.push(lines[i]);
+              }
+              const trimmed = section.join('\n').trim();
+              if (trimmed) body = trimmed;
+            }
+            await github.rest.repos.createRelease({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              tag_name: tag,
+              name: `OpenBoard ${tag}`,
+              body,
+              draft: false,
+              prerelease: false,
+            });

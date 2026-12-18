@@ -17,7 +17,7 @@ In-workflow checks (such as verifying that a tag is an ancestor of `origin/main`
 1. **Tag Ruleset (`v*`)**: Restrict creation, update, and deletion of `v*` tags to repository administrators/maintainers only.
 2. **Branch Protection (`main`)**: Require passing CI checks (`governance`, `test-sqlite`, `test-postgres`, `docker-smoke`), disallow force pushes and branch deletion.
 3. **Protected GitHub Environments** (for automated publish workflows): Configure dedicated environments (`release-docker`, `release-npm`, `release-github`) with required maintainer approval and deployment tag policy (`v*.*.*`). Store any release credentials only as environment secrets.
-4. **Explicit Channel Switches** (planned for automated `release.yml`): External publish jobs stay gated behind repository variables (`ENABLE_DOCKER_PUBLISH`, `ENABLE_NPM_PUBLISH`, `ENABLE_GH_RELEASE`) so dry runs or unconfigured forks never publish accidentally.
+4. **Explicit Channel Switches (`.github/workflows/release.yml`)**: External publish jobs stay gated behind repository variables (`RELEASE_REPOSITORY`, `ENABLE_DOCKER_PUBLISH`, `ENABLE_NPM_PUBLISH`, `ENABLE_GH_RELEASE`) plus protected Environments (`release-docker`, `release-npm`, `release-github`) so dry runs or unconfigured forks never publish accidentally.
 
 ## Repository Settings Checklist (Maintainer Setup)
 
@@ -49,15 +49,15 @@ Before accepting public external contributions or running automated releases, ve
 
 ## Distribution Channels
 
-### GitHub Container Registry (`ghcr.io/<owner>/openboard`, planned)
+### GitHub Container Registry (`ghcr.io/<owner>/openboard`)
 
 - Built for `linux/amd64` and `linux/arm64` from `Dockerfile` and tagged `vX.Y.Z`, `X.Y.Z`, and `latest`.
 - **First-push caveat:** GHCR creates brand-new packages as **Private** even for public repositories. After the very first push, open Package Settings on GitHub and set visibility to **Public**, then verify an anonymous pull works (`docker manifest inspect ghcr.io/<owner>/openboard:vX.Y.Z`).
 
-### npm (`openboard-ai`, planned)
+### npm (`openboard-ai`)
 
-- The unscoped `openboard` and `openboard-cli` names on npm are owned by unrelated projects; planned npm packaging uses `openboard-ai` exposing the `openboard-ai` and `openboard` binaries.
-- Keep `"private": true` in `package.json` until packaging is ready and the maintainer explicitly approves the first npm publication PR.
+- The unscoped `openboard` and `openboard-cli` names on npm are owned by unrelated projects; official npm packaging uses `openboard-ai` exposing the `openboard-ai` and `openboard` binaries (local SQLite mode only; Docker mode requires a repository checkout).
+- Keep `"private": true` in `package.json` until the maintainer explicitly approves the first npm publication PR (`release.yml` also refuses to publish while `"private": true` is set).
 - Prefer **npm OIDC Trusted Publishing** (`id-token: write`, `npm publish --provenance --access public`) with zero long-lived `NPM_TOKEN`.
 - **First-time OIDC bootstrap:** npm Trusted Publishing requires the package entry to exist on npmjs.org before binding the GitHub Actions workflow as a trusted publisher. For the initial `0.x.0` publish only, publish once manually as maintainer (with 2FA), immediately configure Trusted Publishing for `<owner>/OpenBoard` / `.github/workflows/release.yml` / environment `release-npm` in npm package settings, and revoke any temporary token.
 

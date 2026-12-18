@@ -180,5 +180,21 @@ describe('open-source governance, templates, changelog, and workflow safety', ()
     assert.match(ci, /fetch-depth:\s*0/);
     assert.match(ci, /persist-credentials:\s*false/);
     assert.match(ci, /check-changelog\.mjs/);
+
+    // release.yml specific invariants (validate gate, environment & variable gates, zero secrets in job if:).
+    if (files.includes('release.yml')) {
+      const rel = read('.github/workflows/release.yml');
+      assert.match(rel, /concurrency:/);
+      assert.match(rel, /needs:\s*validate/);
+      assert.match(rel, /environment:\s*release-docker/);
+      assert.match(rel, /environment:\s*release-npm/);
+      assert.match(rel, /environment:\s*release-github/);
+      assert.match(rel, /vars\.RELEASE_REPOSITORY/);
+      assert.match(rel, /vars\.ENABLE_DOCKER_PUBLISH/);
+      assert.match(rel, /vars\.ENABLE_NPM_PUBLISH/);
+      assert.match(rel, /vars\.ENABLE_GH_RELEASE/);
+      assert.match(rel, /id-token:\s*write/);
+      assert.equal(/^\s*if:.*secrets\./m.test(rel), false, 'release.yml must never reference secrets in job-level if:');
+    }
   });
 });
