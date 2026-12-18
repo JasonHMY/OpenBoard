@@ -25,30 +25,45 @@ function ensureLockFile(lockPath) {
   }
 }
 
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+function sleepSync(ms) {
+  Atomics.wait(SLEEP_BUF, 0, 0, ms);
+}
+
 export function acquireLocalServerLock(lockPath) {
   ensureLockFile(lockPath);
-  // Small busy timeout avoids colliding with a transient 0ms probe while still failing fast when another server holds the lock.
-  const db = new DatabaseSync(lockPath, { timeout: 150 });
-  try {
-    db.exec('pragma locking_mode = exclusive');
-    db.exec('begin exclusive');
-  } catch (err) {
-    try { db.close(); } catch {}
-    const lockedErr = new Error(`Local OpenBoard server lock is already held: ${lockPath}`);
-    lockedErr.code = 'server_locked';
-    lockedErr.cause = err;
-    throw lockedErr;
-  }
-  let released = false;
-  return {
-    lockPath,
-    release() {
-      if (released) return;
-      released = true;
-      try { db.exec('rollback'); } catch {}
+  // Two simultaneous starters can hit SQLite's SHARED->EXCLUSIVE upgrade deadlock (which bypasses busy_timeout).
+  // Closing the handle and retrying with short randomized jitter resolves simultaneous startup races deterministically
+  // while still failing fast (~200ms) when an existing server genuinely holds the EXCLUSIVE lock.
+  let lastErr = null;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const db = new DatabaseSync(lockPath, { timeout: 0 });
+    try {
+      db.exec('pragma locking_mode = exclusive');
+      db.exec('begin exclusive');
+      let released = false;
+      return {
+        lockPath,
+        release() {
+          if (released) return;
+          released = true;
+          try { db.exec('rollback'); } catch {}
+          try { db.close(); } catch {}
+        },
+      };
+    } catch (err) {
+      lastErr = err;
       try { db.close(); } catch {}
-    },
-  };
+      const base = typeof err?.errcode === 'number' ? (err.errcode & 0xff) : 0;
+      const isBusy = base === 5 || base === 6 || /database is locked|busy/i.test(String(err?.message || ''));
+      if (!isBusy || attempt === 4) break;
+      sleepSync(15 + Math.floor(Math.random() * 50));
+    }
+  }
+  const lockedErr = new Error(`Local OpenBoard server lock is already held: ${lockPath}`);
+  lockedErr.code = 'server_locked';
+  lockedErr.cause = lastErr;
+  throw lockedErr;
 }
 
 // Non-blocking 0ms probe without creating stray lock files.
