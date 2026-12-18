@@ -266,18 +266,25 @@ export function saveRelayState(home, state, { maxBytes = MAX_STATE_WRITE_BYTES }
 
   // 2. Enforce strict serialized byte budget below MAX_STATE_BYTES by evicting oldest terminal items,
   //    always preserving non-terminal (fetched / sending / *_pending_ack) entries.
+  const limitBytes = Math.min(maxBytes, MAX_STATE_BYTES);
   const payload = { version: RELAY_STATE_VERSION, snapshots: prunedSnapshots, items };
   let serializedBytes = Buffer.byteLength(`${JSON.stringify(payload)}\n`, 'utf8');
-  if (serializedBytes > maxBytes) {
+  if (serializedBytes > limitBytes) {
     const terminal = terminalSorted();
     let idx = 0;
-    while (serializedBytes > maxBytes && idx < terminal.length) {
+    while (serializedBytes > limitBytes && idx < terminal.length) {
       const batchEnd = Math.min(terminal.length, idx + Math.max(1, Math.ceil((terminal.length - idx) / 4)));
       for (; idx < batchEnd; idx += 1) {
         delete items[terminal[idx][0]];
       }
       serializedBytes = Buffer.byteLength(`${JSON.stringify(payload)}\n`, 'utf8');
     }
+  }
+  if (serializedBytes > limitBytes) {
+    throw new RelayError(
+      'state_too_large',
+      `relay-state.json exceeds maximum size (${serializedBytes} > ${limitBytes} bytes) even after evicting terminal items`,
+    );
   }
 
   writeAtomicPrivateJson(relayStatePath(home), payload, { compact: true });

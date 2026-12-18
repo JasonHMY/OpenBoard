@@ -843,5 +843,23 @@ setInterval(() => {}, 60000);`,
     assert.equal(loaded2.items['inst:agent:1'], undefined);
     assert.equal(loaded2.items['inst:agent:active-fetched'].fetched_targets_snapshot_id, liveSnapId);
     assert.equal(loaded2.items['inst:agent:active-pending'].status, 'delivered_pending_ack');
+
+    // If active non-terminal items + snapshots alone exceed the byte limit, saveRelayState MUST
+    // throw state_too_large WITHOUT overwriting the existing readable relay-state.json on disk!
+    const priorBytes = fs.readFileSync(relayStatePath(home));
+    const oversizedActive = {
+      version: 1,
+      snapshots: { [liveSnapId]: snapMap },
+      items: {
+        'inst:agent:active-fetched': { ...loaded2.items['inst:agent:active-fetched'] },
+        'inst:agent:active-pending': { ...loaded2.items['inst:agent:active-pending'] },
+      },
+    };
+    assert.throws(
+      () => saveRelayState(home, oversizedActive, { maxBytes: 256 }),
+      (err) => err && err.code === 'state_too_large',
+    );
+    assert.deepEqual(fs.readFileSync(relayStatePath(home)), priorBytes);
+    assert.ok(loadRelayState(home).items['inst:agent:active-fetched']);
   });
 });
