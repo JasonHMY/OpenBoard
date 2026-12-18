@@ -1,10 +1,70 @@
 // Self-contained synthetic dataset and in-memory backend for OpenBoard's login-free /demo showcase.
 // Zero network writes, zero database mutations, zero real session reads.
 
-const SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
+const PROJECT_SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
+const CARD_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+const CREDENTIAL = /wb[alsi]_[A-Za-z0-9_-]{43}/;
 
 function isoOffset(minutesAgo) {
   return new Date(Date.now() - minutesAgo * 60_000).toISOString();
+}
+
+function parsePosInt(raw, { allowZero = false } = {}) {
+  if (typeof raw === 'number') {
+    if (!Number.isSafeInteger(raw)) return null;
+    return raw >= (allowZero ? 0 : 1) ? raw : null;
+  }
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!/^(0|[1-9][0-9]*)$/.test(s)) return null;
+  const n = Number(s);
+  if (!Number.isSafeInteger(n)) return null;
+  return n >= (allowZero ? 0 : 1) ? n : null;
+}
+
+function allows(rule, item) {
+  return rule === '*' || (Array.isArray(rule) && rule.includes(item));
+}
+
+function agentCanReceiveTask(agent, projectName) {
+  return Boolean(
+    agent &&
+    !agent.revoked_at &&
+    allows(agent.permissions?.projects, projectName) &&
+    allows(agent.permissions?.actions, 'fetch_replies') &&
+    allows(agent.permissions?.actions, 'ack_replies'),
+  );
+}
+
+function mapTask(t, agentsById) {
+  const ag = agentsById.get(t.agent_id);
+  return {
+    id: t.id,
+    id_str: String(t.id),
+    agent_id: t.agent_id,
+    agent_label: ag?.label ?? t.agent_label ?? t.agent_id,
+    agent_revoked_at: ag?.revoked_at ?? t.agent_revoked_at ?? null,
+    project: t.project,
+    key: t.key ?? null,
+    body: t.body,
+    created_at: t.created_at,
+    fetched_at: t.fetched_at ?? null,
+    acked_at: t.acked_at ?? null,
+    receipt: t.receipt ?? null,
+    refusal: t.refusal ?? null,
+    withdrawn_at: t.withdrawn_at ?? null,
+    cancelled_at: t.cancelled_at ?? null,
+    superseded_by: t.superseded_by ?? null,
+    superseded_by_str: t.superseded_by === null || t.superseded_by === undefined ? null : String(t.superseded_by),
+    status: t.cancelled_at ? 'cancelled'
+      : t.superseded_by ? 'superseded'
+        : t.receipt === 'delivered' ? 'delivered'
+          : t.receipt === 'failed' ? 'failed'
+            : t.withdrawn_at ? 'returned'
+              : t.receipt === 'checking' ? 'checking'
+                : t.fetched_at ? 'claimed'
+                  : 'queued',
+  };
 }
 
 function buildInitialAudit() {
@@ -13,7 +73,7 @@ function buildInitialAudit() {
     ['agent:codex-worker', 'write_card', 'web-app', 'release-report', { state: 'done', look: true, version: 3 }],
     ['agent:openbot-ops', 'write_card', 'infra-ops', 'canary-check', { state: 'stopped', version: 2 }],
     ['agent:claude-code', 'write_card', 'api-server', 'queue-retries', { state: 'doing', version: 5 }],
-    ['owner', 'reply', 'web-app', 'dark-contrast', { option: 'Ship v2 tokens' }],
+    ['owner', 'reply.send', 'web-app', 'dark-contrast', { option: 'Ship v2 tokens' }],
     ['agent:codex-worker', 'ack_replies', 'web-app', 'dark-contrast', { receipt: 'delivered' }],
   ];
   const entries = [];
@@ -39,10 +99,10 @@ function buildInitialState() {
     tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
     preview_origins: [],
     projects: [
-      { name: 'api-server', display_name: 'API Server', sort_order: 1, in_others: false, hidden: false, created_at: isoOffset(4200) },
-      { name: 'web-app', display_name: 'Web App', sort_order: 2, in_others: false, hidden: false, created_at: isoOffset(4100) },
-      { name: 'cli-tools', display_name: 'CLI Tools', sort_order: 3, in_others: false, hidden: false, created_at: isoOffset(3900) },
-      { name: 'infra-ops', display_name: 'Infra Ops', sort_order: 4, in_others: true, hidden: false, created_at: isoOffset(3800) },
+      { name: 'api-server', display_name: 'API Server', sort_order: 10, in_others: false, hidden: false, created_at: isoOffset(4200) },
+      { name: 'web-app', display_name: 'Web App', sort_order: 20, in_others: false, hidden: false, created_at: isoOffset(4100) },
+      { name: 'cli-tools', display_name: 'CLI Tools', sort_order: 30, in_others: false, hidden: false, created_at: isoOffset(3900) },
+      { name: 'infra-ops', display_name: 'Infra Ops', sort_order: 40, in_others: true, hidden: false, created_at: isoOffset(3800) },
     ],
     agents: [
       {
@@ -319,6 +379,7 @@ function buildInitialState() {
         id_str: '501',
         source: 'card_you',
         card_id: 1,
+        card_id_str: '1',
         agent_id: 'claude-code',
         agent_label: 'Claude Code',
         project: 'api-server',
@@ -333,6 +394,7 @@ function buildInitialState() {
         id_str: '502',
         source: 'card_you',
         card_id: 2,
+        card_id_str: '2',
         agent_id: 'codex-worker',
         agent_label: 'Codex',
         project: 'web-app',
@@ -347,41 +409,89 @@ function buildInitialState() {
       {
         id: 498,
         id_str: '498',
+        source: 'card_you',
+        card_id: 8,
         agent_id: 'codex-worker',
+        agent_label: 'Codex',
+        agent_revoked_at: null,
         project: 'web-app',
         key: 'dark-contrast',
         body: 'Use semantic tokens for all status badges and drop hardcoded overrides?',
         created_at: isoOffset(65),
+        answered_at: isoOffset(52),
+        withdrawn_at: null,
         reply_id: 499,
+        reply_id_str: '499',
         reply: 'Ship v2 tokens',
+        reply_kind: 'option',
         fetched_at: isoOffset(51),
+        acked_at: isoOffset(50),
         receipt: 'delivered',
         refusal: null,
-        withdrawn_at: null,
         reply_withdrawn_at: null,
       },
     ],
     open_tasks: [
       {
         id: 701,
-        id_str: '701',
         agent_id: 'claude-code',
         project: 'api-server',
         key: 'queue-retries',
         body: 'Verify zero duplicate deliveries after mid-flight SIGKILL restart.',
-        status: 'queued',
         created_at: isoOffset(14),
+        fetched_at: null,
+        acked_at: null,
+        receipt: null,
+        refusal: null,
+        withdrawn_at: null,
+        cancelled_at: null,
+        superseded_by: null,
       },
     ],
+    recent_tasks: [],
     audit: buildInitialAudit(),
     nextId: 2000,
   };
+}
+
+function parseDisplayName(raw) {
+  if (raw === null || raw === '') return { ok: true, value: null };
+  if (typeof raw !== 'string' || raw.includes('\u0000')) {
+    return { ok: false, status: 400, data: { error: 'invalid_input', message: 'display_name must be a string up to 80 characters or null' } };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: null };
+  if (trimmed.length > 80) {
+    return { ok: false, status: 400, data: { error: 'invalid_input', message: 'display_name must be up to 80 characters' } };
+  }
+  if (CREDENTIAL.test(trimmed)) {
+    return { ok: false, status: 422, data: { error: 'credential_blocked', message: 'display_name contains a board secret' } };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function parseSortOrder(raw) {
+  if (!Number.isInteger(raw) || raw < -100000 || raw > 100000) {
+    return { ok: false, status: 400, data: { error: 'invalid_input', message: 'sort_order must be an integer between -100000 and 100000' } };
+  }
+  return { ok: true, value: raw };
+}
+
+function parseBool(raw, field) {
+  if (typeof raw !== 'boolean') {
+    return { ok: false, status: 400, data: { error: 'invalid_input', message: `${field} must be a boolean` } };
+  }
+  return { ok: true, value: raw };
 }
 
 export function createDemoStore({ latencyMs = 60 } = {}) {
   const db = buildInitialState();
 
   const wait = () => (latencyMs > 0 ? new Promise((r) => setTimeout(r, latencyMs)) : Promise.resolve());
+
+  const sortedProjects = () => [...db.projects].sort((a, b) => (a.sort_order - b.sort_order) || a.name.localeCompare(b.name));
+
+  const agentsMap = () => new Map(db.agents.map((a) => [a.id, a]));
 
   const recordAudit = (actor, action, project, target, detail) => {
     const id = ++db.nextId;
@@ -402,32 +512,57 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
     const p = url.pathname;
 
     if (p === '/owner/state' && body === undefined) {
-      const sortedProjects = [...db.projects].sort((a, b) => (a.sort_order - b.sort_order) || a.name.localeCompare(b.name));
+      const rawAfter = url.searchParams.get('tasks_after');
+      const tasksAfter = rawAfter === null || rawAfter === ''
+        ? 0
+        : parsePosInt(rawAfter, { allowZero: true });
+      if (tasksAfter === null) {
+        return { status: 400, data: { error: 'invalid_input', message: 'tasks_after must be 0 or a positive integer id' } };
+      }
+      const rawLimit = url.searchParams.get('tasks_limit');
+      const tasksLimit = rawLimit ? Math.min(Math.max(Number(rawLimit) || 200, 1), 200) : 200;
+
+      const agById = agentsMap();
+      const sortedOpen = [...db.open_tasks].sort((a, b) => a.id - b.id);
+      const afterRows = sortedOpen.filter((tk) => tk.id > tasksAfter);
+      const hasMoreOpenTasks = afterRows.length > tasksLimit;
+      const openTasks = (hasMoreOpenTasks ? afterRows.slice(0, tasksLimit) : afterRows).map((tk) => mapTask(tk, agById));
+      const sortedCards = [...db.cards].sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
+      const sortedQuestions = [...db.questions].sort((a, b) => a.id - b.id);
+
       return {
         status: 200,
         data: {
+          version: 'demo',
+          board_instance_id: 'demo-board',
           tz: db.tz,
           preview_origins: [],
-          projects: structuredClone(sortedProjects),
-          cards: structuredClone(db.cards),
-          questions: structuredClone(db.questions),
-          answered: structuredClone(db.answered),
-          open_tasks: structuredClone(db.open_tasks),
+          projects: structuredClone(sortedProjects()),
+          cards: structuredClone(sortedCards),
+          questions: structuredClone(sortedQuestions),
+          answered: structuredClone(db.answered.slice(0, 50)),
+          open_tasks: structuredClone(openTasks),
           open_tasks_total: db.open_tasks.length,
-          has_more_open_tasks: false,
-          open_tasks_next_after: null,
+          has_more_open_tasks: hasMoreOpenTasks,
+          open_tasks_next_after: openTasks.length ? openTasks[openTasks.length - 1].id_str : String(tasksAfter),
+          recent_tasks: structuredClone(db.recent_tasks.slice(0, 50).map((tk) => mapTask(tk, agById))),
           agents: structuredClone(db.agents),
         },
       };
     }
 
     if (p === '/owner/audit' && body === undefined) {
-      const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 100, 1), 200);
-      const beforeRaw = url.searchParams.get('before');
-      const beforeId = beforeRaw ? Number(beforeRaw) : null;
-      const filtered = beforeId && Number.isFinite(beforeId)
-        ? db.audit.filter((e) => e.id < beforeId)
-        : db.audit;
+      const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 100, 1), 500);
+      const rawBefore = url.searchParams.get('before');
+      let beforeId = null;
+      if (rawBefore !== null && rawBefore !== '') {
+        beforeId = parsePosInt(rawBefore, { allowZero: false });
+        if (beforeId === null) {
+          return { status: 400, data: { error: 'invalid_input', message: 'before must be a positive integer id' } };
+        }
+      }
+      const sorted = [...db.audit].sort((a, b) => b.id - a.id);
+      const filtered = beforeId !== null ? sorted.filter((e) => e.id < beforeId) : sorted;
       return {
         status: 200,
         data: { entries: structuredClone(filtered.slice(0, limit)) },
@@ -437,145 +572,408 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
     await wait();
 
     if (p === '/owner/reply') {
-      const qId = String(body?.question_id ?? '');
-      const idx = db.questions.findIndex((q) => q.id_str === qId);
-      if (idx < 0) return { status: 404, data: { error: 'not_found', message: 'Question already answered' } };
-      const answer = typeof body?.option === 'string' && body.option.trim()
-        ? body.option.trim()
-        : String(body?.text ?? '').trim();
-      if (!answer) return { status: 400, data: { error: 'invalid_input', message: 'Empty reply' } };
-      const [q] = db.questions.splice(idx, 1);
+      const questionId = parsePosInt(body?.question_id, { allowZero: false });
+      if (questionId === null) {
+        return { status: 400, data: { error: 'invalid_input', message: 'question_id is required' } };
+      }
+      const idx = db.questions.findIndex((q) => q.id === questionId);
+      if (idx < 0) {
+        if (db.answered.some((a) => a.id === questionId)) {
+          return { status: 409, data: { error: 'already_answered' } };
+        }
+        return { status: 404, data: { error: 'not_found' } };
+      }
+      const q = db.questions[idx];
+      const ag = db.agents.find((a) => a.id === q.agent_id);
+      if (!ag || ag.revoked_at) {
+        return { status: 409, data: { error: 'withdrawn', message: 'The agent was removed; nobody would read this reply' } };
+      }
+      let card = null;
+      if (q.source === 'card_you') {
+        card = db.cards.find((c) => c.project === q.project && c.key === q.key) ?? null;
+        if (!card || card.state !== 'you' || card.holder !== q.agent_id) {
+          return { status: 409, data: { error: 'withdrawn', message: 'This card is no longer waiting on this decision' } };
+        }
+      }
+      let answer;
+      let kind;
+      if (body?.option !== undefined) {
+        if (!Array.isArray(q.options) || !q.options.includes(body.option)) {
+          return { status: 400, data: { error: 'invalid_input', message: 'Not one of the offered options' } };
+        }
+        answer = body.option;
+        kind = 'option';
+      } else {
+        answer = typeof body?.text === 'string' ? body.text.trim() : '';
+        if (!answer || answer.length > 4000) {
+          return { status: 400, data: { error: 'invalid_input', message: 'Write a reply of up to 4000 characters' } };
+        }
+        if (CREDENTIAL.test(answer)) {
+          return { status: 422, data: { error: 'credential_blocked', message: 'The reply contains a board secret' } };
+        }
+        kind = 'reply';
+      }
+
+      db.questions.splice(idx, 1);
       const replyId = ++db.nextId;
       const nowIso = new Date().toISOString();
       db.answered.unshift({
         id: q.id,
         id_str: q.id_str,
+        source: q.source,
+        card_id: q.card_id ?? null,
         agent_id: q.agent_id,
+        agent_label: ag.label,
+        agent_revoked_at: ag.revoked_at,
         project: q.project,
         key: q.key,
         body: q.body,
         created_at: q.created_at,
+        answered_at: nowIso,
+        withdrawn_at: null,
         reply_id: replyId,
+        reply_id_str: String(replyId),
         reply: answer,
+        reply_kind: kind,
         fetched_at: nowIso,
+        acked_at: nowIso,
         receipt: 'delivered',
         refusal: null,
-        withdrawn_at: null,
         reply_withdrawn_at: null,
       });
-      if (q.source === 'card_you' && q.key) {
-        const card = db.cards.find((c) => c.project === q.project && c.key === q.key);
-        if (card) {
-          card.state = 'waiting';
-          card.last_answer = answer;
-          card.answered_at = nowIso;
-          card.updated_at = nowIso;
-          card.version += 1;
-        }
+      if (card) {
+        card.state = 'waiting';
+        card.last_answer = answer;
+        card.answered_at = nowIso;
+        card.updated_at = nowIso;
+        card.updated_by = 'owner';
+        card.version += 1;
       }
-      recordAudit('owner', 'reply', q.project, q.key || q.id_str, { answer });
-      return { status: 200, data: { ok: true, reply_id_str: String(replyId) } };
+      recordAudit('owner', 'reply.send', q.project, `reply:${replyId}`, {
+        question_id: q.id,
+        question_id_str: q.id_str,
+        agent: q.agent_id,
+        kind,
+        text: answer,
+      });
+      return { status: 200, data: { ok: true, reply_id: replyId, reply_id_str: String(replyId) } };
     }
 
     if (p === '/owner/seen') {
-      const card = db.cards.find((c) => c.project === body?.project && c.key === body?.key);
+      const project = typeof body?.project === 'string' ? body.project : '';
+      const key = typeof body?.key === 'string' ? body.key : '';
+      if (!project || !key) {
+        return { status: 400, data: { error: 'invalid_input', message: 'project and key are required' } };
+      }
+      const card = db.cards.find((c) => c.project === project && c.key === key);
       if (!card) return { status: 404, data: { error: 'not_found' } };
-      card.seen_at = new Date().toISOString();
-      card.updated_at = card.seen_at;
-      recordAudit('owner', 'seen', card.project, card.key, { seen: true });
-      return { status: 200, data: { ok: true } };
+      if (card.state !== 'done' || !card.look) {
+        return { status: 409, data: { error: 'not_waiting_to_look', message: 'Only completed cards marked look=true can be marked seen' } };
+      }
+      if (!card.seen_at) card.seen_at = new Date().toISOString();
+      recordAudit('owner', 'card.seen', project, key, {});
+      return { status: 200, data: { ok: true, seen_at: card.seen_at } };
     }
 
     if (p === '/owner/task') {
-      const project = String(body?.project ?? '');
-      const agentId = String(body?.agent_id ?? '');
-      const text = String(body?.text ?? '').trim();
-      if (!project || !agentId || !text) {
-        return { status: 400, data: { error: 'invalid_input', message: 'Missing task fields' } };
+      const projectName = typeof body?.project === 'string' ? body.project.trim() : '';
+      if (!projectName || projectName.includes('\u0000')) {
+        return { status: 400, data: { error: 'invalid_input', message: 'project is required' } };
       }
+      const text = typeof body?.text === 'string' ? body.text.trim() : '';
+      if (!text || text.length > 4000 || text.includes('\u0000')) {
+        return { status: 400, data: { error: 'invalid_input', message: 'Write a task of up to 4000 characters' } };
+      }
+      if (CREDENTIAL.test(text)) {
+        return { status: 422, data: { error: 'credential_blocked', message: 'The task contains a board secret' } };
+      }
+      let cardKey = null;
+      if (body?.key !== undefined && body.key !== null && body.key !== '') {
+        if (typeof body.key !== 'string' || !CARD_KEY_RE.test(body.key)) {
+          return { status: 400, data: { error: 'invalid_input', message: 'key must be a valid card key' } };
+        }
+        cardKey = body.key;
+      }
+      let explicitAgent = null;
+      if (body?.agent_id !== undefined && body.agent_id !== null && body.agent_id !== '') {
+        if (typeof body.agent_id !== 'string' || !body.agent_id.trim() || body.agent_id.includes('\u0000')) {
+          return { status: 400, data: { error: 'invalid_input', message: 'agent_id must be a non-empty string' } };
+        }
+        explicitAgent = body.agent_id.trim();
+      }
+      const proj = db.projects.find((x) => x.name === projectName);
+      if (!proj) return { status: 404, data: { error: 'not_found', message: `No project ${projectName}` } };
+
+      let chosenAgent;
+      if (explicitAgent !== null) {
+        const ag = db.agents.find((a) => a.id === explicitAgent);
+        if (!ag) return { status: 404, data: { error: 'no_agent', message: `No agent ${explicitAgent}` } };
+        if (ag.revoked_at) return { status: 409, data: { error: 'agent_revoked', message: `Agent ${explicitAgent} is revoked` } };
+        if (!agentCanReceiveTask(ag, proj.name)) {
+          return { status: 403, data: { error: 'permission_denied', message: `Agent ${explicitAgent} cannot receive tasks for ${proj.name}` } };
+        }
+        chosenAgent = ag;
+      } else {
+        const eligible = db.agents.filter((a) => agentCanReceiveTask(a, proj.name)).sort((a, b) => a.id.localeCompare(b.id));
+        if (eligible.length === 0) {
+          return { status: 400, data: { error: 'no_eligible_agent', message: `No active agent can receive tasks for ${proj.name}` } };
+        }
+        if (eligible.length > 1) {
+          return {
+            status: 409,
+            data: {
+              error: 'ambiguous_agent',
+              message: `Multiple active agents can receive tasks for ${proj.name}; specify agent_id`,
+              eligible_agents: eligible.map((a) => a.id),
+            },
+          };
+        }
+        chosenAgent = eligible[0];
+      }
+
+      if (cardKey !== null && !db.cards.some((c) => c.project === proj.name && c.key === cardKey)) {
+        return { status: 404, data: { error: 'not_found', message: `No card ${cardKey} in ${proj.name}` } };
+      }
+
       const id = ++db.nextId;
-      db.open_tasks.unshift({
+      const createdAt = new Date().toISOString();
+      db.open_tasks.push({
         id,
-        id_str: String(id),
-        agent_id: agentId,
-        project,
-        key: null,
+        agent_id: chosenAgent.id,
+        project: proj.name,
+        key: cardKey,
         body: text,
-        status: 'queued',
-        created_at: new Date().toISOString(),
+        created_at: createdAt,
+        fetched_at: null,
+        acked_at: null,
+        receipt: null,
+        refusal: null,
+        withdrawn_at: null,
+        cancelled_at: null,
+        superseded_by: null,
       });
-      recordAudit('owner', 'task', project, agentId, { task_id: id });
-      return { status: 200, data: { ok: true, task_id_str: String(id) } };
+      recordAudit('owner', 'task.send', proj.name, `task:${id}`, { agent: chosenAgent.id, key: cardKey, text });
+      return {
+        status: 200,
+        data: {
+          ok: true,
+          task_id: id,
+          task_id_str: String(id),
+          agent_id: chosenAgent.id,
+          created_at: createdAt,
+        },
+      };
     }
 
     if (p === '/owner/task/withdraw') {
-      const idStr = String(body?.task_id ?? '');
-      const idx = db.open_tasks.findIndex((tk) => tk.id_str === idStr);
-      if (idx < 0) return { status: 404, data: { error: 'not_found' } };
-      const [removed] = db.open_tasks.splice(idx, 1);
-      recordAudit('owner', 'task_withdraw', removed.project, removed.id_str, {});
-      return { status: 200, data: { ok: true } };
+      const taskId = parsePosInt(body?.task_id, { allowZero: false });
+      if (taskId === null) {
+        return { status: 400, data: { error: 'invalid_input', message: 'task_id is required' } };
+      }
+      const openIdx = db.open_tasks.findIndex((tk) => tk.id === taskId);
+      const task = openIdx >= 0 ? db.open_tasks[openIdx] : db.recent_tasks.find((tk) => tk.id === taskId);
+      if (!task) return { status: 404, data: { error: 'not_found' } };
+      if (task.receipt === 'delivered') return { status: 409, data: { error: 'already_delivered', message: 'This task was already delivered' } };
+      if (task.cancelled_at) return { status: 409, data: { error: 'already_cancelled', message: 'This task was already cancelled' } };
+      if (task.superseded_by) return { status: 409, data: { error: 'already_superseded', message: 'This task was already replaced by a retry' } };
+
+      const nowIso = new Date().toISOString();
+      db.open_tasks.splice(openIdx, 1);
+      task.cancelled_at = nowIso;
+      task.withdrawn_at = task.withdrawn_at || nowIso;
+      db.recent_tasks.unshift(task);
+      recordAudit('owner', 'task.withdraw', task.project, `task:${taskId}`, {
+        agent: task.agent_id,
+        had_been_fetched: Boolean(task.fetched_at),
+      });
+      return { status: 200, data: { ok: true, task_id: task.id, task_id_str: String(task.id) } };
     }
 
     if (p === '/owner/task/retry') {
-      const idStr = String(body?.task_id ?? '');
-      const idx = db.open_tasks.findIndex((tk) => tk.id_str === idStr);
-      if (idx < 0) return { status: 404, data: { error: 'not_found' } };
-      const oldTask = db.open_tasks[idx];
-      const nextAgent = String(body?.agent_id || oldTask.agent_id);
-      const id = ++db.nextId;
-      db.open_tasks.splice(idx, 1, {
-        ...oldTask,
-        id,
-        id_str: String(id),
-        agent_id: nextAgent,
-        status: 'queued',
-        created_at: new Date().toISOString(),
+      const taskId = parsePosInt(body?.task_id, { allowZero: false });
+      if (taskId === null) {
+        return { status: 400, data: { error: 'invalid_input', message: 'task_id is required' } };
+      }
+      const openIdx = db.open_tasks.findIndex((tk) => tk.id === taskId);
+      const old = openIdx >= 0 ? db.open_tasks[openIdx] : db.recent_tasks.find((tk) => tk.id === taskId);
+      if (!old) return { status: 404, data: { error: 'not_found' } };
+
+      const explicitAgent = body?.agent_id !== undefined && body.agent_id !== null ? String(body.agent_id) : null;
+      const targetAgentId = explicitAgent ?? old.agent_id;
+      const ag = db.agents.find((a) => a.id === targetAgentId);
+      if (!ag) return { status: 404, data: { error: 'no_agent', message: `No agent ${targetAgentId}` } };
+      if (ag.revoked_at) return { status: 409, data: { error: 'agent_revoked', message: `Agent ${targetAgentId} is revoked; pick an active agent` } };
+      if (!agentCanReceiveTask(ag, old.project)) {
+        return { status: 403, data: { error: 'permission_denied', message: `Agent ${targetAgentId} cannot receive tasks for ${old.project}` } };
+      }
+      if (old.cancelled_at) return { status: 409, data: { error: 'already_cancelled', message: 'This task was cancelled by the owner' } };
+      if (old.superseded_by) return { status: 409, data: { error: 'already_superseded', message: 'This task was already retried' } };
+      if (old.receipt === 'delivered') return { status: 409, data: { error: 'already_delivered', message: 'This task was already delivered' } };
+
+      const wasClaimed = Boolean(old.fetched_at && !old.acked_at && !old.withdrawn_at);
+      if (wasClaimed && body?.force_claimed !== true) {
+        return {
+          status: 409,
+          data: {
+            error: 'task_already_claimed',
+            message: 'This task was already fetched by its agent and may be running; confirm force_claimed to send a replacement',
+          },
+        };
+      }
+
+      const newId = ++db.nextId;
+      const nowIso = new Date().toISOString();
+      db.open_tasks.splice(openIdx, 1);
+      old.withdrawn_at = old.withdrawn_at || nowIso;
+      old.superseded_by = newId;
+      db.recent_tasks.unshift(old);
+      db.open_tasks.push({
+        id: newId,
+        agent_id: ag.id,
+        project: old.project,
+        key: old.key,
+        body: old.body,
+        created_at: nowIso,
+        fetched_at: null,
+        acked_at: null,
+        receipt: null,
+        refusal: null,
+        withdrawn_at: null,
+        cancelled_at: null,
+        superseded_by: null,
       });
-      recordAudit('owner', 'task_retry', oldTask.project, String(id), { from: oldTask.id_str, agent_id: nextAgent });
-      return { status: 200, data: { ok: true, task_id_str: String(id) } };
+      recordAudit('owner', 'task.retry', old.project, `task:${newId}`, {
+        previous_task_id: String(taskId),
+        agent: ag.id,
+        forced_claimed: wasClaimed,
+      });
+      return {
+        status: 200,
+        data: {
+          ok: true,
+          task_id: newId,
+          task_id_str: String(newId),
+          ...(wasClaimed ? { warning: 'prior_recipient_may_have_executed' } : {}),
+        },
+      };
     }
 
     if (p === '/owner/projects') {
-      const action = body?.action;
+      const action = typeof body?.action === 'string' ? body.action : '';
       if (action === 'add') {
-        const name = String(body?.name ?? '').trim();
-        if (!SLUG_RE.test(name)) {
-          return { status: 400, data: { error: 'invalid_input', message: 'Invalid project slug' } };
+        const name = body?.name;
+        if (typeof name !== 'string' || !PROJECT_SLUG.test(name)) {
+          return { status: 400, data: { error: 'invalid_name', message: 'Project names use letters, digits, . _ - (up to 63)' } };
         }
-        if (db.projects.some((x) => x.name === name)) {
-          return { status: 409, data: { error: 'already_exists', message: 'Project already exists' } };
+        if (CREDENTIAL.test(name)) {
+          return { status: 422, data: { error: 'credential_blocked', message: 'Project name contains a board secret' } };
         }
-        const maxOrder = db.projects.reduce((m, x) => Math.max(m, x.sort_order), 0);
-        db.projects.push({
+        let displayName = null;
+        if (Object.hasOwn(body, 'display_name')) {
+          const parsed = parseDisplayName(body.display_name);
+          if (!parsed.ok) return { status: parsed.status, data: parsed.data };
+          displayName = parsed.value;
+        }
+        let sortOrder = 0;
+        if (Object.hasOwn(body, 'sort_order')) {
+          const parsed = parseSortOrder(body.sort_order);
+          if (!parsed.ok) return { status: parsed.status, data: parsed.data };
+          sortOrder = parsed.value;
+        }
+        let inOthers = false;
+        if (Object.hasOwn(body, 'in_others')) {
+          const parsed = parseBool(body.in_others, 'in_others');
+          if (!parsed.ok) return { status: parsed.status, data: parsed.data };
+          inOthers = parsed.value;
+        }
+        let hidden = false;
+        if (Object.hasOwn(body, 'hidden')) {
+          const parsed = parseBool(body.hidden, 'hidden');
+          if (!parsed.ok) return { status: parsed.status, data: parsed.data };
+          hidden = parsed.value;
+        }
+        const existing = db.projects.find((x) => x.name === name);
+        if (existing) {
+          return { status: 200, data: { ok: true, created: false, project: structuredClone(existing) } };
+        }
+        const created = {
           name,
-          display_name: String(body?.display_name ?? '').trim() || null,
-          sort_order: maxOrder + 1,
-          in_others: false,
-          hidden: false,
+          display_name: displayName,
+          sort_order: sortOrder,
+          in_others: inOthers,
+          hidden,
           created_at: new Date().toISOString(),
+        };
+        db.projects.push(created);
+        recordAudit('owner', 'project.add', name, null, {
+          display_name: displayName,
+          sort_order: sortOrder,
+          in_others: inOthers,
+          hidden,
         });
-        recordAudit('owner', 'project_add', name, name, {});
-        return { status: 201, data: { ok: true } };
+        return { status: 201, data: { ok: true, created: true, project: structuredClone(created) } };
       }
+
       if (action === 'update') {
-        const proj = db.projects.find((x) => x.name === body?.name);
-        if (!proj) return { status: 404, data: { error: 'not_found' } };
-        if (body.display_name !== undefined) proj.display_name = String(body.display_name).trim() || null;
-        if (body.in_others !== undefined) proj.in_others = Boolean(body.in_others);
-        if (body.hidden !== undefined) proj.hidden = Boolean(body.hidden);
-        recordAudit('owner', 'project_update', proj.name, proj.name, {});
-        return { status: 200, data: { ok: true } };
+        const name = body?.name;
+        if (typeof name !== 'string' || !PROJECT_SLUG.test(name)) {
+          return { status: 400, data: { error: 'invalid_name', message: 'Project names use letters, digits, . _ - (up to 63)' } };
+        }
+        const patch = {};
+        if (Object.hasOwn(body, 'display_name')) {
+          const parsed = parseDisplayName(body.display_name);
+          if (!parsed.ok) return { status: parsed.status, data: parsed.data };
+          patch.display_name = parsed.value;
+        }
+        if (Object.hasOwn(body, 'sort_order')) {
+          const parsed = parseSortOrder(body.sort_order);
+          if (!parsed.ok) return { status: parsed.status, data: parsed.data };
+          patch.sort_order = parsed.value;
+        }
+        if (Object.hasOwn(body, 'in_others')) {
+          const parsed = parseBool(body.in_others, 'in_others');
+          if (!parsed.ok) return { status: parsed.status, data: parsed.data };
+          patch.in_others = parsed.value;
+        }
+        if (Object.hasOwn(body, 'hidden')) {
+          const parsed = parseBool(body.hidden, 'hidden');
+          if (!parsed.ok) return { status: parsed.status, data: parsed.data };
+          patch.hidden = parsed.value;
+        }
+        if (!Object.keys(patch).length) {
+          return { status: 400, data: { error: 'invalid_input', message: 'Provide display_name, sort_order, in_others, or hidden to update' } };
+        }
+        const proj = db.projects.find((x) => x.name === name);
+        if (!proj) return { status: 404, data: { error: 'not_found', message: `No project ${name}` } };
+        Object.assign(proj, patch);
+        recordAudit('owner', 'project.update', name, null, patch);
+        return { status: 200, data: { ok: true, project: structuredClone(proj) } };
       }
-      if (action === 'reorder' && Array.isArray(body?.order)) {
-        body.order.forEach((name, idx) => {
-          const proj = db.projects.find((x) => x.name === name);
-          if (proj) proj.sort_order = idx + 1;
-        });
-        recordAudit('owner', 'project_reorder', null, null, { order: body.order });
-        return { status: 200, data: { ok: true } };
+
+      if (action === 'reorder') {
+        const order = body?.order;
+        if (
+          !Array.isArray(order) ||
+          order.length === 0 ||
+          order.length > 500 ||
+          !order.every((n) => typeof n === 'string' && PROJECT_SLUG.test(n)) ||
+          new Set(order).size !== order.length
+        ) {
+          return { status: 400, data: { error: 'invalid_input', message: 'order must be a non-empty array of unique project names' } };
+        }
+        const byName = new Map(db.projects.map((x) => [x.name, x]));
+        const missing = order.find((n) => !byName.has(n));
+        if (missing) {
+          return { status: 404, data: { error: 'not_found', message: `No project ${missing}` } };
+        }
+        for (let i = 0; i < order.length; i += 1) {
+          byName.get(order[i]).sort_order = i * 10;
+        }
+        recordAudit('owner', 'project.reorder', null, null, { order });
+        return { status: 200, data: { ok: true, projects: structuredClone(sortedProjects()) } };
       }
-      return { status: 400, data: { error: 'invalid_input' } };
+
+      return { status: 400, data: { error: 'invalid_input', message: 'action must be add, update, or reorder' } };
     }
 
     return { status: 404, data: { error: 'not_found' } };

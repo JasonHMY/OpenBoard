@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { describe, test } from 'node:test';
+import { createDemoStore } from '../public/demo-data.js';
 import { freePort, startBoard, tempDir } from './helpers.js';
 
 const CHROME_PATHS = [
@@ -94,11 +95,10 @@ async function openCdp(chromeBin, userDataDir) {
 }
 
 describe('Login-free interactive Demo mode (/demo)', () => {
-  test('enforces strict CSP and framing isolation across /, /login, /demo, and /demo-preview.html', async (t) => {
+  test('enforces strict CSP, unique per-request nonces, and framing isolation across /, /login, /demo, and /demo-preview.html', async (t) => {
     const bDefault = await startBoard();
     t.after(() => bDefault.close());
 
-    // Default config: / and /login stay frame-src 'none' & DENY; /demo has frame-src 'self' & DENY; /demo-preview.html has SAMEORIGIN & frame-ancestors 'self'.
     for (const rPath of ['/', '/login']) {
       const res = await fetch(`${bDefault.base}${rPath}`);
       assert.equal(res.status, 200);
@@ -109,16 +109,21 @@ describe('Login-free interactive Demo mode (/demo)', () => {
       assert.doesNotMatch(csp, /unsafe-inline/);
     }
 
-    const demoRes = await fetch(`${bDefault.base}/demo`);
-    assert.equal(demoRes.status, 200);
-    assert.equal(demoRes.headers.get('cache-control'), 'no-store');
-    assert.equal(demoRes.headers.get('x-frame-options'), 'DENY');
-    const demoCsp = demoRes.headers.get('content-security-policy') || '';
-    assert.match(demoCsp, /style-src 'self' 'nonce-[A-Za-z0-9_-]{22,}'/);
-    assert.match(demoCsp, /script-src 'self';/);
-    assert.match(demoCsp, /frame-src 'self'/);
-    assert.match(demoCsp, /frame-ancestors 'none'/);
-    assert.doesNotMatch(demoCsp, /unsafe-inline/);
+    const demoRes1 = await fetch(`${bDefault.base}/demo`);
+    const demoRes2 = await fetch(`${bDefault.base}/demo`);
+    assert.equal(demoRes1.status, 200);
+    assert.equal(demoRes1.headers.get('cache-control'), 'no-store');
+    assert.equal(demoRes1.headers.get('x-frame-options'), 'DENY');
+    const demoCsp1 = demoRes1.headers.get('content-security-policy') || '';
+    const demoCsp2 = demoRes2.headers.get('content-security-policy') || '';
+    const nonce1 = demoCsp1.match(/style-src 'self' 'nonce-([A-Za-z0-9_-]{22,})'/)?.[1];
+    const nonce2 = demoCsp2.match(/style-src 'self' 'nonce-([A-Za-z0-9_-]{22,})'/)?.[1];
+    assert.ok(nonce1 && nonce2, 'both /demo responses must include a 128-bit style nonce');
+    assert.notEqual(nonce1, nonce2, 'consecutive /demo responses must rotate style nonces');
+    assert.match(demoCsp1, /script-src 'self';/);
+    assert.match(demoCsp1, /frame-src 'self'/);
+    assert.match(demoCsp1, /frame-ancestors 'none'/);
+    assert.doesNotMatch(demoCsp1, /unsafe-inline/);
 
     const pvRes = await fetch(`${bDefault.base}/demo-preview.html`);
     assert.equal(pvRes.status, 200);
@@ -130,16 +135,119 @@ describe('Login-free interactive Demo mode (/demo)', () => {
     assert.match(pvCsp, /connect-src 'none'/);
     assert.doesNotMatch(pvCsp, /unsafe-inline/);
 
-    // Configured BOARD_PREVIEW_ORIGINS: / keeps configured origin, /demo stays strictly 'self'.
+    // Configured BOARD_PREVIEW_ORIGINS: both / and /login keep configured origin, /demo stays strictly 'self'.
     const bAllow = await startBoard({ BOARD_PREVIEW_ORIGINS: 'https://preview.example.com' });
     t.after(() => bAllow.close());
-    const rootAllowCsp = (await fetch(`${bAllow.base}/`)).headers.get('content-security-policy') || '';
-    assert.match(rootAllowCsp, /frame-src https:\/\/preview\.example\.com(?:;|$)/);
+    for (const rPath of ['/', '/login']) {
+      const csp = (await fetch(`${bAllow.base}${rPath}`)).headers.get('content-security-policy') || '';
+      assert.match(csp, /frame-src https:\/\/preview\.example\.com(?:;|$)/);
+    }
     const demoAllowCsp = (await fetch(`${bAllow.base}/demo`)).headers.get('content-security-policy') || '';
     assert.match(demoAllowCsp, /frame-src 'self'(?:;|$)/);
   });
 
-  test('headless Chrome: full /demo workflow with zero real-session reads, zero real-storage writes, zero /owner fetches, and clean Reset', async (t) => {
+  test('in-memory demo store matches real owner API validation, pagination, and atomic mutation contracts', async () => {
+    const store = createDemoStore({ latencyMs: 0 });
+
+    // 1. Reply validation: rejects non-offered option without consuming question, then accepts offered option.
+    const badOpt = await store.handle('/owner/reply', { question_id: '501', option: 'Invented option' });
+    assert.equal(badOpt.status, 400);
+    const afterBadOpt = await store.handle('/owner/state');
+    assert.ok(afterBadOpt.data.questions.some((q) => q.id_str === '501'));
+
+    const goodReply = await store.handle('/owner/reply', { question_id: '501', option: 'Approve 14:00 window' });
+    assert.equal(goodReply.status, 200);
+    assert.equal(goodReply.data.ok, true);
+    assert.equal(typeof goodReply.data.reply_id, 'number');
+    assert.equal(goodReply.data.reply_id_str, String(goodReply.data.reply_id));
+
+    const dupReply = await store.handle('/owner/reply', { question_id: '501', text: 'duplicate' });
+    assert.equal(dupReply.status, 409);
+    assert.equal(dupReply.data.error, 'already_answered');
+
+    // 2. Seen validation: rejects non-done or look=false cards, and stays idempotent on look=true done card.
+    const seenDoing = await store.handle('/owner/seen', { project: 'api-server', key: 'queue-retries' });
+    assert.equal(seenDoing.status, 409);
+    assert.equal(seenDoing.data.error, 'not_waiting_to_look');
+    const seenNoLook = await store.handle('/owner/seen', { project: 'api-server', key: 'rate-limit-buckets' });
+    assert.equal(seenNoLook.status, 409);
+    const seen1 = await store.handle('/owner/seen', { project: 'web-app', key: 'release-report' });
+    assert.equal(seen1.status, 200);
+    assert.ok(seen1.data.seen_at);
+    const seen2 = await store.handle('/owner/seen', { project: 'web-app', key: 'release-report' });
+    assert.equal(seen2.status, 200);
+    assert.equal(seen2.data.seen_at, seen1.data.seen_at);
+
+    // 3. Task creation, recipient validation, ascending tasks_after pagination, retry & withdraw.
+    assert.equal((await store.handle('/owner/task', { project: 'api-server', agent_id: 'missing', text: 'x' })).status, 404);
+    assert.equal((await store.handle('/owner/task', { project: 'cli-tools', agent_id: 'legacy-bot', text: 'x' })).status, 409);
+    assert.equal((await store.handle('/owner/task', { project: 'web-app', agent_id: 'openbot-ops', text: 'x' })).status, 403);
+    assert.equal((await store.handle('/owner/task', { project: 'api-server', text: 'ambiguous' })).status, 409);
+
+    const t1 = await store.handle('/owner/task', { project: 'web-app', agent_id: 'codex-worker', text: 'Task A' });
+    const t2 = await store.handle('/owner/task', { project: 'web-app', agent_id: 'claude-code', text: 'Task B' });
+    assert.equal(t1.status, 200);
+    assert.equal(t2.status, 200);
+    assert.equal(t1.data.agent_id, 'codex-worker');
+    assert.ok(t1.data.task_id && t1.data.task_id_str && t1.data.created_at);
+
+    assert.equal((await store.handle('/owner/state?tasks_after=notanumber')).status, 400);
+    const page1 = await store.handle('/owner/state?tasks_after=0&tasks_limit=2');
+    assert.equal(page1.status, 200);
+    assert.equal(page1.data.open_tasks.length, 2);
+    assert.equal(page1.data.open_tasks_total, 3);
+    assert.equal(page1.data.has_more_open_tasks, true);
+    assert.ok(page1.data.open_tasks[0].id < page1.data.open_tasks[1].id);
+    const page2 = await store.handle(`/owner/state?tasks_after=${page1.data.open_tasks_next_after}&tasks_limit=2`);
+    assert.equal(page2.status, 200);
+    assert.equal(page2.data.open_tasks.length, 1);
+    assert.equal(page2.data.has_more_open_tasks, false);
+    assert.equal(page2.data.open_tasks[0].id_str, t2.data.task_id_str);
+
+    // Retry rejects revoked/unauthorized/unknown recipients without mutating original task.
+    assert.equal((await store.handle('/owner/task/retry', { task_id: t1.data.task_id_str, agent_id: 'legacy-bot' })).status, 409);
+    assert.equal((await store.handle('/owner/task/retry', { task_id: t1.data.task_id_str, agent_id: 'openbot-ops' })).status, 403);
+    assert.equal((await store.handle('/owner/task/retry', { task_id: t1.data.task_id_str, agent_id: 'ghost' })).status, 404);
+    const retryOk = await store.handle('/owner/task/retry', { task_id: t1.data.task_id_str, agent_id: 'claude-code' });
+    assert.equal(retryOk.status, 200);
+    assert.notEqual(retryOk.data.task_id_str, t1.data.task_id_str);
+    assert.equal((await store.handle('/owner/task/withdraw', { task_id: t1.data.task_id_str })).status, 409);
+    const withdrawOk = await store.handle('/owner/task/withdraw', { task_id: retryOk.data.task_id_str });
+    assert.equal(withdrawOk.status, 200);
+    assert.equal(withdrawOk.data.task_id_str, retryOk.data.task_id_str);
+
+    // 4. Projects: uppercase slug allowed, idempotent add, atomic reorder rejects duplicates/unknown with 0 partial edits.
+    const addedUpper = await store.handle('/owner/projects', { action: 'add', name: 'Alpha-1', display_name: 'Alpha One' });
+    assert.equal(addedUpper.status, 201);
+    assert.equal(addedUpper.data.created, true);
+    const addedDup = await store.handle('/owner/projects', { action: 'add', name: 'Alpha-1' });
+    assert.equal(addedDup.status, 200);
+    assert.equal(addedDup.data.created, false);
+
+    const beforeOrder = (await store.handle('/owner/state')).data.projects.map((p) => `${p.name}:${p.sort_order}`);
+    assert.equal((await store.handle('/owner/projects', { action: 'reorder', order: ['api-server', 'api-server'] })).status, 400);
+    assert.equal((await store.handle('/owner/projects', { action: 'reorder', order: ['web-app', 'nonexistent'] })).status, 404);
+    const afterBadOrder = (await store.handle('/owner/state')).data.projects.map((p) => `${p.name}:${p.sort_order}`);
+    assert.deepEqual(afterBadOrder, beforeOrder, 'failed reorder must not partially mutate sort_order');
+
+    // 5. Audit pagination: invalid cursor -> 400; fresh 105 entries paginate cleanly with 0 duplicates and 0 gaps.
+    const freshStore = createDemoStore({ latencyMs: 0 });
+    assert.equal((await freshStore.handle('/owner/audit?before=invalid')).status, 400);
+    const a1 = await freshStore.handle('/owner/audit?limit=100');
+    assert.equal(a1.status, 200);
+    assert.equal(a1.data.entries.length, 100);
+    const lastId = a1.data.entries[a1.data.entries.length - 1].id_str;
+    const a2 = await freshStore.handle(`/owner/audit?limit=100&before=${lastId}`);
+    assert.equal(a2.status, 200);
+    assert.equal(a2.data.entries.length, 5);
+    const allIds = [...a1.data.entries, ...a2.data.entries].map((e) => e.id);
+    assert.equal(new Set(allIds).size, 105);
+    for (let i = 1; i < allIds.length; i += 1) {
+      assert.ok(allIds[i - 1] > allIds[i], 'audit entries must stay strictly descending across pages');
+    }
+  });
+
+  test('headless Chrome: full /demo workflow with strict storage allowlist, zero /owner fetches, real assertions, and clean Reset', async (t) => {
     const chromeBin = findChrome();
     if (!chromeBin) {
       t.skip('Chrome binary not available');
@@ -173,7 +281,7 @@ describe('Login-free interactive Demo mode (/demo)', () => {
       mobile: false,
     });
 
-    // 1. Navigate to unauthenticated / first: verify sign-in box shows Demo entry link and seed REAL owner localStorage!
+    // 1. Navigate to unauthenticated / first: verify sign-in box shows Demo entry link and seed REAL owner storage.
     await cdp.send('Page.navigate', { url: `${board.base}/` });
     for (let i = 0; i < 40; i += 1) {
       if (await cdp.evalJs(`Boolean(document.querySelector('a.demo-entry-btn[href="/demo"]'))`)) break;
@@ -190,34 +298,50 @@ describe('Login-free interactive Demo mode (/demo)', () => {
       sessionStorage.setItem('wb-reply-drafts', JSON.stringify({ realQ: 'real draft' }));
     })()`);
 
-    // Inject preload script BEFORE navigating to /demo to spy on Storage & fetch!
+    // Inject strict preload spy BEFORE navigating to /demo: exact 2-key allowlist on localStorage, 0 on sessionStorage, clear() blocked, Request-aware fetch spy.
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
       source: `(() => {
-        window.__realSessionReads = 0;
-        window.__realStorageWrites = [];
+        const ALLOWED_LOCAL = new Set(['wb-demo-theme', 'wb-demo-lang']);
+        window.__disallowedStorageReads = [];
+        window.__disallowedStorageWrites = [];
         window.__apiFetches = [];
         const origGet = Storage.prototype.getItem;
         const origSet = Storage.prototype.setItem;
         const origRem = Storage.prototype.removeItem;
+        const origClr = Storage.prototype.clear;
+        window.__origGetItem = origGet;
         Storage.prototype.getItem = function(k) {
-          if (k === 'wb-session' || k === 'wb-reply-drafts') window.__realSessionReads += 1;
+          const isLocal = this === window.localStorage;
+          if (!isLocal || !ALLOWED_LOCAL.has(String(k))) {
+            window.__disallowedStorageReads.push((isLocal ? 'local:' : 'session:') + String(k));
+          }
           return origGet.call(this, k);
         };
         Storage.prototype.setItem = function(k, v) {
-          if (!String(k).startsWith('wb-demo-')) window.__realStorageWrites.push('set:' + k);
+          const isLocal = this === window.localStorage;
+          if (!isLocal || !ALLOWED_LOCAL.has(String(k))) {
+            window.__disallowedStorageWrites.push('set:' + (isLocal ? 'local:' : 'session:') + String(k));
+          }
           return origSet.call(this, k, v);
         };
         Storage.prototype.removeItem = function(k) {
-          if (!String(k).startsWith('wb-demo-')) window.__realStorageWrites.push('rem:' + k);
+          const isLocal = this === window.localStorage;
+          if (!isLocal || !ALLOWED_LOCAL.has(String(k))) {
+            window.__disallowedStorageWrites.push('rem:' + (isLocal ? 'local:' : 'session:') + String(k));
+          }
           return origRem.call(this, k);
         };
+        Storage.prototype.clear = function() {
+          window.__disallowedStorageWrites.push('clear:' + (this === window.localStorage ? 'local' : 'session'));
+          return origClr.call(this);
+        };
         const origFetch = window.fetch.bind(window);
-        window.fetch = function(url, init) {
-          const s = String(url);
+        window.fetch = function(input, init) {
+          const s = input instanceof Request ? input.url : String(input);
           if (s.includes('/owner/') || s.includes('/admin/') || s.includes('/api/')) {
             window.__apiFetches.push(s);
           }
-          return origFetch(url, init);
+          return origFetch(input, init);
         };
       })()`,
     });
@@ -233,19 +357,52 @@ describe('Login-free interactive Demo mode (/demo)', () => {
       hasNeedsYou: Boolean(document.querySelector('[data-section="you"] [data-card="api-server/oauth-rollout"]')),
       hasPreviewBtn: Boolean(document.querySelector('[data-card="web-app/release-report"] [data-preview-open]')),
       overflowX: document.documentElement.scrollWidth > window.innerWidth,
-      realSessionReads: window.__realSessionReads,
-      realStorageWrites: window.__realStorageWrites,
+      disallowedReads: window.__disallowedStorageReads,
+      disallowedWrites: window.__disallowedStorageWrites,
       apiFetches: window.__apiFetches,
     })`);
     assert.equal(bootState.demoBadgeVisible, true);
     assert.equal(bootState.hasNeedsYou, true);
     assert.equal(bootState.hasPreviewBtn, true);
     assert.equal(bootState.overflowX, false);
-    assert.equal(bootState.realSessionReads, 0);
-    assert.deepEqual(bootState.realStorageWrites, []);
+    assert.deepEqual(bootState.disallowedReads, []);
+    assert.deepEqual(bootState.disallowedWrites, []);
     assert.deepEqual(bootState.apiFetches, []);
 
-    // 2. Preview drawer opens /demo-preview.html inside sandboxed Top Layer <dialog class="ds-drawer"> with 0 CSP errors!
+    // 2. Activity pagination on exact initial 105 entries: 100 -> Load more -> 105 unique rows, 0 duplicates!
+    await cdp.evalJs(`document.querySelector('#vlist [data-nav-key="view:activity"]').click()`);
+    for (let i = 0; i < 30; i += 1) {
+      if (await cdp.evalJs(`document.querySelectorAll('table.data-tbl tbody tr').length === 100`)) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(await cdp.evalJs(`document.querySelectorAll('table.data-tbl tbody tr').length`), 100);
+    await cdp.evalJs(`document.querySelector('#main .ghost-btn').click()`);
+    for (let i = 0; i < 30; i += 1) {
+      if (await cdp.evalJs(`document.querySelectorAll('table.data-tbl tbody tr').length === 105`)) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const auditInitial = await cdp.evalJs(`(() => {
+      const rows = [...document.querySelectorAll('table.data-tbl tbody tr')];
+      const targets = rows.map((tr) => tr.children[3]?.textContent?.trim() || '');
+      const rowKeys = rows.map((tr) => [...tr.children].map((td) => td.textContent.trim()).join('|'));
+      return {
+        total: rows.length,
+        uniqueRows: new Set(rowKeys).size,
+        lastTarget: targets[targets.length - 1],
+        hasLoadMore: Boolean(document.querySelector('#main .ghost-btn')),
+      };
+    })()`);
+    assert.equal(auditInitial.total, 105);
+    assert.equal(auditInitial.uniqueRows, 105, 'all 105 paginated audit rows must be distinct');
+    assert.equal(auditInitial.lastTarget, 'Infra Ops · canary-check-r1');
+    assert.equal(auditInitial.hasLoadMore, false);
+    await cdp.evalJs(`document.querySelector('#plist [data-nav-key="proj:__all__"]').click()`);
+    for (let i = 0; i < 30; i += 1) {
+      if (await cdp.evalJs(`Boolean(document.querySelector('[data-card="web-app/release-report"] [data-preview-open]'))`)) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    // 3. Preview drawer opens /demo-preview.html inside sandboxed Top Layer <dialog class="ds-drawer">.
     await cdp.evalJs(`document.querySelector('[data-card="web-app/release-report"] [data-preview-open]').click()`);
     for (let i = 0; i < 40; i += 1) {
       const loaded = await cdp.evalJs(`(() => {
@@ -270,7 +427,7 @@ describe('Login-free interactive Demo mode (/demo)', () => {
     assert.equal(drawerState.sameOriginBlocked, true);
     await cdp.evalJs(`document.getElementById('pv-close').click()`);
 
-    // 3. Decision confirm -> Undo -> re-confirm + Seen!
+    // 4. Decision confirm -> Undo -> Seen.
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     await cdp.evalJs(`document.querySelector('[data-card="api-server/oauth-rollout"] .opt-first').click()`);
     for (let i = 0; i < 20; i += 1) {
@@ -288,7 +445,7 @@ describe('Login-free interactive Demo mode (/demo)', () => {
     }
     assert.equal(await cdp.evalJs(`!document.querySelector('[data-section="look"] [data-card="web-app/release-report"]')`), true);
 
-    // 4. Task Composer dispatch -> Retry -> Cancel in memory!
+    // 5. Task Composer dispatch -> Retry (verify status pill + new task timestamp/replacement) -> Cancel.
     await cdp.evalJs(`(() => {
       document.getElementById('compose-toggle').click();
       const proj = document.getElementById('compose-project');
@@ -305,14 +462,43 @@ describe('Login-free interactive Demo mode (/demo)', () => {
       await new Promise((r) => setTimeout(r, 50));
     }
     assert.equal(await cdp.evalJs(`document.body.textContent.includes('Demo dispatched task item')`), true);
-    await cdp.evalJs(`(() => {
+    const metaBeforeRetry = await cdp.evalJs(`(() => {
       const row = [...document.querySelectorAll('.q-item')].find((el) => el.textContent.includes('Demo dispatched task item'));
-      row?.querySelector('.ghost-btn')?.click();
+      return row?.querySelector('.q-meta')?.textContent || '';
     })()`);
-    await new Promise((r) => setTimeout(r, 180));
+    assert.match(metaBeforeRetry, /^Codex · Web App/);
+    // Reassign to claude-code via Retry and verify both the async pill and updated task row recipient!
     await cdp.evalJs(`(() => {
       const row = [...document.querySelectorAll('.q-item')].find((el) => el.textContent.includes('Demo dispatched task item'));
-      row?.querySelector('.danger-btn')?.click();
+      const sel = row.querySelector('select.task-select');
+      sel.value = 'claude-code';
+      sel.dispatchEvent(new Event('change'));
+      row.querySelector('.ghost-btn').click();
+    })()`);
+    for (let i = 0; i < 30; i += 1) {
+      const reassigned = await cdp.evalJs(`(() => {
+        const row = [...document.querySelectorAll('.q-item')].find((el) => el.textContent.includes('Demo dispatched task item'));
+        return Boolean(row?.querySelector('.q-meta')?.textContent?.startsWith('Claude Code · Web App'));
+      })()`);
+      if (reassigned) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const retryState = await cdp.evalJs(`(() => {
+      const row = [...document.querySelectorAll('.q-item')].find((el) => el.textContent.includes('Demo dispatched task item'));
+      return {
+        pillText: document.querySelector('#async-pill .ds-async-pill__text')?.textContent || '',
+        metaAfter: row?.querySelector('.q-meta')?.textContent || '',
+        errText: row?.querySelector('.reply-status')?.textContent || '',
+      };
+    })()`);
+    assert.match(retryState.metaAfter, /^Claude Code · Web App/, `expected Retry to reassign task, got: ${retryState.metaAfter}`);
+    assert.match(retryState.pillText, /retried/i, `expected Retry success pill, got: ${retryState.pillText}`);
+    assert.equal(retryState.errText, '');
+
+    // Cancel the retried task and verify removal.
+    await cdp.evalJs(`(() => {
+      const row = [...document.querySelectorAll('.q-item')].find((el) => el.textContent.includes('Demo dispatched task item'));
+      row.querySelector('.danger-btn').click();
     })()`);
     for (let i = 0; i < 30; i += 1) {
       if (await cdp.evalJs(`!document.body.textContent.includes('Demo dispatched task item')`)) break;
@@ -320,107 +506,140 @@ describe('Login-free interactive Demo mode (/demo)', () => {
     }
     assert.equal(await cdp.evalJs(`!document.body.textContent.includes('Demo dispatched task item')`), true);
 
-    // 5. Manage projects: add, update, reorder!
+    // 6. Manage projects: add uppercase slug, reorder (verify actual sidebar swap), rename (verify actual sidebar text), leave uncommitted draft.
     await cdp.evalJs(`(() => {
       document.getElementById('manage-projects').click();
-      document.getElementById('proj-new-slug').value = 'demo-added';
+      document.getElementById('proj-new-slug').value = 'Demo-Added';
       document.getElementById('proj-new-display').value = 'Demo Added';
       document.getElementById('projects-add-form').requestSubmit();
     })()`);
     for (let i = 0; i < 30; i += 1) {
-      if (await cdp.evalJs(`document.body.textContent.includes('Demo Added')`)) break;
+      if (await cdp.evalJs(`document.querySelector('#plist')?.textContent?.includes('Demo Added')`)) break;
       await new Promise((r) => setTimeout(r, 50));
     }
-    assert.equal(await cdp.evalJs(`document.body.textContent.includes('Demo Added')`), true);
-    // Reorder first project down and update display name, then leave uncommitted draft in add form to verify Reset clears it!
+    assert.equal(await cdp.evalJs(`Boolean(document.querySelector('#plist [data-nav-key="proj:Demo-Added"]'))`), true);
+
+    const beforeFirstSlug = await cdp.evalJs(`document.querySelector('#projects-list .proj-edit-row')?.textContent || ''`);
     await cdp.evalJs(`(() => {
       const firstRow = document.querySelector('#projects-list .proj-edit-row');
       firstRow.querySelectorAll('button').forEach((b) => { if (b.textContent === 'Down') b.click(); });
     })()`);
-    await new Promise((r) => setTimeout(r, 150));
+    for (let i = 0; i < 30; i += 1) {
+      const nowFirst = await cdp.evalJs(`document.querySelector('#projects-list .proj-edit-row')?.textContent || ''`);
+      if (nowFirst !== beforeFirstSlug) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const afterFirstSlug = await cdp.evalJs(`document.querySelector('#projects-list .proj-edit-row')?.textContent || ''`);
+    assert.notEqual(afterFirstSlug, beforeFirstSlug, 'Down button must actually reorder projects');
+
     await cdp.evalJs(`(() => {
       const firstRow = document.querySelector('#projects-list .proj-edit-row');
       const inp = firstRow.querySelector('input[type="text"]');
       inp.value = 'Renamed Demo Proj';
       firstRow.querySelector('.pri-btn').click();
     })()`);
-    await new Promise((r) => setTimeout(r, 150));
+    for (let i = 0; i < 30; i += 1) {
+      if (await cdp.evalJs(`document.querySelector('#plist')?.textContent?.includes('Renamed Demo Proj')`)) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(await cdp.evalJs(`Boolean(document.querySelector('#plist')?.textContent?.includes('Renamed Demo Proj'))`), true);
+
     await cdp.evalJs(`(() => {
       document.getElementById('proj-new-slug').value = 'uncommitted-draft';
       document.getElementById('proj-new-display').value = 'Uncommitted Display';
       document.getElementById('projects-close').click();
     })()`);
 
-    // 6. Activity pagination (>100 entries -> Load more -> zero duplicates, total >= 105)!
-    await cdp.evalJs(`document.querySelector('#vlist [data-nav-key="view:activity"]').click()`);
-    for (let i = 0; i < 30; i += 1) {
-      if (await cdp.evalJs(`document.querySelectorAll('table.data-tbl tbody tr').length === 100`)) break;
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    assert.equal(await cdp.evalJs(`document.querySelectorAll('table.data-tbl tbody tr').length`), 100);
-    await cdp.evalJs(`document.querySelector('#main .ghost-btn').click()`);
-    for (let i = 0; i < 30; i += 1) {
-      if (await cdp.evalJs(`document.querySelectorAll('table.data-tbl tbody tr').length > 100`)) break;
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    const auditAfterMore = await cdp.evalJs(`(() => {
-      const rows = [...document.querySelectorAll('table.data-tbl tbody tr')].map((tr) => tr.textContent);
-      return { total: rows.length, hasLoadMore: Boolean(document.querySelector('#main .ghost-btn')) };
+    // 7. Actually trigger Cmd+K palette and jump to cli-tools/sqlite-vacuum!
+    await cdp.evalJs(`(() => {
+      document.getElementById('cmdk-side').click();
+      const inp = document.getElementById('cmdk-input');
+      inp.value = 'sqlite-vacuum';
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     })()`);
-    assert.ok(auditAfterMore.total >= 105, `expected >= 105 audit rows, got ${auditAfterMore.total}`);
-    assert.equal(auditAfterMore.hasLoadMore, false);
+    for (let i = 0; i < 20; i += 1) {
+      const jumped = await cdp.evalJs(`!document.getElementById('cmdk-dialog').open && Boolean(document.querySelector('[data-card="cli-tools/sqlite-vacuum"].open'))`);
+      if (jumped) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(await cdp.evalJs(`Boolean(document.querySelector('[data-card="cli-tools/sqlite-vacuum"].open'))`), true);
 
-    // 7. Theme + Language toggle + Cmd+K + Reset mid-Undo-countdown (must clear pending undo, drafts, and uncommitted project form!)
+    // 8. Theme + Language toggle + synthetic pagehide/pageshow(persisted) + Composer non-default project + mid-in-flight commit Reset!
     await cdp.evalJs(`document.querySelector('#plist [data-nav-key="proj:__all__"]').click()`);
     await cdp.evalJs(`document.getElementById('theme-side').click()`);
     await cdp.evalJs(`document.getElementById('lang-side').click()`);
     await cdp.evalJs(`document.getElementById('lang-side').click()`);
-    await cdp.evalJs(`document.querySelector('[data-card="api-server/oauth-rollout"] .opt-first').click()`);
-    await new Promise((r) => setTimeout(r, 50));
-    // Trigger synthetic pagehide (must fire ZERO network requests) then click Reset while Undo toast is live!
-    await cdp.evalJs(`window.dispatchEvent(new Event('pagehide'))`);
-    await cdp.evalJs(`document.getElementById('logout-side').click()`);
-    for (let i = 0; i < 30; i += 1) {
-      const back = await cdp.evalJs(`Boolean(document.querySelector('[data-section="you"] [data-card="api-server/oauth-rollout"]')) && Boolean(document.querySelector('[data-section="look"] [data-card="web-app/release-report"]'))`);
-      if (back) break;
-      await new Promise((r) => setTimeout(r, 50));
-    }
+    // Select non-default composer project ('cli-tools'), submit an in-flight demo task (60ms latency), and IMMEDIATELY click Reset!
+    await cdp.evalJs(`(() => {
+      window.dispatchEvent(new Event('pagehide'));
+      const ps = new Event('pageshow');
+      Object.defineProperty(ps, 'persisted', { value: true });
+      window.dispatchEvent(ps);
+
+      document.getElementById('compose-toggle').click();
+      const proj = document.getElementById('compose-project');
+      proj.value = 'cli-tools';
+      proj.dispatchEvent(new Event('change'));
+      const ag = document.getElementById('compose-agent');
+      ag.value = 'codex-worker';
+      ag.dispatchEvent(new Event('change'));
+      document.getElementById('compose-text').value = 'IN_FLIGHT_SHOULD_NOT_SURVIVE_RESET';
+      document.getElementById('compose-form').requestSubmit();
+      document.getElementById('logout-side').click();
+    })()`);
+    // Wait long enough (>180ms) for the stale 60ms in-flight /owner/task promise to settle so any race would surface.
+    await new Promise((r) => setTimeout(r, 240));
     const afterReset = await cdp.evalJs(`(() => {
       document.getElementById('manage-projects').click();
       const slugDraft = document.getElementById('proj-new-slug').value;
       const dispDraft = document.getElementById('proj-new-display').value;
       document.getElementById('projects-close').click();
+
+      document.getElementById('compose-toggle').click();
+      const composerDefaultProj = document.getElementById('compose-project').value;
+      const composerText = document.getElementById('compose-text').value;
+      document.getElementById('compose-cancel').click();
+
       return {
         hasNeedsYou: Boolean(document.querySelector('[data-section="you"] [data-card="api-server/oauth-rollout"]')),
         hasLook: Boolean(document.querySelector('[data-section="look"] [data-card="web-app/release-report"]')),
         addedGone: !document.body.textContent.includes('Demo Added'),
+        renamedGone: !document.body.textContent.includes('Renamed Demo Proj'),
+        inFlightGone: !document.body.textContent.includes('IN_FLIGHT_SHOULD_NOT_SURVIVE_RESET'),
         undoToasts: document.querySelectorAll('.ds-toast-stack__action').length,
         slugDraft,
         dispDraft,
-        realSessionReads: window.__realSessionReads,
-        realStorageWrites: window.__realStorageWrites,
+        composerDefaultProj,
+        composerText,
+        disallowedReads: window.__disallowedStorageReads,
+        disallowedWrites: window.__disallowedStorageWrites,
         apiFetches: window.__apiFetches,
       };
     })()`);
     assert.equal(afterReset.hasNeedsYou, true);
     assert.equal(afterReset.hasLook, true);
     assert.equal(afterReset.addedGone, true);
+    assert.equal(afterReset.renamedGone, true);
+    assert.equal(afterReset.inFlightGone, true, 'in-flight submission started before Reset must not leak onto reset board');
     assert.equal(afterReset.undoToasts, 0);
     assert.equal(afterReset.slugDraft, '');
     assert.equal(afterReset.dispDraft, '');
-    assert.equal(afterReset.realSessionReads, 0);
-    assert.deepEqual(afterReset.realStorageWrites, []);
+    assert.equal(afterReset.composerDefaultProj, 'api-server', 'Reset must clear stale composer project select value');
+    assert.equal(afterReset.composerText, '');
+    assert.deepEqual(afterReset.disallowedReads, []);
+    assert.deepEqual(afterReset.disallowedWrites, []);
     assert.deepEqual(afterReset.apiFetches, []);
 
-    // Verify pre-seeded real localStorage / sessionStorage keys are 100% untouched!
+    // Verify pre-seeded real localStorage / sessionStorage keys are 100% untouched (using stashed original getItem).
     const realStorageIntact = await cdp.evalJs(`({
-      session: localStorage.getItem('wb-session'),
-      proj: localStorage.getItem('wb-project'),
-      tab: localStorage.getItem('wb-tab'),
-      theme: localStorage.getItem('wb-theme'),
-      lang: localStorage.getItem('wb-lang'),
-      folded: localStorage.getItem('wb-side-folded'),
-      drafts: sessionStorage.getItem('wb-reply-drafts'),
+      session: window.__origGetItem.call(localStorage, 'wb-session'),
+      proj: window.__origGetItem.call(localStorage, 'wb-project'),
+      tab: window.__origGetItem.call(localStorage, 'wb-tab'),
+      theme: window.__origGetItem.call(localStorage, 'wb-theme'),
+      lang: window.__origGetItem.call(localStorage, 'wb-lang'),
+      folded: window.__origGetItem.call(localStorage, 'wb-side-folded'),
+      drafts: window.__origGetItem.call(sessionStorage, 'wb-reply-drafts'),
     })`);
     assert.equal(realStorageIntact.session, 'wbs_REAL_SECRET_SENTINEL_DO_NOT_READ');
     assert.equal(realStorageIntact.proj, 'real-prod-proj');
@@ -430,7 +649,7 @@ describe('Login-free interactive Demo mode (/demo)', () => {
     assert.equal(realStorageIntact.folded, '1');
     assert.equal(realStorageIntact.drafts, JSON.stringify({ realQ: 'real draft' }));
 
-    // 8. Verify 390px mobile viewport on /demo has zero horizontal overflow!
+    // 9. Verify 390px mobile viewport on /demo has zero horizontal overflow!
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: 390,
       height: 844,

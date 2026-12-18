@@ -512,6 +512,8 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   ui.audit = [];
   teardownBoardRegistry();
   closePreview({ restoreFocus: false });
+  composeSubmitting = false;
+  setComposerLocked(false);
   forceCloseComposer(true);
   if ($('cmdk-dialog')?.open) $('cmdk-dialog').close();
   if ($('shortcuts-dialog')?.open) $('shortcuts-dialog').close();
@@ -1274,8 +1276,10 @@ function parseHttpsPreviewUrl(raw) {
 function resolvePreviewTarget(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return null;
   const trimmed = raw.trim();
-  if (IS_DEMO && trimmed === DEMO_PREVIEW_PATH) {
-    return { href: DEMO_PREVIEW_PATH, allowDrawer: true };
+  if (IS_DEMO) {
+    if (trimmed === DEMO_PREVIEW_PATH) return { href: DEMO_PREVIEW_PATH, allowDrawer: true };
+    const u = parseHttpsPreviewUrl(trimmed);
+    return u ? { href: u.toString(), allowDrawer: false } : null;
   }
   const u = parseHttpsPreviewUrl(trimmed);
   if (!u) return null;
@@ -2113,7 +2117,21 @@ async function resetDemo() {
   ui.othersOpen = false;
   ui.error = null;
   closePreview({ restoreFocus: false });
+  composeSubmitting = false;
+  setComposerLocked(false);
   forceCloseComposer(true);
+  if ($('compose-project')) {
+    $('compose-project').replaceChildren();
+    $('compose-project').value = '';
+  }
+  if ($('compose-agent')) {
+    $('compose-agent').replaceChildren();
+    $('compose-agent').value = '';
+  }
+  if ($('compose-err')) $('compose-err').textContent = '';
+  composeSelectedProject = '';
+  composeRecipient = '';
+  composeNeedsReconfirm = false;
   if ($('cmdk-dialog')?.open) $('cmdk-dialog').close();
   if ($('shortcuts-dialog')?.open) $('shortcuts-dialog').close();
   if ($('projects-dialog')?.open) $('projects-dialog').close();
@@ -2401,9 +2419,11 @@ $('compose-form').addEventListener('submit', async (ev) => {
       showStatusError(msg);
     }
   } finally {
-    composeSubmitting = false;
-    setComposerLocked(false);
-    if (ui.data && composerOpen) syncComposerControls();
+    if (reqEpoch === sessionEpoch) {
+      composeSubmitting = false;
+      setComposerLocked(false);
+      if (ui.data && composerOpen) syncComposerControls();
+    }
   }
 });
 
