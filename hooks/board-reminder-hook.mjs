@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Universal fail-open Workboard reminder hook (zero dependencies, Node 24+).
+// Universal fail-open OpenBoard reminder hook (zero dependencies, Node 24+).
 // Supports Claude Code, Codex (stdin or argv JSON), T3 Code, and OpenBot hook payloads.
 // Always exits 0 silently on short acknowledgments, invalid/oversized input, or stdin timeout.
 
@@ -136,7 +136,7 @@ async function main() {
 
   const asFlag = agentId ? ` --as ${agentId}` : '';
   process.stdout.write(
-    `[workboard] Update your card (board${asFlag} card write) if this task changed state, and check board${asFlag} replies when awaiting owner input.\n`,
+    `[openboard] Update your card (board${asFlag} card write) if this task changed state, and check board${asFlag} replies when awaiting owner input.\n`,
   );
   process.exit(0);
 }

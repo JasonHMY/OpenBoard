@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "source_commit": "a7176e4d2bb70f1e7ec7b6020b537d13e61045a5",
+  "source_commit": "a6731ad8f6c80d7d8c94be28830f75f9068830ea",
   "assets": [
     {
       "path": "public/icon.svg",
@@ -29,8 +29,8 @@
     {
       "path": "public/manifest.webmanifest",
       "kind": "text",
-      "bytes": 559,
-      "sha256": "56bff454a3f50fce16a199f818a0d67da87169974e9fb1112e54f33cd06d2e27"
+      "bytes": 567,
+      "sha256": "4c6e8ece4e3c83223974aacc8a2e369d3135248b857a6978d98e2e7e8f5afdbc"
     },
     {
       "path": "public/wb-tokens.css",
@@ -41,8 +41,8 @@
     {
       "path": "public/wb-body.js",
       "kind": "text",
-      "bytes": 22117,
-      "sha256": "07e3a72cfa32a3ed33e379505af109d0e86779b20fb3d65cf1acb2158002a944"
+      "bytes": 22120,
+      "sha256": "b513a25eeaa9cce064f76eef7f84b40ea2624538650964dab9da034ce50a9b3d"
     },
     {
       "path": "public/design-system/tokens.css",

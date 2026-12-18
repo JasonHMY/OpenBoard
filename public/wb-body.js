@@ -1,4 +1,4 @@
-// Pure card-body structured renderer shared by workboard and open-source workboard-core.
+// Pure card-body structured renderer shared by private OpenBoard and open-source OpenBoard.
 // Untrusted card text is strictly escaped; only the closed set of structured blocks is parsed.
 
 const COPY_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.5 3.2V3a1.4 1.4 0 0 0-1.4-1.4H3.4A1.4 1.4 0 0 0 2 3v5.7A1.4 1.4 0 0 0 3.4 10h.3" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';

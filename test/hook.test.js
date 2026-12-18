@@ -57,7 +57,7 @@ function assertSingleReminder(res, label) {
   assert.equal(res.stderr, '', `${label}: empty stderr`);
   const lines = res.stdout.trim().split('\n').filter(Boolean);
   assert.equal(lines.length, 1, `${label}: exactly 1 line`);
-  assert.match(lines[0], /^\[workboard\] /, `${label}: must start with [workboard] reminder`);
+  assert.match(lines[0], /^\[openboard\] /, `${label}: must start with [openboard] reminder`);
 }
 
 describe('Batch 4C: Universal reminder hook & reversible --with-hook manifest entries', () => {

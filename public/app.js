@@ -1,7 +1,7 @@
 import { BODY_PATTERNS, BODY_TAG_CLASS, STRINGS } from './i18n.js';
 import { createRichBodyRenderer, hydrateMeters } from './wb-body.js';
 
-// Board 2.0 owner page. Untrusted card/question text is rendered via DOM textContent
+// OpenBoard owner page. Untrusted card/question text is rendered via DOM textContent
 // or through wb-body.js's strictly escaped block renderer (zero inline styles for strict CSP).
 
 const ALL_PROJECT = '__all__';

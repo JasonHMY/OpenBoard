@@ -1,6 +1,6 @@
 {
-  "name": "Board",
-  "short_name": "Board",
+  "name": "OpenBoard",
+  "short_name": "OpenBoard",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

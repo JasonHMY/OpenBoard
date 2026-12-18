@@ -39,7 +39,7 @@ export const BODY_PATTERNS = {
 
 export const STRINGS = {
   en: {
-    title: 'Board',
+    title: 'OpenBoard',
     language: '中文',
     logout: 'Sign out',
     themeAuto: 'Auto',
@@ -47,7 +47,7 @@ export const STRINGS = {
     themeDark: 'Dark',
     collapseSidebar: 'Collapse sidebar',
     expandSidebar: 'Expand sidebar',
-    signInTitle: 'Sign in to Board',
+    signInTitle: 'Sign in to OpenBoard',
     signInBody: 'Open the one-time link printed by "board init" or "board login-link". Each link works once and expires.',
     signingIn: 'Signing in…',
     link_invalid: 'This sign-in link is not valid. Ask for a new one with "board login-link".',
@@ -190,7 +190,7 @@ export const STRINGS = {
     scHelp: 'Show keyboard shortcuts',
   },
   zh: {
-    title: '看板',
+    title: 'OpenBoard',
     language: 'English',
     logout: '退出',
     themeAuto: '跟随系统',
@@ -198,7 +198,7 @@ export const STRINGS = {
     themeDark: '深色',
     collapseSidebar: '收起侧栏',
     expandSidebar: '展开侧栏',
-    signInTitle: '登录看板',
+    signInTitle: '登录 OpenBoard',
     signInBody: '打开 “board init” 或 “board login-link” 打印的一次性链接。每条链接只能用一次，过期作废。',
     signingIn: '正在登录…',
     link_invalid: '这条登录链接无效。用 “board login-link” 重新生成一条。',

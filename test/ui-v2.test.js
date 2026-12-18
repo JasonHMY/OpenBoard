@@ -194,6 +194,8 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     const desktopState = await cdp.evalJs(`(() => {
       const meter = document.querySelector('[data-card="backend/ship-v2"] [data-wb-pct="60"]');
       return {
+        title: document.title,
+        brandName: document.getElementById('brand-name')?.textContent,
         overflowX: document.documentElement.scrollWidth > window.innerWidth,
         meterWidth: meter ? meter.style.width : null,
         hasTable: Boolean(document.querySelector('[data-card="backend/ship-v2"] table.v-tbl')),
@@ -201,6 +203,8 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
         hasComposerBtn: Boolean(document.getElementById('compose-toggle')),
       };
     })()`);
+    assert.equal(desktopState.title, 'OpenBoard');
+    assert.equal(desktopState.brandName, 'OpenBoard');
     assert.equal(desktopState.overflowX, false);
     assert.equal(desktopState.meterWidth, '60%');
     assert.equal(desktopState.hasTable, true);
