@@ -316,7 +316,7 @@ describe('Batch 4D: Zero-write bin/board detect, --preset defaults & agent setup
       assert.equal(fs.existsSync(full), true, `${rel} must exist`);
       const text = fs.readFileSync(full, 'utf8');
       const cjkText = rel === 'README.md'
-        ? text.replace(/<a href="\.\/README\.zh-CN\.md">\u7b80\u4f53\u4e2d\u6587<\/a>/g, '')
+        ? text.replace(/<a href="\.\/README\.zh-CN\.md">\u7b80\u4f53\u4e2d\u6587<\/a>/, '')
         : text;
       assert.equal(/[\u3400-\u9fff]/.test(cjkText), false, `${rel} must not contain CJK`);
       assert.equal(/(?:curl|wget)[^\n|]*\|\s*(?:ba)?sh\b/i.test(text), false, `${rel} must never pipe download into shell`);

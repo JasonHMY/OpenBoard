@@ -64,7 +64,7 @@ describe('packaging', () => {
         continue;
       }
       const cjkCheckText = f === 'README.md'
-        ? text.replace(/<a href="\.\/README\.zh-CN\.md">\u7b80\u4f53\u4e2d\u6587<\/a>/g, '')
+        ? text.replace(/<a href="\.\/README\.zh-CN\.md">\u7b80\u4f53\u4e2d\u6587<\/a>/, '')
         : text;
       if (f !== 'public/i18n.js' && f !== 'README.zh-CN.md' && cjk.test(cjkCheckText)) offenders.push(`${f}: CJK text`);
     }
@@ -182,6 +182,14 @@ describe('packaging', () => {
       for (const m of text.matchAll(/!?\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g)) {
         const ref = m[1].trim().split('#')[0];
         if (ref && !/^[a-z]+:/i.test(ref)) relRefs.add(ref);
+      }
+      const headings = new Set(
+        [...text.matchAll(/^#{1,6}\s+(.+)$/gm)].map((m) => m[1].trim().toLowerCase()
+          .replace(/[^\p{L}\p{N}\s-]/gu, '')
+          .replace(/\s+/g, '-')),
+      );
+      for (const m of text.matchAll(/href="#([^"]+)"/g)) {
+        assert.equal(headings.has(m[1]), true, `${docFile} references missing heading anchor #${m[1]}`);
       }
       assert.ok(relRefs.size >= 12, `expected ${docFile} to reference showcase assets and local docs, found ${relRefs.size}`);
       for (const ref of relRefs) {

@@ -45,7 +45,7 @@
 ## 核心亮点
 
 - **零服务器本地模式，也支持 Docker + PostgreSQL** —— 本机只需 Node 24 即可直接用内置 `node:sqlite` 运行（无需 Docker、无需 PostgreSQL、无需 `npm ci`）；服务器与团队场景可使用 Docker Compose + PostgreSQL 17。全仓库仅 1 个生产依赖（`pg`），零前端构建步骤。
-- **单列优先级焦点流界面** —— 需要你拍板的决策（`Needs you`）与等待验收的成果（`Done - look`）自动置顶，支持卡片内一键回复、分段步骤进度条与圆环、底部新任务输入框、`Cmd+K` 全局速跳、`?` 快捷键、深浅主题以及中英文界面切换。
+- **单列优先级焦点流界面** —— 需要你拍板的决策（`等你定` / `Needs you`）与等待验收的成果（`做完待看` / `Done - look`）自动置顶，支持卡片内一键回复、分段步骤进度条与圆环、底部新任务输入框、`Cmd+K` 全局速跳、`?` 快捷键、深浅主题以及中英文界面切换。
 - **并发安全的乐观锁写入** —— 每张卡片携带签名后的 `write_base` 版本令牌（`<version>.<signature>`），多个并行 Agent 写入同一张卡时绝不会静默互相覆盖。
 - **三种接入方式，同一套契约** —— 命令行（`./bin/board`）、纯 JSON HTTP（`/api/v1/*`）与无状态 Streamable HTTP MCP（`/mcp`）共享同一套 7 个核心动作与校验逻辑。
 - **按需开启的沙箱预览抽屉** —— 默认禁用内嵌（`frame-src 'none'`），管理员可通过 `BOARD_PREVIEW_ORIGINS` 精确白名单 HTTPS 来源，在隔离的 `sandbox="allow-scripts"` 侧边抽屉中安全查看 HTML 报告与可视化预览。
@@ -84,7 +84,7 @@ docker compose up -d --build --wait --wait-timeout 600      # 启动看板服务
 ./bin/board agent add my-agent --preset claude-code         # 内置预设：t3, claude-code, codex, openbot, generic
 ```
 
-移除单个 Agent 使用 `./bin/board agent remove <id>`，彻底卸载使用 `./bin/board uninstall`（自动核验 `Residue: 0`；本地模式卸载前会先执行 SQLite WAL checkpoint，并将 `board.db` 移入同卷 `~/.Trash`，无废纸篓时则明确提示后移除）。
+移除单个 Agent 使用 `./bin/board agent remove <id>`，彻底卸载使用 `./bin/board uninstall`（自动核验 `Residue: 0`；本地模式卸载前会先执行 SQLite WAL checkpoint，并将 `board.db` 移入同卷 `~/.Trash`，无废纸篓时则明确提示后永久删除）。
 
 ## 系统架构
 
@@ -200,7 +200,7 @@ PG_BIN=/path/to/postgresql/bin ./scripts/test-local         # 一次性 PostgreS
 
 ## 安全设计
 
-OpenBoard 默认仅监听 `127.0.0.1`，对 Agent 令牌、一次性登录链接与会话密钥仅存 SHA-256 哈希，自动拦截误写入卡片或消息正文中的看板密钥（`credential_blocked`），采用无 Cookie 的同源会话隔离（避免本机不同端口间泄漏 Cookie），并实施严格内容安全策略（CSP）。
+OpenBoard 默认仅监听 `127.0.0.1`，对 Agent 令牌、一次性登录链接与会话令牌仅存 SHA-256 哈希，自动拦截误写入卡片或消息正文中的看板令牌（`credential_blocked`），采用无 Cookie 的同源会话隔离（避免本机不同端口间泄漏 Cookie），并实施严格内容安全策略（CSP）。
 
 完整威胁模型、登录链接流程、预览抽屉沙箱与宿主机中继白名单请见 [SECURITY.md](SECURITY.md)。
 
