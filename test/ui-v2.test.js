@@ -136,6 +136,15 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       ask: 'Proceed with Friday release window?',
       suggest: 'Approve Friday 14:00 window',
       options: ['Approve Friday', 'Hold for Monday'],
+      due_at: '2026-01-01T00:00:00Z',
+    });
+    await board.act(tokA, 'write_card', {
+      project: 'backend',
+      key: 'blocked-deploy',
+      base: null,
+      title: 'Blocked canary rollback',
+      state: 'stopped',
+      due_at: '2026-01-01T00:00:00Z',
     });
     await board.act(tokA, 'write_card', {
       project: 'web',
@@ -307,27 +316,99 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     assert.ok(dsAndThemeCheck.badgeOkContrast >= 4.5, `expected .badge.ok contrast >= 4.5, got ${dsAndThemeCheck.badgeOkContrast}`);
     assert.ok(dsAndThemeCheck.priContrast >= 4.5, `expected .pri-btn contrast >= 4.5, got ${dsAndThemeCheck.priContrast}`);
 
-    // Verify auto light, auto dark, and OS-dark + manual data-theme="light" (zero OS-dark override leak).
+    // Verify auto light, auto dark, OS-dark + manual light, and OS-light + manual dark
+    // including real rendered overdue chips on tinted you/stopped cards and .pri-btn / .badge.ok contrast >= 4.5.
+    const measureThemeContrast = async () => cdp.evalJs(`(() => {
+      const parseColor = (str) => {
+        const s = String(str || '').trim();
+        const srgb = /^color\\(srgb\\s+([\\d.]+)\\s+([\\d.]+)\\s+([\\d.]+)(?:\\s*\\/\\s*([\\d.]+))?\\)$/.exec(s);
+        if (srgb) {
+          return {
+            r: Number(srgb[1]) * 255,
+            g: Number(srgb[2]) * 255,
+            b: Number(srgb[3]) * 255,
+            a: srgb[4] !== undefined ? Number(srgb[4]) : 1,
+          };
+        }
+        const m = /^rgba?\\(([^)]+)\\)$/.exec(s);
+        if (!m) throw new Error('Unsupported computed color: ' + s);
+        const p = m[1].split(/[,/\\s]+/).filter(Boolean).map(Number);
+        return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 };
+      };
+      const blend = (fg, bg) => ({
+        r: fg.r * fg.a + bg.r * (1 - fg.a),
+        g: fg.g * fg.a + bg.g * (1 - fg.a),
+        b: fg.b * fg.a + bg.b * (1 - fg.a),
+        a: 1,
+      });
+      const effectiveBg = (el) => {
+        const layers = [];
+        for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+          const c = parseColor(getComputedStyle(cur).backgroundColor);
+          if (c.a > 0) layers.push(c);
+          if (c.a >= 1) break;
+        }
+        let acc = { r: 255, g: 255, b: 255, a: 1 };
+        for (let i = layers.length - 1; i >= 0; i -= 1) acc = blend(layers[i], acc);
+        return acc;
+      };
+      const lum = ({ r, g, b }) => {
+        const c = (v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
+        return 0.2126 * c(r) + 0.7152 * c(g) + 0.0722 * c(b);
+      };
+      const contrast = (el) => {
+        const bg = effectiveBg(el);
+        const fg = blend(parseColor(getComputedStyle(el).color), bg);
+        const la = lum(fg);
+        const lb = lum(bg);
+        return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+      };
+      const youChip = document.querySelector('[data-card="backend/ship-v2"] .due-chip.overdue');
+      const stopChip = document.querySelector('[data-card="backend/blocked-deploy"] .due-chip.overdue');
+      const priBtn = document.querySelector('.pri-btn');
+      return {
+        bg: getComputedStyle(document.body).backgroundColor,
+        color: getComputedStyle(document.body).color,
+        card: getComputedStyle(document.querySelector('.calm-list')).backgroundColor,
+        youOverdueContrast: youChip ? contrast(youChip) : 0,
+        stopOverdueContrast: stopChip ? contrast(stopChip) : 0,
+        priContrast: priBtn ? contrast(priBtn) : 0,
+      };
+    })()`);
+
     await cdp.evalJs(`document.documentElement.removeAttribute('data-theme')`);
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
-    const autoLight = await cdp.evalJs(`({ bg: getComputedStyle(document.body).backgroundColor, color: getComputedStyle(document.body).color })`);
+    const autoLight = await measureThemeContrast();
     assert.equal(autoLight.bg, 'rgb(242, 242, 247)');
     assert.equal(autoLight.color, 'rgb(0, 0, 0)');
+    assert.ok(autoLight.youOverdueContrast >= 4.5, `autoLight you overdue ${autoLight.youOverdueContrast}`);
+    assert.ok(autoLight.stopOverdueContrast >= 4.5, `autoLight stop overdue ${autoLight.stopOverdueContrast}`);
+    assert.ok(autoLight.priContrast >= 4.5, `autoLight pri ${autoLight.priContrast}`);
 
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
-    const autoDark = await cdp.evalJs(`({ bg: getComputedStyle(document.body).backgroundColor, color: getComputedStyle(document.body).color })`);
+    const autoDark = await measureThemeContrast();
     assert.equal(autoDark.bg, 'rgb(0, 0, 0)');
     assert.equal(autoDark.color, 'rgb(255, 255, 255)');
+    assert.ok(autoDark.youOverdueContrast >= 4.5, `autoDark you overdue ${autoDark.youOverdueContrast}`);
+    assert.ok(autoDark.stopOverdueContrast >= 4.5, `autoDark stop overdue ${autoDark.stopOverdueContrast}`);
+    assert.ok(autoDark.priContrast >= 4.5, `autoDark pri ${autoDark.priContrast}`);
 
     await cdp.evalJs(`document.documentElement.setAttribute('data-theme', 'light')`);
-    const osDarkManualLight = await cdp.evalJs(`({
-      bg: getComputedStyle(document.body).backgroundColor,
-      color: getComputedStyle(document.body).color,
-      card: getComputedStyle(document.querySelector('.calm-list')).backgroundColor,
-    })`);
+    const osDarkManualLight = await measureThemeContrast();
     assert.equal(osDarkManualLight.bg, 'rgb(242, 242, 247)');
     assert.equal(osDarkManualLight.color, 'rgb(0, 0, 0)');
     assert.equal(osDarkManualLight.card, 'rgb(255, 255, 255)');
+    assert.ok(osDarkManualLight.youOverdueContrast >= 4.5, `osDarkManualLight you overdue ${osDarkManualLight.youOverdueContrast}`);
+    assert.ok(osDarkManualLight.stopOverdueContrast >= 4.5, `osDarkManualLight stop overdue ${osDarkManualLight.stopOverdueContrast}`);
+
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+    await cdp.evalJs(`document.documentElement.setAttribute('data-theme', 'dark')`);
+    const osLightManualDark = await measureThemeContrast();
+    assert.equal(osLightManualDark.bg, 'rgb(0, 0, 0)');
+    assert.equal(osLightManualDark.color, 'rgb(255, 255, 255)');
+    assert.ok(osLightManualDark.youOverdueContrast >= 4.5, `osLightManualDark you overdue ${osLightManualDark.youOverdueContrast}`);
+    assert.ok(osLightManualDark.stopOverdueContrast >= 4.5, `osLightManualDark stop overdue ${osLightManualDark.stopOverdueContrast}`);
+
     await cdp.evalJs(`document.documentElement.removeAttribute('data-theme')`);
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
 
