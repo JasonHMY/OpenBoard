@@ -1161,8 +1161,11 @@ $('logout-side').addEventListener('click', doLogout);
 $('logout-top').addEventListener('click', doLogout);
 $('manage-projects').addEventListener('click', openProjectsDialog);
 // Task Composer ("New task" / POST /owner/task)
+// Explicit recipient state machine so background refreshes never silently substitute a disappeared agent.
 let composeSubmitting = false;
 let composeSelectedProject = '';
+let composeRecipient = '';
+let composeNeedsReconfirm = false;
 
 function setComposerLocked(locked) {
   $('compose-project').disabled = locked;
@@ -1176,27 +1179,43 @@ function setComposerLocked(locked) {
 function syncComposerAgents({ resetSelection = false } = {}) {
   const projSel = $('compose-project');
   const agSel = $('compose-agent');
-  const prevAgent = resetSelection ? '' : agSel.value;
+  if (resetSelection) {
+    composeRecipient = '';
+    composeNeedsReconfirm = false;
+  }
   const eligible = projSel.value ? eligibleAgentsForProject(projSel.value) : [];
+  if (composeRecipient && !eligible.some((a) => a.id === composeRecipient)) {
+    composeRecipient = '';
+    composeNeedsReconfirm = true;
+  }
   if (eligible.length === 0) {
     agSel.replaceChildren(h('option', { value: '' }, t('taskNoActiveAgent')));
     agSel.value = '';
     agSel.disabled = true;
     $('compose-send').disabled = true;
+    if (composeNeedsReconfirm) $('compose-err').textContent = t('newTaskAgentGoneErr');
     return;
   }
-  const prevStillValid = Boolean(prevAgent) && eligible.some((a) => a.id === prevAgent);
-  const prevDisappeared = Boolean(prevAgent) && !prevStillValid;
-  if (eligible.length === 1 && !prevDisappeared) {
-    agSel.replaceChildren(h('option', { value: eligible[0].id }, eligible[0].label || eligible[0].id));
-    agSel.value = eligible[0].id;
+  if (resetSelection && eligible.length === 1) {
+    composeRecipient = eligible[0].id;
+  }
+  if (composeRecipient && !composeNeedsReconfirm) {
+    if (eligible.length === 1) {
+      agSel.replaceChildren(h('option', { value: eligible[0].id }, eligible[0].label || eligible[0].id));
+    } else {
+      agSel.replaceChildren(
+        h('option', { value: '' }, t('newTaskPickAgent')),
+        ...eligible.map((a) => h('option', { value: a.id }, a.label || a.id)),
+      );
+    }
+    agSel.value = composeRecipient;
   } else {
     agSel.replaceChildren(
       h('option', { value: '' }, t('newTaskPickAgent')),
       ...eligible.map((a) => h('option', { value: a.id }, a.label || a.id)),
     );
-    agSel.value = prevStillValid ? prevAgent : '';
-    if (prevDisappeared) $('compose-err').textContent = t('newTaskAgentGoneErr');
+    agSel.value = '';
+    if (composeNeedsReconfirm) $('compose-err').textContent = t('newTaskAgentGoneErr');
   }
   agSel.disabled = composeSubmitting;
   $('compose-send').disabled = composeSubmitting;
@@ -1236,6 +1255,8 @@ function closeComposer(clearText = false) {
   if ($('compose-err')) $('compose-err').textContent = '';
   if (clearText && $('compose-text')) $('compose-text').value = '';
   composeSelectedProject = '';
+  composeRecipient = '';
+  composeNeedsReconfirm = false;
 }
 
 $('compose-toggle').addEventListener('click', openComposer);
@@ -1249,7 +1270,12 @@ $('compose-project').addEventListener('change', () => {
   syncComposerAgents({ resetSelection: true });
 });
 $('compose-agent').addEventListener('change', () => {
-  $('compose-err').textContent = '';
+  if (composeSubmitting) return;
+  composeRecipient = $('compose-agent').value;
+  if (composeRecipient) {
+    composeNeedsReconfirm = false;
+    $('compose-err').textContent = '';
+  }
 });
 $('compose-text').addEventListener('keydown', (ev) => {
   if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
@@ -1270,8 +1296,8 @@ $('compose-form').addEventListener('submit', async (ev) => {
     $('compose-err').textContent = t('taskNoActiveAgent');
     return;
   }
-  if (!agentId || !eligible.some((a) => a.id === agentId)) {
-    $('compose-err').textContent = t('newTaskPickAgentErr');
+  if (composeNeedsReconfirm || !agentId || agentId !== composeRecipient || !eligible.some((a) => a.id === agentId)) {
+    $('compose-err').textContent = composeNeedsReconfirm ? t('newTaskAgentGoneErr') : t('newTaskPickAgentErr');
     return;
   }
   composeSubmitting = true;

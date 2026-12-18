@@ -292,6 +292,64 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     assert.equal(stAfterTask.data.open_tasks.length, 1);
     assert.equal(stAfterTask.data.open_tasks[0].agent_id, 'bot-beta');
 
+    // (d) Recipient disappearance across TWO consecutive refreshes AND intermediate 0-agent state MUST NEVER auto-reassign!
+    await board.project('reconfirm-proj');
+    await board.addAgent('rc-a', { label: 'RC A', permissions: { v: 1, projects: ['reconfirm-proj'], actions: '*' } });
+    await board.addAgent('rc-b', { label: 'RC B', permissions: { v: 1, projects: ['reconfirm-proj'], actions: '*' } });
+    // Refresh board once so reconfirm-proj appears in the UI, then open composer and pick rc-a.
+    await cdp.evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }))`);
+    for (let i = 0; i < 40; i += 1) {
+      if (await cdp.evalJs(`document.body.textContent.includes('reconfirm-proj')`)) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    await cdp.evalJs(`(() => {
+      document.getElementById('compose-toggle').click();
+      const proj = document.getElementById('compose-project');
+      proj.value = 'reconfirm-proj';
+      proj.dispatchEvent(new Event('change'));
+      const ag = document.getElementById('compose-agent');
+      ag.value = 'rc-a';
+      ag.dispatchEvent(new Event('change'));
+      document.getElementById('compose-text').value = 'Wait for explicit reconfirm';
+      document.getElementById('compose-text').blur();
+    })()`);
+    // Revoke rc-a leaving only rc-b -> trigger Refresh #1 and Refresh #2 -> ag.value MUST STAY '' across both!
+    await board.admin('POST', '/admin/agents/rc-a/revoke', {});
+    const triggerRefresh = async (waitCheck) => {
+      await cdp.evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }))`);
+      for (let i = 0; i < 40; i += 1) {
+        if (await cdp.evalJs(waitCheck)) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    };
+    await triggerRefresh(`![...document.getElementById('compose-agent').options].some((o) => o.value === 'rc-a')`);
+    const afterR1 = await cdp.evalJs(`({ val: document.getElementById('compose-agent').value, err: document.getElementById('compose-err').textContent })`);
+    assert.equal(afterR1.val, '');
+    assert.ok(afterR1.err.length > 0);
+
+    // Refresh #2 (simulating 10s poll): MUST STILL keep '' and NOT auto-select rc-b!
+    await cdp.evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }))`);
+    await new Promise((r) => setTimeout(r, 250));
+    const afterR2 = await cdp.evalJs(`(() => {
+      const txt = document.getElementById('compose-text');
+      txt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
+      return { val: document.getElementById('compose-agent').value, open: !document.getElementById('compose-panel').hidden, posts: window.__taskPostCount };
+    })()`);
+    assert.equal(afterR2.val, '');
+    assert.equal(afterR2.open, true);
+    assert.equal(afterR2.posts, 1);
+
+    // Intermediate 0-agent state (revoke rc-b) -> then add rc-c -> MUST STILL keep '' until user explicitly picks rc-c!
+    await board.admin('POST', '/admin/agents/rc-b/revoke', {});
+    await cdp.evalJs(`document.getElementById('compose-text').blur()`);
+    await triggerRefresh(`document.getElementById('compose-agent').disabled === true`);
+    await board.addAgent('rc-c', { label: 'RC C', permissions: { v: 1, projects: ['reconfirm-proj'], actions: '*' } });
+    await triggerRefresh(`[...document.getElementById('compose-agent').options].some((o) => o.value === 'rc-c')`);
+    const afterZeroThenC = await cdp.evalJs(`({ val: document.getElementById('compose-agent').value, err: document.getElementById('compose-err').textContent })`);
+    assert.equal(afterZeroThenC.val, '');
+    assert.ok(afterZeroThenC.err.length > 0);
+    await cdp.evalJs(`document.getElementById('compose-cancel').click()`);
+
     // 3. Test Cmd+K palette (excludes hidden project cards!) & ? shortcuts sheet.
     await cdp.evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true }))`);
     assert.equal(await cdp.evalJs(`document.getElementById('cmdk-dialog').open`), true);
