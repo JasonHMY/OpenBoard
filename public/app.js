@@ -510,12 +510,15 @@ function renderChrome() {
       onclick: () => { ui.othersOpen = !ui.othersOpen; renderChrome(); },
     }, svgIcon('i-chev'), h('span', { text: `${t('othersGroup')} (${otherProjects.length})` }));
     const list = h('div', { class: 'pothers-list', hidden: !ui.othersOpen },
-      ...otherProjects.map((p) => h('button', {
-        type: 'button',
-        class: 'pj',
-        'aria-current': ui.view === 'board' && ui.project === p.name ? 'page' : 'false',
-        onclick: () => selectProject(p.name),
-      }, h('span', { class: 'pj-name', text: p.display_name || p.name }), renderBadges(projectCounts(p.name)))));
+      ...otherProjects.map((p) => {
+        const c = projectCounts(p.name);
+        return h('button', {
+          type: 'button',
+          class: 'pj',
+          'aria-current': ui.view === 'board' && ui.project === p.name ? 'page' : 'false',
+          onclick: () => selectProject(p.name),
+        }, h('span', { class: 'pj-name', text: p.display_name || p.name }), renderBadges(c), renderStackBar(c));
+      }));
     pothers.replaceChildren(toggle, list);
   } else {
     pothers.replaceChildren();
@@ -609,17 +612,21 @@ function renderStepsRing(steps) {
   track.setAttribute('cx', '9');
   track.setAttribute('cy', '9');
   track.setAttribute('r', String(r));
-  const arc = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-  arc.setAttribute('class', 'sr-f');
-  arc.setAttribute('cx', '9');
-  arc.setAttribute('cy', '9');
-  arc.setAttribute('r', String(r));
-  arc.setAttribute('transform', 'rotate(-90 9 9)');
-  arc.setAttribute('stroke-dasharray', `${filled.toFixed(2)} ${circ.toFixed(2)}`);
-  svg.append(track, arc);
+  svg.append(track);
+  if (doneCount > 0) {
+    const arc = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    arc.setAttribute('class', 'sr-f');
+    arc.setAttribute('cx', '9');
+    arc.setAttribute('cy', '9');
+    arc.setAttribute('r', String(r));
+    arc.setAttribute('transform', 'rotate(-90 9 9)');
+    arc.setAttribute('stroke-dasharray', `${filled.toFixed(2)} ${circ.toFixed(2)}`);
+    svg.append(arc);
+  }
   return h('span', { class: `steps-ring${isDone ? ' is-done' : hasStop ? ' is-stop' : ''}` },
     svg,
-    h('span', { class: 'num', text: `${doneCount}/${total}` }));
+    h('span', { class: 'num', text: `${doneCount}/${total}` }),
+    h('span', { class: 'sr-only', text: ` ${t('stepsLabel')}` }));
 }
 
 function renderStepsBox(steps) {
@@ -632,11 +639,14 @@ function renderStepsBox(steps) {
     h('div', { class: 'steps-row' },
       segBar,
       h('span', { class: `num steps-frac${allDone ? ' is-done' : ''}`, text: `${doneCount}/${steps.length}` }),
+      h('span', { class: 'sr-only', text: ` ${t('stepsLabel')}` }),
       activeStep ? h('span', { class: `steps-now${activeStep.status === 'stop' ? ' stop' : ''}`, text: activeStep.name }) : null),
     h('ul', { class: 'steps-list' }, ...steps.map((s) => {
       const iconId = s.status === 'done' ? 'i-step-done' : s.status === 'doing' ? 'i-step-doing' : s.status === 'stop' ? 'i-step-stop' : 'i-step-todo';
+      const statusText = t(`step_${s.status}`) || s.status;
       return h('li', { class: `step-row s-${s.status}` },
         svgIcon(iconId, `step-ic s-${s.status}`),
+        h('span', { class: 'sr-only', text: `${statusText}: ` }),
         h('span', { class: 'step-name', text: s.name }),
         s.total ? h('span', { class: 'num muted', text: `${s.done ?? 0}/${s.total}` }) : null,
         s.why ? h('span', { class: 'step-why', text: s.why }) : null);

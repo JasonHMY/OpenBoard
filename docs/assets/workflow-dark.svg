@@ -57,11 +57,11 @@
   <text x="80" y="245" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#F2F5FC">4. Doing</text>
   <text x="192" y="245" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#99A6BF">Active agent work with segmented step meters</text>
   <line x1="60" y1="256" x2="636" y2="256" stroke="#192235" stroke-width="1"/>
-  <circle cx="67" cy="271" r="4" fill="#A48AFB"/>
+  <circle cx="67" cy="271" r="4" fill="#9796FF"/>
   <text x="80" y="275" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#F2F5FC">5. Queued</text>
   <text x="192" y="275" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#99A6BF">Next-up cards waiting on dependencies or capacity</text>
   <line x1="60" y1="286" x2="636" y2="286" stroke="#192235" stroke-width="1"/>
-  <circle cx="67" cy="301" r="4" fill="#8E98AE"/>
+  <circle cx="67" cy="301" r="4" fill="#4FC6DC"/>
   <text x="80" y="305" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#F2F5FC">6. Waiting</text>
   <text x="192" y="305" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#99A6BF">Background follow-ups and answered cards awaiting pickup</text>
   <text x="48" y="336" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#99A6BF">To do and archived Done fold quietly below the active stream.</text>
@@ -90,7 +90,7 @@
 
   <!-- Agent B Write -->
   <rect x="940" y="184" width="208" height="48" rx="10" fill="#171F30" stroke="#192235"/>
-  <circle cx="956" cy="202" r="4" fill="#A48AFB"/>
+  <circle cx="956" cy="202" r="4" fill="#9796FF"/>
   <text x="968" y="206" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#F2F5FC">Agent B writes next</text>
   <text x="956" y="222" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10" fill="#99A6BF">--base "4.&lt;mac&gt;"</text>
 
