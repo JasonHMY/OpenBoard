@@ -134,11 +134,12 @@ function buildRichRenderer() {
 }
 
 function renderRichBody(text, updatedAt) {
-  const wrap = h('div', { class: 'rich' });
+  const wrap = h('div');
   const renderer = buildRichRenderer();
-  wrap.innerHTML = renderer.render(text, { at: updatedAt });
+  wrap.innerHTML = renderer.rich(text, null, { at: updatedAt, lead: true });
   hydrateMeters(wrap);
-  wrap.addEventListener('click', async (ev) => {
+  const el = wrap.firstElementChild || wrap;
+  el.addEventListener('click', async (ev) => {
     const btn = ev.target.closest?.('button[data-a="copycode"]');
     if (!btn) return;
     ev.stopPropagation();
@@ -154,7 +155,7 @@ function renderRichBody(text, updatedAt) {
       }, 1500);
     } catch { /* clipboard unavailable */ }
   });
-  return wrap;
+  return el;
 }
 
 // Owner session lives strictly in origin-bound localStorage (never in cookies).
@@ -204,6 +205,9 @@ function handleUnauthorized() {
   ui.data = null;
   ui.openTasks = [];
   closePreview();
+  closeComposer(true);
+  if ($('cmdk-dialog')?.open) $('cmdk-dialog').close();
+  if ($('shortcuts-dialog')?.open) $('shortcuts-dialog').close();
   render();
 }
 
@@ -398,17 +402,32 @@ function renderChrome() {
   $('logout-side').textContent = t('logout');
   $('logout-top').textContent = t('logout');
   $('manage-projects').textContent = t('manageProjects');
-  $('manage-projects-top').textContent = t('manageProjects');
+  $('cmdk-side').textContent = t('cmdkBtn');
+  $('cmdk-top').textContent = '⌘K';
   $('pv-ext').textContent = t('openInNewTab');
   $('pv-close').textContent = t('close');
+  $('compose-toggle').textContent = t('newTaskBtn');
+  $('compose-cancel').textContent = t('close');
+  $('compose-text').setAttribute('placeholder', t('newTaskPlaceholder'));
+  $('compose-hint').textContent = t('newTaskHint');
+  $('compose-send').textContent = t('send');
+  $('cmdk-label').textContent = t('cmdkBtn');
+  $('cmdk-input').setAttribute('placeholder', t('cmdkPlaceholder'));
+  $('cmdk-close').textContent = t('close');
+  $('shortcuts-title').textContent = t('shortcutsTitle');
+  $('shortcuts-close').textContent = t('close');
 
   const signedIn = Boolean(ui.data);
   $('shell').classList.toggle('signed-in', signedIn);
   $('shell').classList.toggle('side-folded', ui.sideFolded);
   $('side').hidden = !signedIn;
   $('logout-top').hidden = !signedIn;
-  $('manage-projects-top').hidden = !signedIn;
+  $('cmdk-top').hidden = !signedIn;
   $('mobile-nav').hidden = !signedIn;
+  const hasVisibleProjects = signedIn && (ui.data?.projects ?? []).some((p) => !p.hidden);
+  $('compose-dock').hidden = !hasVisibleProjects;
+  if (!hasVisibleProjects) closeComposer(false);
+  else if (!$('compose-panel').hidden) syncComposerControls();
 
   $('side-fold').setAttribute('aria-label', t('collapseSidebar'));
   $('side-fold').setAttribute('title', t('collapseSidebar'));
@@ -504,12 +523,15 @@ function renderChrome() {
       onclick: () => selectProject(p.name),
     }, p.display_name || p.name, renderBadges(projectCounts(p.name)))),
   );
-  $('mobile-views').replaceChildren(...views.map(([id, label, count]) => h('button', {
-    type: 'button',
-    class: 'mview',
-    'aria-selected': ui.view === id ? 'true' : 'false',
-    onclick: () => selectView(id),
-  }, count ? `${label} (${count})` : label)));
+  $('mobile-views').replaceChildren(
+    ...views.map(([id, label, count]) => h('button', {
+      type: 'button',
+      class: 'mview',
+      'aria-selected': ui.view === id ? 'true' : 'false',
+      onclick: () => selectView(id),
+    }, count ? `${label} (${count})` : label)),
+    h('button', { type: 'button', class: 'mview', onclick: openProjectsDialog }, t('manageProjects')),
+  );
 }
 
 function render() {
@@ -1138,13 +1160,318 @@ $('theme-top').addEventListener('click', cycleTheme);
 $('logout-side').addEventListener('click', doLogout);
 $('logout-top').addEventListener('click', doLogout);
 $('manage-projects').addEventListener('click', openProjectsDialog);
-$('manage-projects-top').addEventListener('click', openProjectsDialog);
+// Task Composer ("New task" / POST /owner/task)
+function syncComposerAgents() {
+  const projSel = $('compose-project');
+  const agSel = $('compose-agent');
+  const prevAgent = agSel.value;
+  const eligible = projSel.value ? eligibleAgentsForProject(projSel.value) : [];
+  if (eligible.length === 0) {
+    agSel.replaceChildren(h('option', { value: '' }, t('taskNoActiveAgent')));
+    agSel.disabled = true;
+    $('compose-send').disabled = true;
+    return;
+  }
+  agSel.disabled = false;
+  $('compose-send').disabled = false;
+  if (eligible.length === 1) {
+    agSel.replaceChildren(h('option', { value: eligible[0].id }, eligible[0].label || eligible[0].id));
+    agSel.value = eligible[0].id;
+    return;
+  }
+  agSel.replaceChildren(
+    h('option', { value: '' }, t('newTaskPickAgent')),
+    ...eligible.map((a) => h('option', { value: a.id }, a.label || a.id)),
+  );
+  agSel.value = eligible.some((a) => a.id === prevAgent) ? prevAgent : '';
+}
+
+function syncComposerControls() {
+  const visible = (ui.data?.projects ?? []).filter((p) => !p.hidden);
+  const projSel = $('compose-project');
+  const prevProj = projSel.value;
+  projSel.replaceChildren(...visible.map((p) => h('option', { value: p.name }, p.display_name || p.name)));
+  const preferred = visible.some((p) => p.name === prevProj)
+    ? prevProj
+    : (ui.project !== ALL_PROJECT && visible.some((p) => p.name === ui.project) ? ui.project : visible[0]?.name ?? '');
+  projSel.value = preferred;
+  syncComposerAgents();
+}
+
+function openComposer() {
+  if (!ui.data) return;
+  const visible = ui.data.projects.filter((p) => !p.hidden);
+  if (!visible.length) return;
+  $('compose-err').textContent = '';
+  syncComposerControls();
+  $('compose-panel').hidden = false;
+  $('compose-toggle').hidden = true;
+  $('compose-text').focus();
+}
+
+function closeComposer(clearText = false) {
+  const panel = $('compose-panel');
+  if (panel) panel.hidden = true;
+  const toggle = $('compose-toggle');
+  if (toggle) toggle.hidden = false;
+  if ($('compose-err')) $('compose-err').textContent = '';
+  if (clearText && $('compose-text')) $('compose-text').value = '';
+}
+
+$('compose-toggle').addEventListener('click', openComposer);
+$('compose-cancel').addEventListener('click', () => closeComposer(false));
+$('compose-project').addEventListener('change', () => {
+  $('compose-err').textContent = '';
+  syncComposerAgents();
+});
+$('compose-text').addEventListener('keydown', (ev) => {
+  if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
+    ev.preventDefault();
+    $('compose-form').requestSubmit();
+  }
+});
+$('compose-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  $('compose-err').textContent = '';
+  const project = $('compose-project').value;
+  const agentId = $('compose-agent').value;
+  const text = $('compose-text').value.trim();
+  if (!project || !text) return;
+  const eligible = eligibleAgentsForProject(project);
+  if (eligible.length > 1 && !agentId) {
+    $('compose-err').textContent = t('newTaskPickAgentErr');
+    return;
+  }
+  $('compose-send').disabled = true;
+  try {
+    const payload = { project, text, ...(agentId ? { agent_id: agentId } : {}) };
+    const r = await api('/owner/task', payload);
+    if (r.status === 401) {
+      handleUnauthorized();
+      return;
+    }
+    if (r.status === 200) {
+      closeComposer(true);
+      showToast(t('newTaskSent'));
+      await load({ forceRender: true });
+    } else {
+      $('compose-err').textContent = r.data.message || r.data.error || String(r.status);
+    }
+  } finally {
+    $('compose-send').disabled = false;
+  }
+});
+
+// Cmd+K Quick Jump Palette
+let cmdkItems = [];
+let cmdkActive = 0;
+
+function buildCmdkItems(query) {
+  const q = query.trim().toLowerCase();
+  const matches = (...parts) => !q || parts.some((s) => String(s ?? '').toLowerCase().includes(q));
+  const items = [];
+  const d = ui.data;
+  if (!d) return items;
+
+  const visible = d.projects.filter((p) => !p.hidden);
+  if (matches(t('allFocus'), 'all', 'focus')) {
+    items.push({ group: t('cmdkGroupProjects'), title: t('allFocus'), sub: '', run: () => selectProject(ALL_PROJECT) });
+  }
+  for (const p of visible) {
+    if (matches(p.name, p.display_name)) {
+      items.push({
+        group: t('cmdkGroupProjects'),
+        title: p.display_name || p.name,
+        sub: p.display_name ? p.name : '',
+        run: () => selectProject(p.name),
+      });
+    }
+  }
+  for (const c of d.cards) {
+    if (matches(c.title, c.key, c.project, projectLabel(c.project), c.state)) {
+      items.push({
+        group: t('cmdkGroupCards'),
+        title: c.title,
+        sub: `${projectLabel(c.project)} · ${t(`state_${c.state}`)}`,
+        run: () => {
+          ui.view = 'board';
+          ui.project = visible.some((p) => p.name === c.project) ? c.project : ALL_PROJECT;
+          if (c.state === 'done' && (!c.look || c.seen_at)) ui.doneOpen = true;
+          ui.collapsedYou.delete(cardId(c));
+          ui.openCards.add(cardId(c));
+          remember('wb-tab', 'board');
+          remember('wb-project', ui.project);
+          render();
+          document.querySelector(`[data-card="${CSS.escape(cardId(c))}"]`)?.scrollIntoView?.({ block: 'nearest' });
+        },
+      });
+    }
+  }
+  const actions = [
+    [t('newTaskBtn'), 'new task', () => openComposer()],
+    [t('tabQuestions'), 'inbox questions tasks', () => selectView('questions')],
+    [t('tabAgents'), 'agents', () => selectView('agents')],
+    [t('tabActivity'), 'activity audit', () => selectView('activity')],
+    [t('manageProjects'), 'projects settings', () => openProjectsDialog()],
+    [themeLabel(), 'theme light dark', () => cycleTheme()],
+    [t('language'), 'language chinese english', () => toggleLang()],
+  ];
+  for (const [title, kw, run] of actions) {
+    if (matches(title, kw)) items.push({ group: t('cmdkGroupActions'), title, sub: '', run });
+  }
+  return items.slice(0, 40);
+}
+
+function renderCmdkList() {
+  cmdkItems = buildCmdkItems($('cmdk-input').value);
+  if (cmdkActive >= cmdkItems.length) cmdkActive = Math.max(0, cmdkItems.length - 1);
+  const list = $('cmdk-list');
+  if (!cmdkItems.length) {
+    list.replaceChildren(h('p', { class: 'muted', text: t('cmdkEmpty') }));
+    return;
+  }
+  const nodes = [];
+  let lastGroup = null;
+  cmdkItems.forEach((item, idx) => {
+    if (item.group !== lastGroup) {
+      lastGroup = item.group;
+      nodes.push(h('div', { class: 'cmdk-group', text: item.group }));
+    }
+    nodes.push(h('button', {
+      type: 'button',
+      role: 'option',
+      class: idx === cmdkActive ? 'cmdk-item is-active' : 'cmdk-item',
+      onclick: () => {
+        closeCmdk();
+        item.run();
+      },
+    },
+    h('span', { class: 'cmdk-item-title', text: item.title }),
+    item.sub ? h('span', { class: 'cmdk-item-sub', text: item.sub }) : null));
+  });
+  list.replaceChildren(...nodes);
+}
+
+function openCmdk() {
+  if (!ui.data) return;
+  const dlg = $('cmdk-dialog');
+  $('cmdk-input').value = '';
+  cmdkActive = 0;
+  renderCmdkList();
+  if (typeof dlg.showModal === 'function') {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute('open', '');
+  }
+  $('cmdk-input').focus();
+}
+
+function closeCmdk() {
+  const dlg = $('cmdk-dialog');
+  if (typeof dlg.close === 'function') {
+    if (dlg.open) dlg.close();
+  } else {
+    dlg.removeAttribute('open');
+  }
+}
+
+$('cmdk-side').addEventListener('click', openCmdk);
+$('cmdk-top').addEventListener('click', openCmdk);
+$('cmdk-close').addEventListener('click', closeCmdk);
+$('cmdk-input').addEventListener('input', () => {
+  cmdkActive = 0;
+  renderCmdkList();
+});
+$('cmdk-input').addEventListener('keydown', (ev) => {
+  if (ev.key === 'ArrowDown') {
+    ev.preventDefault();
+    if (cmdkItems.length) {
+      cmdkActive = (cmdkActive + 1) % cmdkItems.length;
+      renderCmdkList();
+    }
+  } else if (ev.key === 'ArrowUp') {
+    ev.preventDefault();
+    if (cmdkItems.length) {
+      cmdkActive = (cmdkActive - 1 + cmdkItems.length) % cmdkItems.length;
+      renderCmdkList();
+    }
+  } else if (ev.key === 'Enter') {
+    ev.preventDefault();
+    const chosen = cmdkItems[cmdkActive];
+    if (chosen) {
+      closeCmdk();
+      chosen.run();
+    }
+  }
+});
+
+// Shortcuts Sheet
+function openShortcuts() {
+  const rows = [
+    ['⌘K / Ctrl+K', t('scCmdk')],
+    ['N', t('scNewTask')],
+    ['R', t('scRefresh')],
+    ['T', t('scTheme')],
+    ['Esc', t('scEsc')],
+    ['?', t('scHelp')],
+  ];
+  $('shortcuts-list').replaceChildren(...rows.map(([keys, desc]) => h('div', { class: 'sc-row' },
+    h('dt', {}, h('kbd', { text: keys })),
+    h('dd', { text: desc }))));
+  const dlg = $('shortcuts-dialog');
+  if (typeof dlg.showModal === 'function') {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute('open', '');
+  }
+}
+
+function closeShortcuts() {
+  const dlg = $('shortcuts-dialog');
+  if (typeof dlg.close === 'function') {
+    if (dlg.open) dlg.close();
+  } else {
+    dlg.removeAttribute('open');
+  }
+}
+
+$('shortcuts-side').addEventListener('click', openShortcuts);
+$('shortcuts-close').addEventListener('click', closeShortcuts);
+
 $('side-fold').addEventListener('click', toggleSidebar);
 $('side-rail').addEventListener('click', toggleSidebar);
 $('pv-close').addEventListener('click', closePreview);
 $('pv-scrim').addEventListener('click', closePreview);
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape' && !$('pv-drawer').hidden) closePreview();
+  if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
+    if (!ui.data) return;
+    ev.preventDefault();
+    if ($('cmdk-dialog').open) closeCmdk();
+    else openCmdk();
+    return;
+  }
+  if (ev.key === 'Escape') {
+    if (!$('pv-drawer').hidden) { closePreview(); return; }
+    if (!$('compose-panel').hidden) { closeComposer(false); return; }
+    return;
+  }
+  const tag = document.activeElement?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable) return;
+  if ($('projects-dialog').open || $('cmdk-dialog').open || $('shortcuts-dialog').open) return;
+  if (!ui.data || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+  if (ev.key === '?') {
+    ev.preventDefault();
+    openShortcuts();
+  } else if (ev.key.toLowerCase() === 'n') {
+    ev.preventDefault();
+    openComposer();
+  } else if (ev.key.toLowerCase() === 'r') {
+    ev.preventDefault();
+    load({ preservePages: true, forceRender: true });
+  } else if (ev.key.toLowerCase() === 't') {
+    ev.preventDefault();
+    cycleTheme();
+  }
 });
 
 await signInFromLink();

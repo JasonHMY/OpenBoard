@@ -62,10 +62,12 @@
         <nav class="vlist" id="vlist" aria-label="Views"></nav>
       </div>
       <div class="side-foot">
+        <button id="cmdk-side" type="button" class="foot-btn"></button>
         <button id="manage-projects" type="button" class="foot-btn"></button>
         <div class="foot-utils">
           <button id="theme-side" type="button" class="util-btn"></button>
           <button id="lang-side" type="button" class="util-btn"></button>
+          <button id="shortcuts-side" type="button" class="util-btn" aria-label="Shortcuts">?</button>
           <button id="logout-side" type="button" class="util-btn"></button>
         </div>
       </div>
@@ -80,7 +82,7 @@
           </div>
           <h1 class="view-title" id="view-title">Board</h1>
           <div class="top-actions">
-            <button id="manage-projects-top" type="button" class="util-btn mobile-only" hidden></button>
+            <button id="cmdk-top" type="button" class="util-btn" hidden></button>
             <button id="theme-top" type="button" class="util-btn"></button>
             <button id="lang-top" type="button" class="util-btn"></button>
             <button id="logout-top" type="button" class="util-btn" hidden></button>
@@ -117,6 +119,42 @@
       <p id="projects-err" class="form-err" role="alert"></p>
       <button id="projects-add-btn" type="submit" class="pri-btn"></button>
     </form>
+  </dialog>
+
+  <div class="compose-dock" id="compose-dock" hidden>
+    <div class="compose-panel" id="compose-panel" hidden>
+      <form id="compose-form" class="compose-form">
+        <div class="compose-bar">
+          <select id="compose-project" class="task-select" aria-label="Project"></select>
+          <select id="compose-agent" class="task-select" aria-label="Recipient"></select>
+          <button id="compose-cancel" type="button" class="util-btn"></button>
+        </div>
+        <textarea id="compose-text" rows="2" maxlength="4000"></textarea>
+        <p id="compose-err" class="form-err" role="alert"></p>
+        <div class="compose-actions">
+          <span id="compose-hint" class="muted compose-hint"></span>
+          <button id="compose-send" type="submit" class="pri-btn"></button>
+        </div>
+      </form>
+    </div>
+    <button id="compose-toggle" type="button" class="pri-btn compose-fab"></button>
+  </div>
+
+  <dialog id="cmdk-dialog" class="modal cmdk-modal" aria-labelledby="cmdk-label">
+    <div class="cmdk-head">
+      <label id="cmdk-label" for="cmdk-input" class="sr-only"></label>
+      <input id="cmdk-input" type="search" class="cmdk-input" autocomplete="off">
+      <button id="cmdk-close" type="button" class="util-btn"></button>
+    </div>
+    <div id="cmdk-list" class="cmdk-list" role="listbox"></div>
+  </dialog>
+
+  <dialog id="shortcuts-dialog" class="modal" aria-labelledby="shortcuts-title">
+    <div class="modal-head">
+      <h2 id="shortcuts-title"></h2>
+      <button id="shortcuts-close" type="button" class="util-btn"></button>
+    </div>
+    <dl id="shortcuts-list" class="shortcuts-list"></dl>
   </dialog>
 
   <div class="pv-scrim" id="pv-scrim" hidden></div>
