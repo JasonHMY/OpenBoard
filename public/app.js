@@ -361,7 +361,30 @@ function projectCounts(projectName) {
   const look = cards.filter((c) => c.state === 'done' && c.look && !c.seen_at).length;
   const stop = cards.filter((c) => c.state === 'stopped').length;
   const doing = cards.filter((c) => c.state === 'doing').length;
-  return { you, look, stop, doing };
+  const queued = cards.filter((c) => c.state === 'queued').length;
+  const waiting = cards.filter((c) => c.state === 'waiting').length;
+  const todo = cards.filter((c) => c.state === 'todo').length;
+  return { you, look, stop, doing, queued, waiting, todo };
+}
+
+function renderStackBar(counts) {
+  const segs = [
+    ['b-you', counts.you],
+    ['b-stop', counts.stop],
+    ['b-look', counts.look],
+    ['b-doing', counts.doing],
+    ['b-queued', counts.queued],
+    ['b-waiting', counts.waiting],
+    ['b-todo', counts.todo],
+  ].filter(([, n]) => n > 0);
+  if (!segs.length) return null;
+  const bar = h('span', { class: 'pj-stack', 'aria-hidden': 'true' });
+  for (const [cls, n] of segs) {
+    const seg = h('i', { class: cls });
+    seg.style.flexGrow = String(n);
+    bar.append(seg);
+  }
+  return bar;
 }
 
 function renderBadges(counts) {
@@ -458,19 +481,23 @@ function renderChrome() {
 
   // Desktop project list
   const plist = $('plist');
+  const allCounts = projectCounts(ALL_PROJECT);
   plist.replaceChildren(
     h('button', {
       type: 'button',
       class: 'pj',
       'aria-current': ui.view === 'board' && ui.project === ALL_PROJECT ? 'page' : 'false',
       onclick: () => selectProject(ALL_PROJECT),
-    }, h('span', { class: 'pj-name', text: t('allFocus') }), renderBadges(projectCounts(ALL_PROJECT))),
-    ...mainProjects.map((p) => h('button', {
-      type: 'button',
-      class: 'pj',
-      'aria-current': ui.view === 'board' && ui.project === p.name ? 'page' : 'false',
-      onclick: () => selectProject(p.name),
-    }, h('span', { class: 'pj-name', text: p.display_name || p.name }), renderBadges(projectCounts(p.name)))),
+    }, h('span', { class: 'pj-name', text: t('allFocus') }), renderBadges(allCounts), renderStackBar(allCounts)),
+    ...mainProjects.map((p) => {
+      const c = projectCounts(p.name);
+      return h('button', {
+        type: 'button',
+        class: 'pj',
+        'aria-current': ui.view === 'board' && ui.project === p.name ? 'page' : 'false',
+        onclick: () => selectProject(p.name),
+      }, h('span', { class: 'pj-name', text: p.display_name || p.name }), renderBadges(c), renderStackBar(c));
+    }),
   );
 
   // Collapsible Others group
@@ -566,21 +593,54 @@ function findCardQuestion(c) {
   )) ?? (ui.data?.questions ?? []).find((q) => q.project === c.project && q.key === c.key) ?? null;
 }
 
+function renderStepsRing(steps) {
+  const total = steps.length;
+  const doneCount = steps.filter((s) => s.status === 'done').length;
+  const hasStop = steps.some((s) => s.status === 'stop');
+  const isDone = doneCount === total;
+  const r = 6.5;
+  const circ = 2 * Math.PI * r;
+  const filled = total ? (doneCount / total) * circ : 0;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 18 18');
+  svg.setAttribute('aria-hidden', 'true');
+  const track = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  track.setAttribute('class', 'sr-t');
+  track.setAttribute('cx', '9');
+  track.setAttribute('cy', '9');
+  track.setAttribute('r', String(r));
+  const arc = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  arc.setAttribute('class', 'sr-f');
+  arc.setAttribute('cx', '9');
+  arc.setAttribute('cy', '9');
+  arc.setAttribute('r', String(r));
+  arc.setAttribute('transform', 'rotate(-90 9 9)');
+  arc.setAttribute('stroke-dasharray', `${filled.toFixed(2)} ${circ.toFixed(2)}`);
+  svg.append(track, arc);
+  return h('span', { class: `steps-ring${isDone ? ' is-done' : hasStop ? ' is-stop' : ''}` },
+    svg,
+    h('span', { class: 'num', text: `${doneCount}/${total}` }));
+}
+
 function renderStepsBox(steps) {
   const doneCount = steps.filter((s) => s.status === 'done').length;
-  const pct = Math.round((doneCount / steps.length) * 100);
-  const meter = h('div', { class: 'meter' }, h('i', { class: doneCount === steps.length ? 'used is-done' : 'used', 'data-wb-pct': String(pct) }));
-  hydrateMeters(meter);
+  const allDone = doneCount === steps.length;
+  const activeStep = steps.find((s) => s.status === 'stop') ?? steps.find((s) => s.status === 'doing') ?? null;
+  const segBar = h('div', { class: 'steps-segs', 'aria-hidden': 'true' },
+    ...steps.map((s) => h('span', { class: `steps-seg s-${s.status}` })));
   return h('div', { class: 'steps-box' },
-    h('div', { class: 'steps-head' },
-      h('span', { text: t('stepsLabel') }),
-      h('span', { class: 'num', text: `${doneCount}/${steps.length}` })),
-    meter,
-    h('ul', { class: 'steps-list' }, ...steps.map((s) => h('li', { class: `step-row s-${s.status}` },
-      h('span', { class: `step-dot s-${s.status}`, title: t(`step_${s.status}`) }),
-      h('span', { class: 'step-name', text: s.name }),
-      s.total ? h('span', { class: 'num muted', text: `${s.done ?? 0}/${s.total}` }) : null,
-      s.why ? h('span', { class: 'step-why', text: s.why }) : null))));
+    h('div', { class: 'steps-row' },
+      segBar,
+      h('span', { class: `num steps-frac${allDone ? ' is-done' : ''}`, text: `${doneCount}/${steps.length}` }),
+      activeStep ? h('span', { class: `steps-now${activeStep.status === 'stop' ? ' stop' : ''}`, text: activeStep.name }) : null),
+    h('ul', { class: 'steps-list' }, ...steps.map((s) => {
+      const iconId = s.status === 'done' ? 'i-step-done' : s.status === 'doing' ? 'i-step-doing' : s.status === 'stop' ? 'i-step-stop' : 'i-step-todo';
+      return h('li', { class: `step-row s-${s.status}` },
+        svgIcon(iconId, `step-ic s-${s.status}`),
+        h('span', { class: 'step-name', text: s.name }),
+        s.total ? h('span', { class: 'num muted', text: `${s.done ?? 0}/${s.total}` }) : null,
+        s.why ? h('span', { class: 'step-why', text: s.why }) : null);
+    })));
 }
 
 function renderDecisionBox(c, q) {
@@ -733,11 +793,8 @@ function renderCard(c, { section, inCalm = false, showProject = false } = {}) {
   topActs.append(svgIcon('i-chev', 'card-chev'));
 
   const subRow = h('div', { class: 'card-sub-row' });
-  if (c.steps?.length) {
-    const doneSteps = c.steps.filter((s) => s.status === 'done').length;
-    subRow.append(h('span', { class: 'steps-chip' },
-      h('span', { class: 'num', text: `${doneSteps}/${c.steps.length}` }),
-      h('span', { text: t('stepsLabel') })));
+  if (c.steps?.length && !isOpen) {
+    subRow.append(renderStepsRing(c.steps));
   }
   if (Number.isFinite(dueMs)) {
     subRow.append(h('span', {

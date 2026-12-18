@@ -1,1 +1,2 @@
 - Added: GitHub README showcase with theme-adaptive desktop/mobile screenshots, feature spotlight visuals, and architecture/workflow diagrams.
+- Changed: Refined Focus UI styling with borderless tinted priority cards, sidebar project status stack bars, segmented step progress bars, circular step rings, and faded mobile navigation tabs.

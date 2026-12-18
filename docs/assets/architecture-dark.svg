@@ -1,115 +1,180 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 430" width="1200" height="430" role="img" aria-label="OpenBoard architecture diagram">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 470" width="1200" height="470" role="img" aria-label="OpenBoard architecture diagram">
   <defs>
-    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#6E85AD"/>
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0A0E18"/>
+      <stop offset="100%" stop-color="#070A12"/>
+    </linearGradient>
+    <radialGradient id="hub-glow" cx="59%" cy="54%" r="36%">
+      <stop offset="0%" stop-color="#2B83FF" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#2B83FF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="card-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#131927"/>
+      <stop offset="100%" stop-color="#0F1521"/>
+    </linearGradient>
+    <linearGradient id="hub-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#11223E"/>
+      <stop offset="100%" stop-color="#0C172B"/>
+    </linearGradient>
+    <linearGradient id="brand-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1A75FF"/>
+      <stop offset="100%" stop-color="#092154"/>
+    </linearGradient>
+    <pattern id="dot-grid" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="11" cy="11" r="1" fill="#A8C1F0" fill-opacity="0.08"/>
+    </pattern>
+    <filter id="soft-shadow" x="-8%" y="-8%" width="116%" height="120%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#6A82AB"/>
     </marker>
-    <marker id="arr-acc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <marker id="arr-acc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
       <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#4DA6FF"/>
     </marker>
   </defs>
 
-  <rect x="0.5" y="0.5" width="1199" height="429" rx="18" fill="#090C14" stroke="#1F293D"/>
+  <!-- Canvas + subtle dot grid + hub radial light -->
+  <rect x="0.5" y="0.5" width="1199" height="469" rx="20" fill="url(#bg-grad)" stroke="#202B40"/>
+  <rect x="1" y="1" width="1198" height="468" rx="19.5" fill="url(#dot-grid)"/>
+  <rect x="1" y="1" width="1198" height="468" rx="19.5" fill="url(#hub-glow)"/>
 
-  <!-- Header -->
-  <text x="32" y="40" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#F2F5FC">OpenBoard Architecture</text>
-  <text x="234" y="40" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9AA7C0">Local-first control plane connecting coding agents to one human decision inbox</text>
+  <!-- Top Header -->
+  <rect x="30" y="24" width="28" height="28" rx="7" fill="url(#brand-grad)"/>
+  <rect x="37" y="30" width="4.5" height="16" rx="2" fill="#FFFFFF"/>
+  <rect x="44" y="30" width="7" height="7" rx="2" fill="#7AC0FF"/>
+  <rect x="44" y="39" width="7" height="7" rx="2" fill="#FFFFFF"/>
+  <text x="68" y="40" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#F2F5FC">OpenBoard Architecture</text>
+  <text x="68" y="57" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#99A6BF">Local-first control plane connecting AI coding agents to one human decision inbox</text>
+
+  <rect x="960" y="26" width="210" height="26" rx="13" fill="#131927" stroke="#202B40"/>
+  <circle cx="976" cy="39" r="4" fill="#30D158"/>
+  <text x="988" y="43" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#99A6BF">127.0.0.1 / ZERO TELEMETRY</text>
+
+  <!-- Flow Connectors -->
+  <line x1="264" y1="256" x2="310" y2="256" stroke="#6A82AB" stroke-width="2" marker-start="url(#arr)" marker-end="url(#arr)"/>
+  <line x1="528" y1="256" x2="574" y2="256" stroke="#4DA6FF" stroke-width="2.2" marker-start="url(#arr-acc)" marker-end="url(#arr-acc)"/>
+  <line x1="860" y1="173" x2="910" y2="173" stroke="#4DA6FF" stroke-width="2.2" marker-start="url(#arr-acc)" marker-end="url(#arr-acc)"/>
+  <line x1="860" y1="358" x2="910" y2="358" stroke="#6A82AB" stroke-width="1.9" stroke-dasharray="5 4" marker-end="url(#arr)"/>
 
   <!-- Column 1: AI Coding Agents -->
-  <rect x="32" y="64" width="236" height="334" rx="14" fill="#121724" stroke="#1F293D"/>
-  <text x="50" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8" fill="#9AA7C0">AI CODING AGENTS</text>
-  <rect x="50" y="108" width="200" height="42" rx="9" fill="#171E2E" stroke="#1F293D"/>
-  <circle cx="68" cy="129" r="5" fill="#4DA6FF"/>
-  <text x="82" y="126" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#F2F5FC">Claude Code</text>
-  <text x="82" y="142" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10.5" fill="#9AA7C0">--preset claude-code</text>
+  <g filter="url(#soft-shadow)">
+    <rect x="30" y="80" width="232" height="356" rx="16" fill="url(#card-grad)" stroke="#202B40"/>
+  </g>
+  <text x="48" y="108" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.9" fill="#99A6BF">AI CODING AGENTS</text>
 
-  <rect x="50" y="160" width="200" height="42" rx="9" fill="#171E2E" stroke="#1F293D"/>
-  <circle cx="68" cy="181" r="5" fill="#3CCB7F"/>
-  <text x="82" y="178" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#F2F5FC">Codex CLI</text>
-  <text x="82" y="194" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10.5" fill="#9AA7C0">--preset codex</text>
+  <rect x="48" y="122" width="196" height="46" rx="10" fill="#171F30" stroke="#192235"/>
+  <circle cx="66" cy="145" r="4.5" fill="#3B9BFF"/>
+  <text x="80" y="141" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#F2F5FC">Claude Code</text>
+  <text x="80" y="158" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10" fill="#99A6BF">--preset claude-code</text>
 
-  <rect x="50" y="212" width="200" height="42" rx="9" fill="#171E2E" stroke="#1F293D"/>
-  <circle cx="68" cy="233" r="5" fill="#A48AFB"/>
-  <text x="82" y="230" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#F2F5FC">T3 Code / OpenBot</text>
-  <text x="82" y="246" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10.5" fill="#9AA7C0">--preset t3 | openbot</text>
+  <rect x="48" y="176" width="196" height="46" rx="10" fill="#171F30" stroke="#192235"/>
+  <circle cx="66" cy="199" r="4.5" fill="#30D158"/>
+  <text x="80" y="195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#F2F5FC">Codex CLI</text>
+  <text x="80" y="212" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10" fill="#99A6BF">--preset codex</text>
 
-  <rect x="50" y="264" width="200" height="42" rx="9" fill="#171E2E" stroke="#1F293D"/>
-  <circle cx="68" cy="285" r="5" fill="#F79009"/>
-  <text x="82" y="282" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#F2F5FC">Any Custom Agent</text>
-  <text x="82" y="298" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10.5" fill="#9AA7C0">HTTP JSON or MCP</text>
+  <rect x="48" y="230" width="196" height="46" rx="10" fill="#171F30" stroke="#192235"/>
+  <circle cx="66" cy="253" r="4.5" fill="#A48AFB"/>
+  <text x="80" y="249" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#F2F5FC">T3 Code / OpenBot</text>
+  <text x="80" y="266" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10" fill="#99A6BF">--preset t3 | openbot</text>
 
-  <rect x="50" y="322" width="200" height="58" rx="9" fill="#1B2336"/>
-  <text x="62" y="344" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#C4D0E6">Per-agent isolation</text>
-  <text x="62" y="362" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#9AA7C0">0600 token + reversible manifest</text>
+  <rect x="48" y="284" width="196" height="46" rx="10" fill="#171F30" stroke="#192235"/>
+  <circle cx="66" cy="307" r="4.5" fill="#FF9F0A"/>
+  <text x="80" y="303" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#F2F5FC">Any Custom Agent</text>
+  <text x="80" y="320" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10" fill="#99A6BF">HTTP JSON or MCP</text>
 
-  <!-- Arrow Col 1 -> Col 2 -->
-  <line x1="268" y1="231" x2="314" y2="231" stroke="#6E85AD" stroke-width="2" marker-end="url(#arr)" marker-start="url(#arr)"/>
+  <rect x="48" y="348" width="196" height="68" rx="10" fill="#1B2438"/>
+  <text x="62" y="370" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#C4D1E8">Per-Agent Isolation</text>
+  <text x="62" y="388" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#99A6BF">0600 scoped bearer token</text>
+  <text x="62" y="404" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#99A6BF">Reversible manifest (Residue: 0)</text>
 
-  <!-- Column 2: 7 Actions / 3 Transports -->
-  <rect x="318" y="64" width="214" height="334" rx="14" fill="#121724" stroke="#1F293D"/>
-  <text x="336" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8" fill="#9AA7C0">3 TRANSPORTS / 7 ACTIONS</text>
+  <!-- Column 2: 3 Transports / 7 Actions -->
+  <g filter="url(#soft-shadow)">
+    <rect x="314" y="80" width="212" height="356" rx="16" fill="url(#card-grad)" stroke="#202B40"/>
+  </g>
+  <text x="332" y="108" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.9" fill="#99A6BF">3 TRANSPORTS / 7 ACTIONS</text>
 
-  <rect x="336" y="108" width="178" height="56" rx="9" fill="#102342" stroke="#2A5CAA"/>
-  <text x="348" y="131" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#4DA6FF">CLI</text>
-  <text x="348" y="150" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10" fill="#F2F5FC">./bin/board | openboard</text>
+  <!-- CLI Transport -->
+  <rect x="332" y="122" width="176" height="58" rx="10" fill="#12284B" stroke="#2E66BD"/>
+  <path d="M 345 138 L 350 142 L 345 146 M 353 146 L 359 146" fill="none" stroke="#4DA6FF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="366" y="146" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#4DA6FF">CLI Wrapper</text>
+  <text x="345" y="167" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10" fill="#F2F5FC">./bin/board | openboard</text>
 
-  <rect x="336" y="176" width="178" height="56" rx="9" fill="#171E2E" stroke="#1F293D"/>
-  <text x="350" y="199" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#F2F5FC">Plain JSON HTTP</text>
-  <text x="350" y="218" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="11" fill="#9AA7C0">POST /api/v1/&lt;action&gt;</text>
+  <!-- HTTP Transport -->
+  <rect x="332" y="190" width="176" height="58" rx="10" fill="#171F30" stroke="#192235"/>
+  <circle cx="351" cy="210" r="6" fill="none" stroke="#99A6BF" stroke-width="1.5"/>
+  <path d="M 345 210 H 357 M 351 204 C 354 207, 354 213, 351 216" fill="none" stroke="#99A6BF" stroke-width="1.3"/>
+  <text x="366" y="214" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#F2F5FC">JSON HTTP</text>
+  <text x="345" y="235" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10" fill="#99A6BF">POST /api/v1/&lt;action&gt;</text>
 
-  <rect x="336" y="244" width="178" height="56" rx="9" fill="#171E2E" stroke="#1F293D"/>
-  <text x="350" y="267" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#F2F5FC">Streamable MCP</text>
-  <text x="350" y="286" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="11" fill="#9AA7C0">POST /mcp (JSON-RPC)</text>
+  <!-- MCP Transport -->
+  <rect x="332" y="258" width="176" height="58" rx="10" fill="#171F30" stroke="#192235"/>
+  <circle cx="347" cy="278" r="2.5" fill="#A48AFB"/>
+  <circle cx="356" cy="273" r="2.2" fill="#A48AFB"/>
+  <circle cx="356" cy="283" r="2.2" fill="#A48AFB"/>
+  <path d="M 349 277 L 354 274 M 349 279 L 354 282" stroke="#A48AFB" stroke-width="1.3"/>
+  <text x="366" y="282" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#F2F5FC">Streamable MCP</text>
+  <text x="345" y="303" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10" fill="#99A6BF">POST /mcp (JSON-RPC)</text>
 
-  <text x="336" y="328" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10.5" fill="#9AA7C0">list_projects  list_cards</text>
-  <text x="336" y="346" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10.5" fill="#9AA7C0">read_card      write_card</text>
-  <text x="336" y="364" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10.5" fill="#9AA7C0">ask_owner      fetch_replies</text>
-  <text x="336" y="382" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10.5" fill="#9AA7C0">ack_replies</text>
+  <!-- 7 Actions Grid -->
+  <rect x="332" y="330" width="176" height="86" rx="10" fill="#1B2438"/>
+  <text x="344" y="350" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10" fill="#C4D1E8">list_projects  list_cards</text>
+  <text x="344" y="368" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10" fill="#C4D1E8">read_card      write_card</text>
+  <text x="344" y="386" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10" fill="#C4D1E8">ask_owner   fetch_replies</text>
+  <text x="344" y="404" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="10" fill="#C4D1E8">ack_replies</text>
 
-  <!-- Arrow Col 2 -> Col 3 -->
-  <line x1="532" y1="231" x2="578" y2="231" stroke="#4DA6FF" stroke-width="2" marker-end="url(#arr-acc)" marker-start="url(#arr-acc)"/>
+  <!-- Column 3: Hero OpenBoard Server Core -->
+  <g filter="url(#soft-shadow)">
+    <rect x="578" y="80" width="280" height="356" rx="16" fill="url(#hub-grad)" stroke="#3574D6" stroke-width="1.6"/>
+  </g>
+  <rect x="602" y="80" width="232" height="3.5" rx="1.75" fill="#4DA6FF"/>
+  <text x="598" y="108" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.9" fill="#4DA6FF">OPENBOARD SERVER CORE</text>
 
-  <!-- Column 3: OpenBoard Core -->
-  <rect x="582" y="64" width="276" height="334" rx="14" fill="#102342" stroke="#2A5CAA" stroke-width="1.5"/>
-  <text x="602" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8" fill="#4DA6FF">OPENBOARD SERVER (127.0.0.1)</text>
+  <!-- Core Engine Card -->
+  <rect x="596" y="122" width="244" height="74" rx="11" fill="#131927" stroke="#202B40"/>
+  <text x="612" y="146" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#F2F5FC">Node 24 Core Engine</text>
+  <text x="612" y="165" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#99A6BF">Zero frontend build | 1 prod dep (pg)</text>
+  <text x="612" y="182" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#99A6BF">Signed write_base + full audit log</text>
 
-  <rect x="602" y="108" width="236" height="68" rx="10" fill="#121724" stroke="#1F293D"/>
-  <text x="618" y="132" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#F2F5FC">Node 24 Core Engine</text>
-  <text x="618" y="150" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">No frontend build | 1 prod dep (pg)</text>
-  <text x="618" y="166" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">Optimistic write_base + full audit log</text>
+  <!-- Dual Storage Card -->
+  <rect x="596" y="208" width="244" height="98" rx="11" fill="#131927" stroke="#202B40"/>
+  <ellipse cx="620" cy="228" rx="7" ry="3" fill="none" stroke="#4DA6FF" stroke-width="1.5"/>
+  <path d="M 613 228 V 236 C 613 238, 627 238, 627 236 V 228" fill="none" stroke="#4DA6FF" stroke-width="1.5"/>
+  <text x="636" y="234" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#F2F5FC">Dual Storage Engines</text>
+  <rect x="612" y="246" width="212" height="23" rx="6" fill="#0E2B1E" stroke="#1E6B47"/>
+  <text x="622" y="261.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#5CE6A0">Local: Node 24 SQLite (WAL)</text>
+  <rect x="612" y="274" width="212" height="23" rx="6" fill="#1B2438"/>
+  <text x="622" y="289.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#C4D1E8">Server: Docker + PostgreSQL 17</text>
 
-  <rect x="602" y="190" width="236" height="84" rx="10" fill="#121724" stroke="#1F293D"/>
-  <text x="618" y="213" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#F2F5FC">Dual Storage Engines</text>
-  <rect x="618" y="224" width="204" height="20" rx="5" fill="#0B291C" stroke="#1C6B46"/>
-  <text x="626" y="238" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#5CE6A0">Local Mode: Node 24 SQLite (WAL)</text>
-  <rect x="618" y="248" width="204" height="20" rx="5" fill="#1B2336"/>
-  <text x="626" y="262" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#C4D0E6">Server Mode: Docker + PostgreSQL</text>
-
-  <rect x="602" y="288" width="236" height="92" rx="10" fill="#121724" stroke="#1F293D"/>
-  <text x="618" y="311" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#F2F5FC">Security Boundaries</text>
-  <text x="618" y="330" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#9AA7C0">- One-time #t= links (no cookie)</text>
-  <text x="618" y="348" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#9AA7C0">- Strict CSP + sandboxed drawer</text>
-  <text x="618" y="366" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#9AA7C0">- Kernel lock + zero-residue uninstall</text>
-
-  <!-- Arrows Col 3 -> Col 4 (Top and Bottom) -->
-  <path d="M 858 164 L 908 164" fill="none" stroke="#4DA6FF" stroke-width="2" marker-end="url(#arr-acc)" marker-start="url(#arr-acc)"/>
-  <path d="M 858 320 L 908 320" fill="none" stroke="#6E85AD" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arr)"/>
+  <!-- Security Boundaries Card -->
+  <rect x="596" y="318" width="244" height="100" rx="11" fill="#131927" stroke="#202B40"/>
+  <path d="M 620 331 L 627 334 V 339 C 627 343.5, 623.5 346.5, 620 348 C 616.5 346.5, 613 343.5, 613 339 V 334 Z" fill="none" stroke="#30D158" stroke-width="1.5" stroke-linejoin="round"/>
+  <text x="636" y="343" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#F2F5FC">Security Boundaries</text>
+  <text x="612" y="364" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#99A6BF">- One-time #t= links (no cookie)</text>
+  <text x="612" y="382" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#99A6BF">- Strict CSP + sandboxed drawer</text>
+  <text x="612" y="400" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#99A6BF">- SHA-256 tokens + kernel lock</text>
 
   <!-- Column 4 Top: Owner Focus UI -->
-  <rect x="912" y="64" width="256" height="176" rx="14" fill="#121724" stroke="#1F293D"/>
-  <text x="930" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8" fill="#4DA6FF">OWNER FOCUS UI</text>
-  <text x="930" y="118" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#F2F5FC">Desktop &amp; Mobile Web</text>
-  <text x="930" y="140" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">- Single-column priority stream</text>
-  <text x="930" y="159" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">- Inline Needs you replies &amp; options</text>
-  <text x="930" y="178" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">- Bottom Task Composer &amp; Cmd+K</text>
-  <text x="930" y="197" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">- Light / Dark | English / Chinese</text>
-  <text x="930" y="216" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">- Sandboxed Preview Drawer</text>
+  <g filter="url(#soft-shadow)">
+    <rect x="914" y="80" width="256" height="186" rx="16" fill="url(#card-grad)" stroke="#202B40"/>
+  </g>
+  <text x="932" y="108" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.9" fill="#4DA6FF">OWNER FOCUS UI</text>
+  <rect x="932" y="121" width="16" height="11" rx="2" fill="none" stroke="#4DA6FF" stroke-width="1.5"/>
+  <path d="M 936 135 H 944" stroke="#4DA6FF" stroke-width="1.5" stroke-linecap="round"/>
+  <text x="956" y="131" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#F2F5FC">Desktop &amp; Mobile Web</text>
+  <text x="932" y="156" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#99A6BF">- Single-column priority stream</text>
+  <text x="932" y="176" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#99A6BF">- Inline Needs you one-click replies</text>
+  <text x="932" y="196" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#99A6BF">- Task Composer &amp; Cmd+K quick jump</text>
+  <text x="932" y="216" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#99A6BF">- Light / Dark | English / Chinese</text>
+  <text x="932" y="236" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#99A6BF">- Opt-in sandboxed Preview Drawer</text>
 
   <!-- Column 4 Bottom: Optional Host Push Relay -->
-  <rect x="912" y="254" width="256" height="144" rx="14" fill="#121724" stroke="#1F293D" stroke-dasharray="5 3"/>
-  <text x="930" y="282" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8" fill="#9AA7C0">OPTIONAL PUSH WAKEUP</text>
-  <text x="930" y="306" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#F2F5FC">Host Push Relay</text>
-  <text x="930" y="328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">- Pull by default everywhere</text>
-  <text x="930" y="347" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">- Webhooks (opt HMAC), T3, OpenBot</text>
-  <text x="930" y="366" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">- Dual-layer SSRF + delivery permits</text>
-  <text x="930" y="385" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">- Crash-safe flock daemon</text>
+  <rect x="914" y="282" width="256" height="154" rx="16" fill="url(#card-grad)" stroke="#202B40" stroke-dasharray="6 4"/>
+  <text x="932" y="310" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.9" fill="#99A6BF">OPTIONAL PUSH WAKEUP</text>
+  <path d="M 940 321 L 934 331 H 940 L 938 339 L 946 328 H 940 Z" fill="#FF9F0A"/>
+  <text x="954" y="335" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#F2F5FC">Host Push Relay</text>
+  <text x="932" y="359" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#99A6BF">- Pull by default everywhere</text>
+  <text x="932" y="379" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#99A6BF">- Webhooks (opt HMAC), T3, OpenBot</text>
+  <text x="932" y="399" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#99A6BF">- Dual-layer SSRF + delivery permits</text>
+  <text x="932" y="419" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#99A6BF">- Crash-safe flock daemon</text>
 </svg>
