@@ -161,8 +161,8 @@ function readStrictPrivateJson(file, { maxBytes, allowMissing = false } = {}) {
     if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
       throw new RelayError('insecure_file', `${file} must be owned by the current user`);
     }
-    if ((st.mode & 0o077) !== 0) {
-      throw new RelayError('insecure_file', `${file} must have mode 0600 (no group/world permissions)`);
+    if ((st.mode & 0o777) !== 0o600) {
+      throw new RelayError('insecure_file', `${file} must have exact mode 0600`);
     }
     if (st.size > maxBytes) {
       throw new RelayError('file_too_large', `${file} exceeds maximum size of ${maxBytes} bytes`);
@@ -292,6 +292,27 @@ function canonicalJson(val) {
   if (Array.isArray(val)) return `[${val.map(canonicalJson).join(',')}]`;
   const keys = Object.keys(val).sort();
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(val[k])}`).join(',')}}`;
+}
+
+function targetConfigFingerprint(target) {
+  if (!target || typeof target !== 'object' || Array.isArray(target)) return null;
+  return sha256Hex(canonicalJson({
+    type: target.type ?? null,
+    url: target.url ?? null,
+    allow_local_http: target.allow_local_http === true,
+    command: target.command ?? null,
+    args: Array.isArray(target.args) ? target.args : [],
+    allowed_destinations: Array.isArray(target.allowed_destinations) ? [...target.allowed_destinations].sort() : null,
+  }));
+}
+
+function snapshotTargetsFingerprints(targetsMap) {
+  const out = {};
+  for (const [name, cfg] of Object.entries(targetsMap || {})) {
+    const fp = targetConfigFingerprint(cfg);
+    if (fp) out[name] = fp;
+  }
+  return out;
 }
 
 function validateWebhookUrlPreflight(target) {
@@ -518,6 +539,21 @@ async function deliverCommand({ target, payload }) {
   });
 }
 
+async function boardGet(baseUrl, apiPath, token) {
+  const res = await fetch(`${baseUrl.replace(/\/$/, '')}${apiPath}`, {
+    method: 'GET',
+    headers: { authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(15000),
+  });
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = {};
+  }
+  return { status: res.status, data };
+}
+
 async function boardPost(baseUrl, apiPath, token, body) {
   const res = await fetch(`${baseUrl.replace(/\/$/, '')}${apiPath}`, {
     method: 'POST',
@@ -548,11 +584,29 @@ async function completePendingAck({ home, state, item, baseUrl, token, hooks }) 
   if (hooks?.beforeAck) await hooks.beforeAck(item, receipt);
   const ackRes = await boardPost(baseUrl, '/api/v1/ack_replies', token, { receipts: [receipt] });
   if (ackRes.status === 401) return { outcome: 'revoked' };
-  if (ackRes.status === 200) {
-    item.status = `${ackStatus}_acked`;
-    item.updated_at = new Date().toISOString();
-    saveRelayState(home, state);
-    return { outcome: ackStatus };
+  if (ackRes.status === 200 && Array.isArray(ackRes.data?.receipts) && ackRes.data.receipts.length === 1) {
+    const rec = ackRes.data.receipts[0];
+    const recStatus = rec?.status;
+    if (recStatus === ackStatus) {
+      item.status = `${ackStatus}_acked`;
+      item.updated_at = new Date().toISOString();
+      saveRelayState(home, state);
+      return { outcome: ackStatus };
+    }
+    if (recStatus === 'withdrawn' || recStatus === 'not-found') {
+      item.status = 'skipped_terminal';
+      item.reason = recStatus;
+      item.updated_at = new Date().toISOString();
+      saveRelayState(home, state);
+      return { outcome: 'skipped' };
+    }
+    if (recStatus === 'delivered' || recStatus === 'checking' || recStatus === 'failed') {
+      item.status = 'skipped_terminal';
+      item.reason = `server_receipt_${recStatus}`;
+      item.updated_at = new Date().toISOString();
+      saveRelayState(home, state);
+      return { outcome: 'skipped' };
+    }
   }
   return { outcome: 'ack_deferred' };
 }
@@ -601,9 +655,23 @@ export async function runRelayOnce({
       else if (outcome === 'failed') summary.failed += 1;
       else if (outcome === 'revoked') summary.revoked += 1;
       else if (outcome === 'skipped') summary.skipped += 1;
+      else if (outcome === 'ack_deferred') summary.errors += 1;
     };
 
+    const currentTargetsSnapshot = snapshotTargetsFingerprints(targetsDoc.targets);
+
     for (const ag of activeAgents) {
+      // Verify token's server-authoritative agent identity BEFORE fetching, mutating state, or acking.
+      const me = await boardGet(baseUrl, '/api/v1/me', ag.token);
+      if (me.status === 401) {
+        summary.revoked += 1;
+        continue;
+      }
+      if (me.status !== 200 || typeof me.data?.agent?.id !== 'string' || me.data.agent.id !== ag.id) {
+        summary.errors += 1;
+        continue;
+      }
+
       const fetched = await boardPost(baseUrl, '/api/v1/fetch_replies', ag.token, { limit: 20 });
       if (fetched.status === 401) {
         summary.revoked += 1;
@@ -615,10 +683,15 @@ export async function runRelayOnce({
       }
       const instanceId = fetched.data.board_instance_id;
       const snapshotVersion = fetched.data.route_version;
+      if (typeof instanceId !== 'string' || !instanceId || !Number.isInteger(snapshotVersion) || snapshotVersion < 1) {
+        summary.errors += 1;
+        continue;
+      }
       const replies = Array.isArray(fetched.data.replies) ? fetched.data.replies : [];
 
-      // Persist newly fetched snapshot bindings BEFORE hooks/send so a crash + rebind + restart
-      // NEVER forgets the original route_version and NEVER silently redirects to a new target!
+      // Persist newly fetched snapshot bindings (route_version + host target config fingerprints)
+      // BEFORE hooks/send so a crash + rebind OR crash + relay-targets.json edit + restart
+      // NEVER forgets the original binding and NEVER silently redirects to a new destination!
       let stateDirty = false;
       for (const r of replies) {
         const replyIdStr = String(r.reply_id_str ?? r.reply_id);
@@ -629,6 +702,7 @@ export async function runRelayOnce({
             agent_id: ag.id,
             reply_id_str: replyIdStr,
             route_version: snapshotVersion,
+            fetched_targets_fps: { ...currentTargetsSnapshot },
             bound_target_fp: null,
             status: 'fetched',
             reason: '',
@@ -718,9 +792,25 @@ export async function runRelayOnce({
           continue;
         }
 
-        // Local host allowlist & preflight validation BEFORE marking 'sending'.
+        // Strictly verify ALL server-authoritative fields on the 200 permit response before acting.
+        const permitValid = Boolean(
+          permit.data &&
+          permit.data.permitted === true &&
+          typeof permit.data.agent_id === 'string' &&
+          permit.data.agent_id === ag.id &&
+          typeof permit.data.board_instance_id === 'string' &&
+          permit.data.board_instance_id === instanceId &&
+          String(permit.data.reply_id_str) === replyIdStr &&
+          permit.data.route_version === item.route_version,
+        );
+        if (!permitValid) {
+          summary.errors += 1;
+          break;
+        }
+
+        // Local host allowlist & preflight validation using the server-verified agent_id.
         const authTarget = resolveAuthorizedTarget(targetsDoc.targets, {
-          agentId: ag.id,
+          agentId: permit.data.agent_id,
           channel: permit.data.channel,
           route: permit.data.route,
         });
@@ -735,8 +825,17 @@ export async function runRelayOnce({
           continue;
         }
 
-        // Enforce immutable bound_target_fp: never silently redirect an already-bound item.
-        if (item.bound_target_fp && item.bound_target_fp !== authTarget.fingerprint) {
+        // Enforce immutable host target binding from initial fetch AND prior bound_target_fp:
+        // if the host target's URL, command, args, type, or destination allowlist changed after fetch
+        // (or if fetched_targets_fps is missing/corrupted), fail closed to checking with ZERO sends!
+        const currentTargetCfgFp = targetConfigFingerprint(authTarget.target);
+        const fetchedTargetCfgFp = item.fetched_targets_fps &&
+          typeof item.fetched_targets_fps === 'object' &&
+          Object.prototype.hasOwnProperty.call(item.fetched_targets_fps, authTarget.targetName)
+          ? item.fetched_targets_fps[authTarget.targetName]
+          : null;
+        if (!fetchedTargetCfgFp || fetchedTargetCfgFp !== currentTargetCfgFp ||
+            (item.bound_target_fp && item.bound_target_fp !== authTarget.fingerprint)) {
           item.status = 'checking_pending_ack';
           item.reason = 'target_binding_changed';
           item.updated_at = new Date().toISOString();
@@ -758,11 +857,11 @@ export async function runRelayOnce({
         const idempotencyKey = dedupKey;
         const payload = {
           board_instance_id: instanceId,
-          agent_id: ag.id,
+          agent_id: permit.data.agent_id,
           reply_id_str: replyIdStr,
           kind: r.kind || 'reply',
           project: r.project,
-          card_key: r.card_key || null,
+          card_key: r.key ?? r.card_key ?? null,
           question_id_str: r.question_id_str || null,
           text: r.text,
           destination: authTarget.destination,

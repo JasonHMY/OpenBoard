@@ -10,6 +10,7 @@ import { startBoard } from './helpers.js';
 import {
   acquireRelayLock,
   isAllowedUrlIp,
+  loadRelayState,
   loadRelayTargets,
   relayLockPath,
   relayStatePath,
@@ -107,11 +108,18 @@ describe('Batch 4A-2: Host relay engine (SSRF dual-layer, allowlists, snapshot-b
     }
   });
 
-  test('relay-targets.json rejects world/group-readable files, symlinks, missing allowed_destinations, and unauthorized agents', async (t) => {
+  test('relay-targets.json and relay-state.json enforce exact 0600 mode, reject symlinks, missing allowed_destinations, and unauthorized agents', async (t) => {
     const home = mkHome(t);
-    const badFile = writeTargets(home, { version: 1, targets: {} }, 0o644);
-    assert.throws(() => loadRelayTargets(home), /permissions|mode/i);
-    fs.unlinkSync(badFile);
+    for (const badMode of [0o400, 0o700, 0o644, 0o660]) {
+      const f = writeTargets(home, { version: 1, targets: {} }, badMode);
+      assert.throws(() => loadRelayTargets(home), /exact mode 0600/i, `targets should reject mode ${badMode.toString(8)}`);
+      fs.unlinkSync(f);
+      const sf = relayStatePath(home);
+      fs.writeFileSync(sf, '{"version":1,"items":{}}\n', { mode: badMode });
+      fs.chmodSync(sf, badMode);
+      assert.throws(() => loadRelayState(home), /exact mode 0600/i, `state should reject mode ${badMode.toString(8)}`);
+      fs.unlinkSync(sf);
+    }
 
     // Symlink must be refused via O_NOFOLLOW
     const real = path.join(home, 'real-targets.json');
@@ -536,5 +544,228 @@ setInterval(() => {}, 60000);`,
     const lock2 = acquireRelayLock(home);
     assert.equal(typeof lock2.release, 'function');
     lock2.release();
+  });
+
+  test('P1-1: host relay-targets.json edits after fetch + crash (same target name, URL/command/args changed) refuse silent redirect with 0 sends', async (t) => {
+    const home = mkHome(t);
+    const board = await startBoard();
+    t.after(() => board.close());
+    await board.project('app');
+    const owner = await board.owner();
+
+    const hookA = await startWebhookServer(t, (_req, res) => { res.writeHead(200); res.end('ok'); });
+    const hookB = await startWebhookServer(t, (_req, res) => { res.writeHead(200); res.end('ok'); });
+    const cmdLog = path.join(home, 'cmd-calls.jsonl');
+    const helperA = path.join(home, 'helper-a.mjs');
+    const helperB = path.join(home, 'helper-b.mjs');
+    for (const [f, tag] of [[helperA, 'A'], [helperB, 'B']]) {
+      fs.writeFileSync(
+        f,
+        `#!/usr/bin/env node\nimport fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(cmdLog)}, ${JSON.stringify(tag)} + ' ' + process.argv.slice(2).join(',') + '\\n');\n`,
+        { mode: 0o700 },
+      );
+    }
+
+    const tokWh = await board.addAgent('same-wh', { channel: 'push-webhook', route: { target: 'same-hook' } });
+    const tokCmd = await board.addAgent('same-cmd', { channel: 'push-t3', route: { target: 'same-t3', thread_id: 'th-1' } });
+    const tokArgs = await board.addAgent('same-args', { channel: 'push-t3', route: { target: 'same-t3-args', thread_id: 'th-1' } });
+
+    writeTargets(home, {
+      version: 1,
+      targets: {
+        'same-hook': { type: 'webhook', url: hookA.url, allow_local_http: true, allowed_agent_ids: ['same-wh'] },
+        'same-t3': { type: 't3', command: helperA, args: ['--v1'], allowed_agent_ids: ['same-cmd'], allowed_destinations: ['th-1'] },
+        'same-t3-args': { type: 't3', command: helperA, args: ['--v1'], allowed_agent_ids: ['same-args'], allowed_destinations: ['th-1'] },
+      },
+    });
+
+    const mWh = await owner('POST', '/owner/task', { project: 'app', agent_id: 'same-wh', text: 'Webhook before host edit' });
+    const mCmd = await owner('POST', '/owner/task', { project: 'app', agent_id: 'same-cmd', text: 'Cmd before host edit' });
+    const mArgs = await owner('POST', '/owner/task', { project: 'app', agent_id: 'same-args', text: 'Args before host edit' });
+
+    // Crash right after fetch_replies persists snapshot for each agent (server route_version stays 1!)
+    for (const ag of [{ id: 'same-wh', token: tokWh }, { id: 'same-cmd', token: tokCmd }, { id: 'same-args', token: tokArgs }]) {
+      await assert.rejects(
+        () => runRelayOnce({
+          home,
+          baseUrl: board.base,
+          agents: [ag],
+          hooks: { afterFetch: async () => { throw new Error('crash_after_fetch'); } },
+        }),
+        /crash_after_fetch/,
+      );
+    }
+
+    // Host admin mutates relay-targets.json under the SAME target names (URL A->B, command A->B, args --v1->--v2)
+    writeTargets(home, {
+      version: 1,
+      targets: {
+        'same-hook': { type: 'webhook', url: hookB.url, allow_local_http: true, allowed_agent_ids: ['same-wh'] },
+        'same-t3': { type: 't3', command: helperB, args: ['--v1'], allowed_agent_ids: ['same-cmd'], allowed_destinations: ['th-1'] },
+        'same-t3-args': { type: 't3', command: helperA, args: ['--v2'], allowed_agent_ids: ['same-args'], allowed_destinations: ['th-1'] },
+      },
+    });
+
+    // Restart -> ALL THREE must fail closed to checking (target_binding_changed) with ZERO sends to old or new targets!
+    const res = await runRelayOnce({
+      home,
+      baseUrl: board.base,
+      agents: [{ id: 'same-wh', token: tokWh }, { id: 'same-cmd', token: tokCmd }, { id: 'same-args', token: tokArgs }],
+    });
+    assert.equal(res.checking, 3);
+    assert.equal(res.delivered, 0);
+    assert.equal(hookA.hits.length, 0);
+    assert.equal(hookB.hits.length, 0);
+    assert.equal(fs.existsSync(cmdLog), false);
+
+    for (const id of [mWh.data.task_id_str, mCmd.data.task_id_str, mArgs.data.task_id_str]) {
+      const row = (await board.pool.query('select receipt, refusal from messages where id = $1::bigint', [id])).rows[0];
+      assert.equal(row.receipt, 'checking');
+      assert.equal(row.refusal, 'target_binding_changed');
+    }
+
+    // A brand-new message after the host edit delivers cleanly to hookB!
+    const mFresh = await owner('POST', '/owner/task', { project: 'app', agent_id: 'same-wh', text: 'Fresh after host edit' });
+    const resFresh = await runRelayOnce({ home, baseUrl: board.base, agents: [{ id: 'same-wh', token: tokWh }] });
+    assert.equal(resFresh.delivered, 1);
+    assert.equal(hookB.hits.length, 1);
+    assert.equal(hookB.hits[0].body.reply_id_str, mFresh.data.task_id_str);
+  });
+
+  test('P1-2 & P2-2 & P2-3: rejects mismatched token/permit identity, validates ack_replies receipt status, and preserves card_key', async (t) => {
+    const home = mkHome(t);
+    const board = await startBoard();
+    t.after(() => board.close());
+    await board.project('app');
+    const owner = await board.owner();
+    const hook = await startWebhookServer(t, (_req, res) => { res.writeHead(200); res.end('ok'); });
+
+    const tokA = await board.addAgent('agent-a', { channel: 'push-webhook', route: { target: 'only-a' } });
+    const tokB = await board.addAgent('agent-b', { channel: 'push-webhook', route: { target: 'only-a' } });
+    writeTargets(home, {
+      version: 1,
+      targets: {
+        'only-a': { type: 'webhook', url: hook.url, allow_local_http: true, allowed_agent_ids: ['agent-a'] },
+      },
+    });
+
+    // 1. P1-2: Local entry for 'agent-a' holds 'agent-b' token -> MUST NOT deliver or ack agent-b's task!
+    const mB = await owner('POST', '/owner/task', { project: 'app', agent_id: 'agent-b', text: 'Secret for B' });
+    const misRes = await runRelayOnce({ home, baseUrl: board.base, agents: [{ id: 'agent-a', token: tokB }] });
+    assert.equal(misRes.delivered, 0);
+    assert.equal(misRes.errors, 1);
+    assert.equal(hook.hits.length, 0);
+    const rowB = (await board.pool.query('select acked_at, receipt from messages where id = $1::bigint', [mB.data.task_id_str])).rows[0];
+    assert.equal(rowB.acked_at, null);
+    assert.equal(rowB.receipt, null);
+
+    // 2. P2-3: Card-linked reply preserves original card key in delivered payload.
+    const cardRes = await board.act(tokA, 'write_card', {
+      project: 'app',
+      key: 'card-42',
+      base: null,
+      state: 'you',
+      title: 'Need confirmation',
+      ask: 'Proceed?',
+    });
+    assert.equal(cardRes.status, 200);
+    const st = await owner('GET', '/owner/state');
+    const q = st.data.questions.find((x) => x.key === 'card-42');
+    assert.ok(q);
+    const rep = await owner('POST', '/owner/reply', { question_id: q.id_str ?? q.id, text: 'Yes proceed' });
+    assert.equal(rep.status, 200);
+    const cardDelivery = await runRelayOnce({ home, baseUrl: board.base, agents: [{ id: 'agent-a', token: tokA }] });
+    assert.equal(cardDelivery.delivered, 1);
+    assert.equal(hook.hits.length, 1);
+    assert.equal(hook.hits[0].body.card_key, 'card-42');
+
+    // 3. P1-2 & P2-2: Mock board server returning inconsistent permit fields AND abnormal ack_replies responses.
+    let permitOverride = null;
+    let ackOverride = null;
+    let ackCount = 0;
+    const mockBoard = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const ch of req) chunks.push(ch);
+      const sendJson = (code, obj) => {
+        res.writeHead(code, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(obj));
+      };
+      if (req.url === '/api/v1/me') return sendJson(200, { agent: { id: 'agent-a' } });
+      if (req.url === '/api/v1/fetch_replies') {
+        return sendJson(200, {
+          board_instance_id: 'inst-1',
+          route_version: 1,
+          route_bound_by: 'admin',
+          replies: [{ reply_id: 77, reply_id_str: '77', project: 'app', key: 'k1', kind: 'task', text: 'hi' }],
+        });
+      }
+      if (req.url === '/api/v1/delivery_permit') {
+        return sendJson(200, {
+          ok: true,
+          permitted: true,
+          board_instance_id: 'inst-1',
+          agent_id: 'agent-a',
+          reply_id_str: '77',
+          channel: 'push-webhook',
+          route: { target: 'only-a' },
+          route_version: 1,
+          ...permitOverride,
+        });
+      }
+      if (req.url === '/api/v1/ack_replies') {
+        ackCount += 1;
+        return sendJson(200, ackOverride);
+      }
+      return sendJson(404, {});
+    });
+    await new Promise((r) => mockBoard.listen(0, '127.0.0.1', r));
+    t.after(() => new Promise((r) => mockBoard.close(r)));
+    const mockBase = `http://127.0.0.1:${mockBoard.address().port}`;
+
+    // 3a. Inconsistent delivery_permit responses (wrong agent_id, board_instance_id, reply_id_str, route_version) -> 0 sends, 0 acks!
+    const hitsBefore = hook.hits.length;
+    for (const bad of [
+      { agent_id: 'agent-b' },
+      { board_instance_id: 'inst-other' },
+      { reply_id_str: '999' },
+      { route_version: 9 },
+    ]) {
+      const h2 = mkHome(t);
+      writeTargets(h2, { version: 1, targets: { 'only-a': { type: 'webhook', url: hook.url, allow_local_http: true, allowed_agent_ids: ['agent-a'] } } });
+      permitOverride = bad;
+      const out = await runRelayOnce({ home: h2, baseUrl: mockBase, agents: [{ id: 'agent-a', token: 'dummy' }] });
+      assert.equal(out.delivered, 0);
+      assert.equal(out.errors, 1);
+      assert.equal(hook.hits.length, hitsBefore);
+      assert.equal(ackCount, 0);
+    }
+
+    // 3b. P2-2: ack_replies returns malformed body -> keeps delivered_pending_ack (does NOT mark delivered_acked!).
+    permitOverride = null;
+    ackOverride = {};
+    const hMalformed = mkHome(t);
+    writeTargets(hMalformed, { version: 1, targets: { 'only-a': { type: 'webhook', url: hook.url, allow_local_http: true, allowed_agent_ids: ['agent-a'] } } });
+    const outMal = await runRelayOnce({ home: hMalformed, baseUrl: mockBase, agents: [{ id: 'agent-a', token: 'dummy' }] });
+    assert.equal(outMal.delivered, 0);
+    assert.equal(outMal.errors, 1);
+    assert.equal(loadRelayState(hMalformed).items['inst-1:agent-a:77'].status, 'delivered_pending_ack');
+
+    // 3c. P2-2: ack_replies returns withdrawn -> marks skipped_terminal (withdrawn), NOT delivered_acked!
+    ackOverride = { receipts: [{ reply_id: 77, status: 'withdrawn' }] };
+    const outWithdrawn = await runRelayOnce({ home: hMalformed, baseUrl: mockBase, agents: [{ id: 'agent-a', token: 'dummy' }] });
+    assert.equal(outWithdrawn.skipped, 1);
+    assert.equal(outWithdrawn.delivered, 0);
+    assert.equal(loadRelayState(hMalformed).items['inst-1:agent-a:77'].status, 'skipped_terminal');
+    assert.equal(loadRelayState(hMalformed).items['inst-1:agent-a:77'].reason, 'withdrawn');
+
+    // 3d. P2-2: ack_replies returns already-recorded different receipt ('failed') -> marks skipped_terminal!
+    const hDiff = mkHome(t);
+    writeTargets(hDiff, { version: 1, targets: { 'only-a': { type: 'webhook', url: hook.url, allow_local_http: true, allowed_agent_ids: ['agent-a'] } } });
+    ackOverride = { receipts: [{ reply_id: 77, status: 'failed' }] };
+    const outDiff = await runRelayOnce({ home: hDiff, baseUrl: mockBase, agents: [{ id: 'agent-a', token: 'dummy' }] });
+    assert.equal(outDiff.skipped, 1);
+    assert.equal(outDiff.delivered, 0);
+    assert.equal(loadRelayState(hDiff).items['inst-1:agent-a:77'].status, 'skipped_terminal');
+    assert.equal(loadRelayState(hDiff).items['inst-1:agent-a:77'].reason, 'server_receipt_failed');
   });
 });
