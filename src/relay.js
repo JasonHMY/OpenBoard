@@ -17,6 +17,7 @@ export const RELAY_STATE_VERSION = 1;
 export const RELAY_TARGETS_VERSION = 1;
 const MAX_TARGETS_BYTES = 1024 * 1024;
 const MAX_STATE_BYTES = 4 * 1024 * 1024;
+const MAX_STATE_WRITE_BYTES = MAX_STATE_BYTES - 64 * 1024;
 const MAX_STATE_ENTRIES = 5000;
 const DEFAULT_TIMEOUT_MS = 8000;
 const TERMINAL_STATUSES = new Set(['delivered_acked', 'checking_acked', 'failed_acked', 'skipped_terminal']);
@@ -174,7 +175,7 @@ function readStrictPrivateJson(file, { maxBytes, allowMissing = false } = {}) {
   }
 }
 
-function writeAtomicPrivateJson(file, data) {
+function writeAtomicPrivateJson(file, data, { compact = false } = {}) {
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
@@ -189,7 +190,8 @@ function writeAtomicPrivateJson(file, data) {
   const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0);
   const fd = fs.openSync(tmp, flags, 0o600);
   try {
-    const buf = Buffer.from(`${JSON.stringify(data, null, 2)}\n`, 'utf8');
+    const text = compact ? `${JSON.stringify(data)}\n` : `${JSON.stringify(data, null, 2)}\n`;
+    const buf = Buffer.from(text, 'utf8');
     fs.writeFileSync(fd, buf);
     fs.fchmodSync(fd, 0o600);
     fs.fsyncSync(fd);
@@ -210,25 +212,75 @@ export function loadRelayTargets(home) {
 
 export function loadRelayState(home) {
   const data = readStrictPrivateJson(relayStatePath(home), { maxBytes: MAX_STATE_BYTES, allowMissing: true });
-  if (data === null) return { version: RELAY_STATE_VERSION, items: {} };
+  if (data === null) return { version: RELAY_STATE_VERSION, snapshots: {}, items: {} };
   if (!data || typeof data !== 'object' || Array.isArray(data) || !data.items || typeof data.items !== 'object' || Array.isArray(data.items)) {
     throw new RelayError('invalid_state', 'relay-state.json must be { version: 1, items: { ... } }');
   }
-  return { version: RELAY_STATE_VERSION, items: data.items };
+  const snapshots = data.snapshots && typeof data.snapshots === 'object' && !Array.isArray(data.snapshots)
+    ? data.snapshots
+    : {};
+  return { version: RELAY_STATE_VERSION, snapshots, items: data.items };
 }
 
-export function saveRelayState(home, state) {
-  const entries = Object.entries(state.items || {});
-  if (entries.length > MAX_STATE_ENTRIES) {
-    const terminal = entries
-      .filter(([, v]) => TERMINAL_STATUSES.has(v?.status))
-      .sort((a, b) => String(a[1]?.updated_at || '').localeCompare(String(b[1]?.updated_at || '')));
-    const excess = entries.length - MAX_STATE_ENTRIES;
-    for (let i = 0; i < Math.min(excess, terminal.length); i += 1) {
-      delete state.items[terminal[i][0]];
+export function saveRelayState(home, state, { maxBytes = MAX_STATE_WRITE_BYTES } = {}) {
+  const items = state.items || {};
+  const snapshots = state.snapshots && typeof state.snapshots === 'object' && !Array.isArray(state.snapshots)
+    ? state.snapshots
+    : {};
+
+  // Strip fetch-time target snapshots from any item that has already moved past 'fetched',
+  // and GC snapshots not referenced by any live 'fetched' item.
+  const liveSnapIds = new Set();
+  for (const item of Object.values(items)) {
+    if (!item || typeof item !== 'object') continue;
+    if (item.status === 'fetched') {
+      if (typeof item.fetched_targets_snapshot_id === 'string' && item.fetched_targets_snapshot_id) {
+        liveSnapIds.add(item.fetched_targets_snapshot_id);
+      }
+    } else {
+      delete item.fetched_targets_snapshot_id;
+      delete item.fetched_targets_fps;
     }
   }
-  writeAtomicPrivateJson(relayStatePath(home), { version: RELAY_STATE_VERSION, items: state.items });
+  const prunedSnapshots = {};
+  for (const id of liveSnapIds) {
+    if (Object.prototype.hasOwnProperty.call(snapshots, id)) {
+      prunedSnapshots[id] = snapshots[id];
+    }
+  }
+  state.snapshots = prunedSnapshots;
+
+  const terminalSorted = () => Object.entries(items)
+    .filter(([, v]) => TERMINAL_STATUSES.has(v?.status))
+    .sort((a, b) => String(a[1]?.updated_at || '').localeCompare(String(b[1]?.updated_at || '')));
+
+  // 1. Cap total entries by evicting oldest terminal entries first.
+  const entriesCount = Object.keys(items).length;
+  if (entriesCount > MAX_STATE_ENTRIES) {
+    const terminal = terminalSorted();
+    const excess = entriesCount - MAX_STATE_ENTRIES;
+    for (let i = 0; i < Math.min(excess, terminal.length); i += 1) {
+      delete items[terminal[i][0]];
+    }
+  }
+
+  // 2. Enforce strict serialized byte budget below MAX_STATE_BYTES by evicting oldest terminal items,
+  //    always preserving non-terminal (fetched / sending / *_pending_ack) entries.
+  const payload = { version: RELAY_STATE_VERSION, snapshots: prunedSnapshots, items };
+  let serializedBytes = Buffer.byteLength(`${JSON.stringify(payload)}\n`, 'utf8');
+  if (serializedBytes > maxBytes) {
+    const terminal = terminalSorted();
+    let idx = 0;
+    while (serializedBytes > maxBytes && idx < terminal.length) {
+      const batchEnd = Math.min(terminal.length, idx + Math.max(1, Math.ceil((terminal.length - idx) / 4)));
+      for (; idx < batchEnd; idx += 1) {
+        delete items[terminal[idx][0]];
+      }
+      serializedBytes = Buffer.byteLength(`${JSON.stringify(payload)}\n`, 'utf8');
+    }
+  }
+
+  writeAtomicPrivateJson(relayStatePath(home), payload, { compact: true });
 }
 
 // Acquire an exclusive OS-level kernel flock owned directly by this Node process's file descriptor.
@@ -573,6 +625,12 @@ async function boardPost(baseUrl, apiPath, token, body) {
   return { status: res.status, data };
 }
 
+function matchesWireReplyId(wireId, replyIdStr) {
+  if (typeof wireId === 'string') return wireId === replyIdStr;
+  if (typeof wireId === 'number') return Number.isSafeInteger(wireId) && String(wireId) === replyIdStr;
+  return false;
+}
+
 async function completePendingAck({ home, state, item, baseUrl, token, hooks }) {
   const ackStatus = item.status === 'delivered_pending_ack'
     ? 'delivered'
@@ -586,7 +644,10 @@ async function completePendingAck({ home, state, item, baseUrl, token, hooks }) 
   if (ackRes.status === 401) return { outcome: 'revoked' };
   if (ackRes.status === 200 && Array.isArray(ackRes.data?.receipts) && ackRes.data.receipts.length === 1) {
     const rec = ackRes.data.receipts[0];
-    const recStatus = rec?.status;
+    if (!rec || !matchesWireReplyId(rec.reply_id, item.reply_id_str)) {
+      return { outcome: 'ack_deferred' };
+    }
+    const recStatus = rec.status;
     if (recStatus === ackStatus) {
       item.status = `${ackStatus}_acked`;
       item.updated_at = new Date().toISOString();
@@ -659,6 +720,7 @@ export async function runRelayOnce({
     };
 
     const currentTargetsSnapshot = snapshotTargetsFingerprints(targetsDoc.targets);
+    const currentTargetsSnapshotId = sha256Hex(canonicalJson(currentTargetsSnapshot));
 
     for (const ag of activeAgents) {
       // Verify token's server-authoritative agent identity BEFORE fetching, mutating state, or acking.
@@ -689,20 +751,21 @@ export async function runRelayOnce({
       }
       const replies = Array.isArray(fetched.data.replies) ? fetched.data.replies : [];
 
-      // Persist newly fetched snapshot bindings (route_version + host target config fingerprints)
+      // Persist newly fetched snapshot bindings (route_version + deduplicated snapshot ID in state.snapshots)
       // BEFORE hooks/send so a crash + rebind OR crash + relay-targets.json edit + restart
-      // NEVER forgets the original binding and NEVER silently redirects to a new destination!
+      // NEVER forgets the original binding, NEVER silently redirects, and never bloats relay-state.json!
       let stateDirty = false;
       for (const r of replies) {
         const replyIdStr = String(r.reply_id_str ?? r.reply_id);
         const dedupKey = `${instanceId}:${ag.id}:${replyIdStr}`;
         if (!state.items[dedupKey]) {
+          state.snapshots[currentTargetsSnapshotId] = currentTargetsSnapshot;
           state.items[dedupKey] = {
             board_instance_id: instanceId,
             agent_id: ag.id,
             reply_id_str: replyIdStr,
             route_version: snapshotVersion,
-            fetched_targets_fps: { ...currentTargetsSnapshot },
+            fetched_targets_snapshot_id: currentTargetsSnapshotId,
             bound_target_fp: null,
             status: 'fetched',
             reason: '',
@@ -800,7 +863,8 @@ export async function runRelayOnce({
           permit.data.agent_id === ag.id &&
           typeof permit.data.board_instance_id === 'string' &&
           permit.data.board_instance_id === instanceId &&
-          String(permit.data.reply_id_str) === replyIdStr &&
+          typeof permit.data.reply_id_str === 'string' &&
+          permit.data.reply_id_str === replyIdStr &&
           permit.data.route_version === item.route_version,
         );
         if (!permitValid) {
@@ -827,12 +891,16 @@ export async function runRelayOnce({
 
         // Enforce immutable host target binding from initial fetch AND prior bound_target_fp:
         // if the host target's URL, command, args, type, or destination allowlist changed after fetch
-        // (or if fetched_targets_fps is missing/corrupted), fail closed to checking with ZERO sends!
+        // (or if snapshot is missing/corrupted), fail closed to checking with ZERO sends!
         const currentTargetCfgFp = targetConfigFingerprint(authTarget.target);
-        const fetchedTargetCfgFp = item.fetched_targets_fps &&
-          typeof item.fetched_targets_fps === 'object' &&
-          Object.prototype.hasOwnProperty.call(item.fetched_targets_fps, authTarget.targetName)
-          ? item.fetched_targets_fps[authTarget.targetName]
+        const snapMap = typeof item.fetched_targets_snapshot_id === 'string' &&
+          Object.prototype.hasOwnProperty.call(state.snapshots, item.fetched_targets_snapshot_id)
+          ? state.snapshots[item.fetched_targets_snapshot_id]
+          : item.fetched_targets_fps;
+        const fetchedTargetCfgFp = snapMap &&
+          typeof snapMap === 'object' &&
+          Object.prototype.hasOwnProperty.call(snapMap, authTarget.targetName)
+          ? snapMap[authTarget.targetName]
           : null;
         if (!fetchedTargetCfgFp || fetchedTargetCfgFp !== currentTargetCfgFp ||
             (item.bound_target_fp && item.bound_target_fp !== authTarget.fingerprint)) {

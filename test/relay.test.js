@@ -16,6 +16,7 @@ import {
   relayStatePath,
   relayTargetsPath,
   runRelayOnce,
+  saveRelayState,
 } from '../src/relay.js';
 
 function mkHome(t) {
@@ -722,12 +723,14 @@ setInterval(() => {}, 60000);`,
     t.after(() => new Promise((r) => mockBoard.close(r)));
     const mockBase = `http://127.0.0.1:${mockBoard.address().port}`;
 
-    // 3a. Inconsistent delivery_permit responses (wrong agent_id, board_instance_id, reply_id_str, route_version) -> 0 sends, 0 acks!
+    // 3a. Inconsistent delivery_permit responses (wrong agent_id, board_instance_id, reply_id_str, non-string reply_id_str, route_version) -> 0 sends, 0 acks!
     const hitsBefore = hook.hits.length;
     for (const bad of [
       { agent_id: 'agent-b' },
       { board_instance_id: 'inst-other' },
       { reply_id_str: '999' },
+      { reply_id_str: 77 },
+      { reply_id_str: [77] },
       { route_version: 9 },
     ]) {
       const h2 = mkHome(t);
@@ -740,7 +743,7 @@ setInterval(() => {}, 60000);`,
       assert.equal(ackCount, 0);
     }
 
-    // 3b. P2-2: ack_replies returns malformed body -> keeps delivered_pending_ack (does NOT mark delivered_acked!).
+    // 3b. P2-2: ack_replies returns malformed body OR mismatched reply_id -> keeps delivered_pending_ack (does NOT mark delivered_acked!).
     permitOverride = null;
     ackOverride = {};
     const hMalformed = mkHome(t);
@@ -748,6 +751,13 @@ setInterval(() => {}, 60000);`,
     const outMal = await runRelayOnce({ home: hMalformed, baseUrl: mockBase, agents: [{ id: 'agent-a', token: 'dummy' }] });
     assert.equal(outMal.delivered, 0);
     assert.equal(outMal.errors, 1);
+    assert.equal(loadRelayState(hMalformed).items['inst-1:agent-a:77'].status, 'delivered_pending_ack');
+
+    // Wrong reply_id in ack_replies response -> STILL keeps delivered_pending_ack!
+    ackOverride = { receipts: [{ reply_id: 999, status: 'delivered' }] };
+    const outWrongId = await runRelayOnce({ home: hMalformed, baseUrl: mockBase, agents: [{ id: 'agent-a', token: 'dummy' }] });
+    assert.equal(outWrongId.delivered, 0);
+    assert.equal(outWrongId.errors, 1);
     assert.equal(loadRelayState(hMalformed).items['inst-1:agent-a:77'].status, 'delivered_pending_ack');
 
     // 3c. P2-2: ack_replies returns withdrawn -> marks skipped_terminal (withdrawn), NOT delivered_acked!
@@ -767,5 +777,71 @@ setInterval(() => {}, 60000);`,
     assert.equal(outDiff.delivered, 0);
     assert.equal(loadRelayState(hDiff).items['inst-1:agent-a:77'].status, 'skipped_terminal');
     assert.equal(loadRelayState(hDiff).items['inst-1:agent-a:77'].reason, 'server_receipt_failed');
+  });
+
+  test('state file strips snapshots from terminal items, GCs unused snapshots, and enforces byte budget across restarts', (t) => {
+    const home = mkHome(t);
+    const snapMap = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`target-${i}`, 'a'.repeat(64)]));
+    const liveSnapId = 'b'.repeat(64);
+    const orphanSnapId = 'c'.repeat(64);
+    const items = {};
+    for (let i = 1; i <= 4000; i += 1) {
+      items[`inst:agent:${i}`] = {
+        board_instance_id: 'inst',
+        agent_id: 'agent',
+        reply_id_str: String(i),
+        route_version: 1,
+        fetched_targets_snapshot_id: orphanSnapId,
+        fetched_targets_fps: { ...snapMap },
+        bound_target_fp: 'd'.repeat(64),
+        status: 'delivered_acked',
+        reason: '',
+        updated_at: `2026-12-18T00:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}.000Z`,
+      };
+    }
+    // Keep one live 'fetched' item referencing liveSnapId and one 'delivered_pending_ack' item.
+    items['inst:agent:active-fetched'] = {
+      board_instance_id: 'inst',
+      agent_id: 'agent',
+      reply_id_str: '90001',
+      route_version: 2,
+      fetched_targets_snapshot_id: liveSnapId,
+      bound_target_fp: null,
+      status: 'fetched',
+      reason: '',
+      updated_at: '2026-12-18T02:00:00.000Z',
+    };
+    items['inst:agent:active-pending'] = {
+      board_instance_id: 'inst',
+      agent_id: 'agent',
+      reply_id_str: '90002',
+      route_version: 2,
+      bound_target_fp: 'd'.repeat(64),
+      status: 'delivered_pending_ack',
+      reason: '',
+      updated_at: '2026-12-18T02:00:01.000Z',
+    };
+
+    saveRelayState(home, { version: 1, snapshots: { [liveSnapId]: snapMap, [orphanSnapId]: snapMap }, items });
+    const size1 = fs.statSync(relayStatePath(home)).size;
+    assert.ok(size1 < 4 * 1024 * 1024, `expected compact state < 4 MiB, got ${size1}`);
+    const loaded1 = loadRelayState(home);
+    assert.equal(Object.keys(loaded1.snapshots).length, 1);
+    assert.ok(loaded1.snapshots[liveSnapId]);
+    assert.equal(loaded1.snapshots[orphanSnapId], undefined);
+    assert.equal(loaded1.items['inst:agent:1'].fetched_targets_fps, undefined);
+    assert.equal(loaded1.items['inst:agent:1'].fetched_targets_snapshot_id, undefined);
+    assert.equal(loaded1.items['inst:agent:active-fetched'].fetched_targets_snapshot_id, liveSnapId);
+    assert.equal(loaded1.items['inst:agent:active-pending'].status, 'delivered_pending_ack');
+
+    // Enforce tight byte budget: evicts oldest terminal entries while preserving BOTH non-terminal items,
+    // and remains cleanly readable on next cycle!
+    saveRelayState(home, loaded1, { maxBytes: 120 * 1024 });
+    const size2 = fs.statSync(relayStatePath(home)).size;
+    assert.ok(size2 <= 120 * 1024, `expected <= 120 KiB after byte-budget eviction, got ${size2}`);
+    const loaded2 = loadRelayState(home);
+    assert.equal(loaded2.items['inst:agent:1'], undefined);
+    assert.equal(loaded2.items['inst:agent:active-fetched'].fetched_targets_snapshot_id, liveSnapId);
+    assert.equal(loaded2.items['inst:agent:active-pending'].status, 'delivered_pending_ack');
   });
 });
