@@ -72,8 +72,20 @@ function main() {
         return 0;
       }
       return fail(`fake docker: image ${rest[0]} is not faked`);
-    case 'ps':
-    case 'volume':
+    case 'ps': {
+      const f = rest.join(' ');
+      if (process.env.FAKE_DOCKER_LEGACY_CONTAINERS && f.includes('project=workboard-core')) {
+        return out(process.env.FAKE_DOCKER_LEGACY_CONTAINERS);
+      }
+      return 0;
+    }
+    case 'volume': {
+      const f = rest.join(' ');
+      if (process.env.FAKE_DOCKER_LEGACY_VOLUMES && (f.includes('workboard-core_db-data') || f.includes('project=workboard-core'))) {
+        return out(process.env.FAKE_DOCKER_LEGACY_VOLUMES);
+      }
+      return 0;
+    }
     case 'network':
       return 0;
     default:

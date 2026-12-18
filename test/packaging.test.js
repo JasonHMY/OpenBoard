@@ -25,7 +25,9 @@ describe('packaging', () => {
     const db = /image:\s*(postgres:\S+)/.exec(read('docker-compose.yml'))[1];
     const base = /^FROM\s+(\S+)/m.exec(read('Dockerfile'))[1];
     assert.deepEqual(listed.sort(), [db, base].sort());
+    assert.match(read('docker-compose.yml'), /^name:\s*\$\{COMPOSE_PROJECT_NAME:-openboard\}$/m);
     assert.match(read('docker-compose.yml'), /image: openboard-app:local/);
+    assert.match(read('docker-compose.yml'), /name:\s*\$\{BOARD_DB_VOLUME:\?/);
     assert.match(read('bin/board'), /app_image=openboard-app:local/);
   });
 

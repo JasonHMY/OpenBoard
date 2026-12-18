@@ -11,7 +11,8 @@ if [[ ${1:-} != detect ]]; then
   board_home=${BOARD_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/openboard}
 fi
 docker_bin=${BOARD_DOCKER:-docker}
-project=openboard
+legacy_project=workboard-core
+legacy_volume=workboard-core_db-data
 app_image=openboard-app:local
 # Images an install may pull. Keep in sync with docker-compose.yml and Dockerfile; test/packaging.test.js checks.
 pulled_images=(postgres:17-alpine node:24-bookworm-slim)
@@ -21,16 +22,60 @@ say() { printf '%s\n' "$*"; }
 die() { printf 'board: %s\n' "$*" >&2; exit 2; }
 inside() { [[ $1 == "$2" || $1 == "$2"/* ]]; }
 have_docker() { command -v "$docker_bin" >/dev/null 2>&1; }
-compose() { "$docker_bin" compose --project-directory "$root" -f "$root/docker-compose.yml" "$@"; }
+env_value() { if [[ -f $root/.env ]]; then sed -n "s/^$1=//p" "$root/.env" | tail -n 1; fi; }
+project=${COMPOSE_PROJECT_NAME:-$(env_value COMPOSE_PROJECT_NAME)}
+project=${project:-openboard}
+compose() { "$docker_bin" compose -p "$project" --project-directory "$root" -f "$root/docker-compose.yml" "$@"; }
+compose_version() { "$docker_bin" compose version --short; }
 have_node24() {
   command -v node >/dev/null 2>&1 &&
     node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' >/dev/null 2>&1
 }
 rootless() { "$docker_bin" info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; }
 random_secret() { head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n'; }
-env_value() { if [[ -f $root/.env ]]; then sed -n "s/^$1=//p" "$root/.env" | tail -n 1; fi; }
 port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 install_value() { if [[ -f $board_home/install.env ]]; then sed -n "s/^$1=//p" "$board_home/install.env" | tail -n 1; fi; }
+
+# Detects any pre-rename workboard-core install so setup, doctor, and uninstall fail closed
+# rather than silently starting an empty database or deleting untracked files.
+legacy_install_found() {
+  local legacy_home='' legacy_svc found=''
+  if [[ -n ${HOME:-} || -n ${XDG_CONFIG_HOME:-} ]]; then
+    legacy_home=${XDG_CONFIG_HOME:-${HOME:-}/.config}/$legacy_project
+  fi
+  if [[ -n $legacy_home && -e $legacy_home && $board_home != "$legacy_home" ]]; then
+    say "$legacy_home"
+    return 0
+  fi
+  if [[ -n ${BOARD_SERVICE_DIR:-} || -n ${HOME:-} ]]; then
+    for legacy_svc in \
+      "${BOARD_SERVICE_DIR:-${HOME:-}/Library/LaunchAgents}/io.$legacy_project.relay.plist" \
+      "${BOARD_SERVICE_DIR:-${HOME:-}/.config/systemd/user}/$legacy_project-relay.service"; do
+      if [[ -e $legacy_svc ]]; then
+        say "$legacy_svc"
+        return 0
+      fi
+    done
+  fi
+  if have_docker && [[ $project != "$legacy_project" ]]; then
+    found=$("$docker_bin" ps -aq --filter "label=com.docker.compose.project=$legacy_project" 2>/dev/null | head -n 1 || true)
+    if [[ -n $found ]]; then
+      say "Docker containers for project $legacy_project"
+      return 0
+    fi
+    found=$("$docker_bin" volume ls -q --filter "name=^${legacy_volume}$" 2>/dev/null | head -n 1 || true)
+    if [[ -n $found ]]; then
+      say "Docker volume $legacy_volume"
+      return 0
+    fi
+    found=$("$docker_bin" volume ls -q --filter "label=com.docker.compose.project=$legacy_project" 2>/dev/null | head -n 1 || true)
+    if [[ -n $found ]]; then
+      say "Docker volumes for project $legacy_project"
+      return 0
+    fi
+  fi
+  return 1
+}
 
 # Prints the checkout of an existing openboard compose project when it is not this one. The compose project
 # name is fixed, so a second checkout must not start, stop or delete the first one's containers and volumes.
@@ -69,7 +114,10 @@ run_cli() {
   inside "$root" "$HOME" || mounts+=(-v "$root:$root")
   inside "$board_home" "$HOME" || inside "$board_home" "$root" || mounts+=(-v "$board_home:$board_home")
   inside "$PWD" "$HOME" || inside "$PWD" "$root" || inside "$PWD" "$board_home" || mounts+=(-v "$PWD:$PWD")
-  compose run --rm --no-deps -T --user "$user" "${mounts[@]}" -w "$PWD" \
+  local db_vol
+  db_vol=${BOARD_DB_VOLUME:-$(env_value BOARD_DB_VOLUME)}
+  db_vol=${db_vol:-${project}_db-data}
+  BOARD_DB_VOLUME="$db_vol" compose run --rm --no-deps -T --user "$user" "${mounts[@]}" -w "$PWD" \
     -e HOME="$HOME" -e BOARD_ROOT="$root" -e BOARD_HOME="$board_home" -e BOARD_AGENT="${BOARD_AGENT:-}" \
     -e BOARD_MACHINE="$(uname -n)" -e BOARD_URL="${BOARD_URL:-}" -e BOARD_LOCAL_URL=http://app:8080 \
     cli "$@"
@@ -89,11 +137,17 @@ cmd_setup() {
   [[ $tz =~ ^[A-Za-z0-9_+/-]+$ ]] || die '--tz must be an IANA time zone such as UTC or Europe/Berlin'
   url=${url:-http://127.0.0.1:$port}
   [[ $url =~ ^https?://[^[:space:]]+$ ]] || die '--public-url must start with http:// or https://'
-  local other env_created=no
+  local other env_created=no legacy=''
+  if legacy=$(legacy_install_found); then
+    die "found a pre-rename $legacy_project install ($legacy). Migrate or uninstall it before running OpenBoard setup so existing data and agents are not orphaned."
+  fi
   other=$(other_checkout)
   [[ -z $other ]] || die "another checkout ($other) already runs OpenBoard on this machine. Uninstall it there first."
   if [[ -f $root/.env ]]; then
     say "Kept the existing $root/.env. To start over, run ./bin/board uninstall first."
+    if [[ -z ${BOARD_DB_VOLUME:-} && -z $(env_value BOARD_DB_VOLUME) ]]; then
+      say "Note: set BOARD_DB_VOLUME=${project}_db-data (or your existing database volume name) in $root/.env before running docker compose up."
+    fi
   else
     env_created=yes
     if port_busy "$port"; then
@@ -108,10 +162,11 @@ cmd_setup() {
         say "BOARD_PORT=$port"
         say "BOARD_PUBLIC_URL=$url"
         say "BOARD_TZ=$tz"
+        say "BOARD_DB_VOLUME=${project}_db-data"
       } >"$root/.env.tmp"
     )
     mv "$root/.env.tmp" "$root/.env"
-    say "Wrote $root/.env (mode 600): database password, admin key, port $port, page $url, time zone $tz."
+    say "Wrote $root/.env (mode 600): database password, admin key, port $port, page $url, time zone $tz, volume ${project}_db-data."
   fi
   mkdir -p "$board_home"
   chmod 700 "$board_home"
@@ -128,8 +183,10 @@ cmd_setup() {
 }
 
 app_healthy() {
-  local id
-  id=$(compose ps -q app 2>/dev/null) || return 1
+  local id db_vol
+  db_vol=${BOARD_DB_VOLUME:-$(env_value BOARD_DB_VOLUME)}
+  db_vol=${db_vol:-${project}_db-data}
+  id=$(BOARD_DB_VOLUME="$db_vol" compose ps -q app 2>/dev/null) || return 1
   [[ -n $id ]] && [[ $("$docker_bin" inspect --format '{{.State.Health.Status}}' "$id" 2>/dev/null) == healthy ]]
 }
 
@@ -168,7 +225,7 @@ cmd_detect() {
   if have_docker && "$docker_bin" version --format '{{.Server.Version}}' >/dev/null 2>&1; then
     has_docker=true
   fi
-  if have_docker && compose version --short >/dev/null 2>&1; then
+  if have_docker && compose_version >/dev/null 2>&1; then
     has_compose=true
   fi
   if command -v node >/dev/null 2>&1; then
@@ -236,14 +293,18 @@ cmd_detect() {
 }
 
 cmd_doctor_env() {
-  local bad=0 port version
+  local bad=0 port version legacy=''
+  if legacy=$(legacy_install_found); then
+    say "FAIL  pre-rename $legacy_project install detected ($legacy); migrate or uninstall it before switching to OpenBoard"
+    bad=1
+  fi
   if have_docker && version=$("$docker_bin" version --format '{{.Server.Version}}' 2>/dev/null); then
     if rootless; then say "ok    Docker $version is running (rootless)"; else say "ok    Docker $version is running"; fi
   else
     say 'FAIL  Docker is not installed, or its daemon is not reachable for this user'
     bad=1
   fi
-  if version=$(compose version --short 2>/dev/null); then
+  if version=$(compose_version 2>/dev/null); then
     say "ok    Docker Compose $version"
   else
     say 'FAIL  Docker Compose v2 ("docker compose") is missing'
@@ -259,7 +320,16 @@ cmd_doctor_env() {
   else
     say "ok    port $port on 127.0.0.1 is free"
   fi
-  if [[ -f $root/.env ]]; then say 'ok    .env exists'; else say 'info  .env not written yet: ./bin/board setup'; fi
+  if [[ -f $root/.env ]]; then
+    if [[ -z ${BOARD_DB_VOLUME:-} && -z $(env_value BOARD_DB_VOLUME) ]]; then
+      say "FAIL  .env is missing BOARD_DB_VOLUME (set BOARD_DB_VOLUME=${project}_db-data, or your existing database volume name)"
+      bad=1
+    else
+      say 'ok    .env exists'
+    fi
+  else
+    say 'info  .env not written yet: ./bin/board setup'
+  fi
   if have_node24; then say "info  Node $(node --version) found: the CLI runs on this machine"; else say 'info  no Node 24 on this machine: the CLI runs inside the app image'; fi
   return "$bad"
 }
@@ -330,7 +400,10 @@ cmd_uninstall() {
     return
   fi
   [[ $# == 0 || ${1:-} == --force ]] || die 'usage: board uninstall [--check] [--force]'
-  local before=unknown env_created=yes img other
+  local before=unknown env_created=unknown img other legacy='' db_vol
+  if legacy=$(legacy_install_found); then
+    die "found a pre-rename $legacy_project install ($legacy). Aborting uninstall before touching .env, agents, relay, or containers (--force cannot override legacy migration protection)."
+  fi
   other=$(other_checkout)
   [[ -z $other ]] || die "the running board belongs to another checkout ($other). Run ./bin/board uninstall there."
   if [[ -f $board_home/install.env ]]; then
@@ -351,7 +424,9 @@ cmd_uninstall() {
   fi
   say '2. Remove containers, networks, volumes and images'
   if have_docker; then
-    compose down --volumes --remove-orphans
+    db_vol=${BOARD_DB_VOLUME:-$(env_value BOARD_DB_VOLUME)}
+    db_vol=${db_vol:-${project}_db-data}
+    BOARD_DB_VOLUME="$db_vol" compose down --volumes --remove-orphans
     "$docker_bin" image rm "$app_image" >/dev/null 2>&1 || true
     for img in "${pulled_images[@]}"; do
       if [[ $before == unknown ]]; then
@@ -369,7 +444,13 @@ cmd_uninstall() {
   if [[ -e $board_home/relay-service.json || -e $board_home/relay.pid || -e $board_home/relay.lock || -e $board_home/relay-state.json || -e $board_home/relay-targets.json || -e $board_home/relay.log ]]; then
     run_cli_host _clean-relay-files || die 'could not clean shared relay files'
   fi
-  if [[ $env_created == no ]]; then say "   keeping $root/.env: it was there before setup"; else rm -f -- "$root/.env"; fi
+  if [[ $env_created == yes ]]; then
+    rm -f -- "$root/.env"
+  elif [[ $env_created == no ]]; then
+    say "   keeping $root/.env: it was there before setup"
+  elif [[ -e $root/.env ]]; then
+    say "   keeping $root/.env: no install record showing setup created it"
+  fi
   rm -f -- "$board_home/install.env"
   if [[ -d $board_home/hooks ]]; then rmdir -- "$board_home/hooks" 2>/dev/null || say "   $board_home/hooks is not empty; left in place"; fi
   if [[ -d $board_home/agents ]]; then rmdir -- "$board_home/agents" 2>/dev/null || say "   $board_home/agents is not empty; left in place"; fi

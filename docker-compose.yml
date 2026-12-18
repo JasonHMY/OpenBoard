@@ -1,5 +1,5 @@
 # OpenBoard: the board and its database. Run ./bin/board setup first; it writes .env.
-name: openboard
+name: ${COMPOSE_PROJECT_NAME:-openboard}
 
 services:
   db:
@@ -48,3 +48,4 @@ services:
 
 volumes:
   db-data:
+    name: ${BOARD_DB_VOLUME:?Set BOARD_DB_VOLUME=openboard_db-data in .env via ./bin/board setup (if upgrading a pre-rename database, set BOARD_DB_VOLUME and COMPOSE_PROJECT_NAME to your existing values)}

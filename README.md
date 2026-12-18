@@ -59,6 +59,7 @@ For host push wakeup (`push-webhook`, `push-t3`, `push-openbot`), see [docs/chan
 | `BOARD_TZ` | `UTC` | Time zone for times on the page (IANA name) |
 | `BOARD_ADMIN_KEY` | random | Admin key for the CLI |
 | `POSTGRES_PASSWORD` | random | Database password |
+| `BOARD_DB_VOLUME` | `openboard_db-data` | Docker volume name for PostgreSQL data (required in `.env` so upgrades never silently switch databases) |
 | `BOARD_PREVIEW_ORIGINS` | unset (`frame-src 'none'`) | Comma-separated exact `https://host[:port]` origins allowed in the Preview Drawer |
 | `BOARD_AGENT_RATE` | `120` | Requests per minute per agent token |
 | `BOARD_LOGIN_LINK_MINUTES` | `15` | Login link lifetime |

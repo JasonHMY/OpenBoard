@@ -185,7 +185,7 @@ describe('Batch 4D: Zero-write bin/board detect, --preset defaults & agent setup
     const calls = fs.readFileSync(dockerLog, 'utf8').trim().split('\n');
     assert.equal(calls.length, 2);
     assert.match(calls[0], /^version --format /);
-    assert.match(calls[1], /^compose .* version --short$/);
+    assert.match(calls[1], /^compose version --short$/);
   });
 
   test('--preset applies safe defaults on agent add/join, allows explicit overrides, and rejects unknown presets', async (t) => {

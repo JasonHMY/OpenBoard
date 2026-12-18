@@ -264,4 +264,70 @@ describe('uninstall keeps what was there before setup', () => {
     assert.match(un.stdout, /Residue: 0/);
     assert.equal(fs.readFileSync(path.join(checkout, '.env'), 'utf8'), 'BOARD_PORT=18123\n');
   });
+
+  test('P1-1 & P1-2: missing install.env keeps .env intact, and legacy workboard-core artifacts block setup, doctor, and uninstall --force', () => {
+    const mkEnv = (extra = {}) => {
+      const checkout = tempDir('checkout-legacy');
+      for (const item of ['bin', 'src', 'public', 'docker-compose.yml', 'Dockerfile', 'package.json']) {
+        fs.cpSync(path.join(REPO, item), path.join(checkout, item), { recursive: true });
+      }
+      const home = tempDir('home-legacy');
+      const env = {
+        PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+        HOME: home,
+        BOARD_DOCKER: path.join(REPO, 'test', 'fake-docker.js'),
+        BOARD_SCAN_DIRS: home,
+        ...extra,
+      };
+      const run = (args, over = {}) => spawnSync(path.join(checkout, 'bin', 'board'), args, { cwd: checkout, env: { ...env, ...over }, encoding: 'utf8' });
+      return { checkout, home, run };
+    };
+
+    // 1. Missing install.env (env_created=unknown) must NEVER delete an existing .env even with --force
+    const noRecord = mkEnv();
+    fs.writeFileSync(path.join(noRecord.checkout, '.env'), 'BOARD_PORT=18124\nPOSTGRES_PASSWORD=keepme\n', { mode: 0o600 });
+    const unUnknown = noRecord.run(['uninstall', '--force']);
+    assert.equal(fs.readFileSync(path.join(noRecord.checkout, '.env'), 'utf8'), 'BOARD_PORT=18124\nPOSTGRES_PASSWORD=keepme\n');
+    assert.match(unUnknown.stdout, /no install record showing setup created it/);
+
+    // 2. Pre-rename ~/.config/workboard-core config dir blocks setup, doctor, and uninstall --force without touching .env or legacy files
+    const legacyDir = mkEnv();
+    const oldHome = path.join(legacyDir.home, '.config', 'workboard-core');
+    fs.mkdirSync(path.join(oldHome, 'agents'), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(oldHome, 'install.env'), 'ENV_CREATED=no\n', { mode: 0o600 });
+    fs.writeFileSync(path.join(legacyDir.checkout, '.env'), 'BOARD_PORT=18125\n', { mode: 0o600 });
+    assert.equal(legacyDir.run(['setup']).status, 2);
+    assert.equal(legacyDir.run(['doctor']).status, 1);
+    const blockedUn = legacyDir.run(['uninstall', '--force']);
+    assert.equal(blockedUn.status, 2, blockedUn.stdout + blockedUn.stderr);
+    assert.equal(fs.readFileSync(path.join(legacyDir.checkout, '.env'), 'utf8'), 'BOARD_PORT=18125\n');
+    assert.equal(fs.existsSync(path.join(oldHome, 'install.env')), true);
+
+    // 3. Pre-rename Docker volume workboard-core_db-data and legacy relay plist block setup, doctor, and uninstall --force
+    const legacyVol = mkEnv({ FAKE_DOCKER_LEGACY_VOLUMES: 'workboard-core_db-data' });
+    fs.writeFileSync(path.join(legacyVol.checkout, '.env'), 'BOARD_PORT=18126\n', { mode: 0o600 });
+    assert.equal(legacyVol.run(['setup']).status, 2);
+    assert.equal(legacyVol.run(['doctor']).status, 1);
+    assert.equal(legacyVol.run(['uninstall', '--force']).status, 2);
+    assert.equal(fs.readFileSync(path.join(legacyVol.checkout, '.env'), 'utf8'), 'BOARD_PORT=18126\n');
+
+    const svcDir = tempDir('legacy-svc');
+    fs.writeFileSync(path.join(svcDir, 'io.workboard-core.relay.plist'), '<plist/>\n', { mode: 0o600 });
+    const legacySvc = mkEnv({ BOARD_SERVICE_DIR: svcDir });
+    fs.writeFileSync(path.join(legacySvc.checkout, '.env'), 'BOARD_PORT=18128\n', { mode: 0o600 });
+    assert.equal(legacySvc.run(['setup']).status, 2);
+    assert.equal(legacySvc.run(['doctor']).status, 1);
+    assert.equal(legacySvc.run(['uninstall', '--force']).status, 2);
+    assert.equal(fs.readFileSync(path.join(legacySvc.checkout, '.env'), 'utf8'), 'BOARD_PORT=18128\n');
+
+    // 4. Fresh setup writes BOARD_DB_VOLUME=openboard_db-data into .env, and hand-written .env missing BOARD_DB_VOLUME fails doctor
+    const fresh = mkEnv();
+    assert.equal(fresh.run(['setup']).status, 0);
+    assert.match(fs.readFileSync(path.join(fresh.checkout, '.env'), 'utf8'), /^BOARD_DB_VOLUME=openboard_db-data$/m);
+    assert.equal(fresh.run(['doctor']).status, 0);
+    fs.writeFileSync(path.join(fresh.checkout, '.env'), 'BOARD_PORT=18127\n', { mode: 0o600 });
+    const badDoc = fresh.run(['doctor']);
+    assert.equal(badDoc.status, 1);
+    assert.match(badDoc.stdout, /missing BOARD_DB_VOLUME/);
+  });
 });
