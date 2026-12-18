@@ -26,6 +26,8 @@ create table if not exists agents (
   kind          text not null check (kind ~ '^[a-z][a-z0-9-]{0,39}$'),
   channel       text not null check (channel = 'pull' or channel ~ '^push-[a-z][a-z0-9-]{0,30}$'),
   route         jsonb check ((channel = 'pull') = (route is null)),
+  route_version integer not null default 1 constraint agents_route_version_check check (route_version >= 1),
+  route_bound_by text not null default 'legacy' constraint agents_route_bound_by_check check (route_bound_by in ('admin', 'legacy')),
   permissions   jsonb not null default '{"v": 1, "projects": "*", "actions": "*"}',
   token_sha256  text not null unique check (token_sha256 ~ '^[0-9a-f]{64}$'),
   manifest      jsonb not null default '{}',   -- what the install wrote on the agent's machine
@@ -35,6 +37,8 @@ create table if not exists agents (
   revoked_by    text,
   last_seen_at  timestamptz
 );
+alter table agents add column if not exists route_version integer not null default 1;
+alter table agents add column if not exists route_bound_by text not null default 'legacy';
 
 -- holder null means the project owner holds the card. Every change bumps version.
 create table if not exists cards (
@@ -121,6 +125,8 @@ declare
   want_kind_v1 text := 'CHECK((kind=ANY(ARRAY[''question''::text,''reply''::text])))';
   want_qlink text := 'CHECK(((kind=''reply''::text)=(question_idISNOTNULL)))';
   want_card_you text := 'CHECK(((source<>''card_you''::text)OR((kind=''question''::text)AND(card_idISNOTNULL))))';
+  want_route_ver text := 'CHECK((route_version>=1))';
+  want_route_bound text := 'CHECK((route_bound_by=ANY(ARRAY[''admin''::text,''legacy''::text])))';
 begin
   -- 1. cards_state_v2_check (replaces v1 state check)
   select conname, convalidated, pg_get_constraintdef(oid) as def
@@ -207,6 +213,34 @@ begin
   else
     alter table messages add constraint messages_card_you_link_check
       check ((source <> 'card_you') or (kind = 'question' and card_id is not null));
+  end if;
+
+  -- 5. agents_route_version_check (add if missing, verify exact validated definition if present)
+  select conname, convalidated, pg_get_constraintdef(oid) as def
+    into rec
+    from pg_constraint
+   where conrelid = 'agents'::regclass and contype = 'c' and conname = 'agents_route_version_check';
+  if found then
+    norm := regexp_replace(rec.def, '\s+', '', 'g');
+    if not rec.convalidated or norm collate "C" <> want_route_ver collate "C" then
+      raise exception 'agents_route_version_check invalid or tampered: validated=%, def=%', rec.convalidated, rec.def;
+    end if;
+  else
+    alter table agents add constraint agents_route_version_check check (route_version >= 1);
+  end if;
+
+  -- 6. agents_route_bound_by_check (add if missing, verify exact validated definition if present)
+  select conname, convalidated, pg_get_constraintdef(oid) as def
+    into rec
+    from pg_constraint
+   where conrelid = 'agents'::regclass and contype = 'c' and conname = 'agents_route_bound_by_check';
+  if found then
+    norm := regexp_replace(rec.def, '\s+', '', 'g');
+    if not rec.convalidated or norm collate "C" <> want_route_bound collate "C" then
+      raise exception 'agents_route_bound_by_check invalid or tampered: validated=%, def=%', rec.convalidated, rec.def;
+    end if;
+  else
+    alter table agents add constraint agents_route_bound_by_check check (route_bound_by in ('admin', 'legacy'));
   end if;
 end $$;
 
