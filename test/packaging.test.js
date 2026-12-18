@@ -167,22 +167,22 @@ describe('packaging', () => {
     }
   });
 
-  test('README local visual assets exist and showcase SVGs stay pure ASCII and script-free', () => {
+  test('README local visual assets and links exist and showcase SVGs stay pure ASCII and script-free', () => {
     const readme = read('README.md');
     const relRefs = new Set();
-    for (const m of readme.matchAll(/(?:src|srcset)=["']([^"']+)["']/g)) {
-      const ref = m[1].trim();
-      if (!/^[a-z]+:/i.test(ref) && !ref.startsWith('#')) relRefs.add(ref);
+    for (const m of readme.matchAll(/(?:src|srcset|href)=["']([^"']+)["']/g)) {
+      const ref = m[1].trim().split('#')[0];
+      if (ref && !/^[a-z]+:/i.test(ref)) relRefs.add(ref);
     }
-    for (const m of readme.matchAll(/!\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g)) {
-      const ref = m[1].trim();
-      if (!/^[a-z]+:/i.test(ref) && !ref.startsWith('#')) relRefs.add(ref);
+    for (const m of readme.matchAll(/!?\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g)) {
+      const ref = m[1].trim().split('#')[0];
+      if (ref && !/^[a-z]+:/i.test(ref)) relRefs.add(ref);
     }
-    assert.ok(relRefs.size >= 8, `expected README to reference showcase assets, found ${relRefs.size}`);
+    assert.ok(relRefs.size >= 12, `expected README to reference showcase assets and local docs, found ${relRefs.size}`);
     for (const ref of relRefs) {
       const resolved = path.resolve(REPO, ref);
-      assert.ok(resolved.startsWith(`${REPO}${path.sep}`), `README asset escapes repo: ${ref}`);
-      assert.equal(fs.existsSync(resolved), true, `README references missing asset: ${ref}`);
+      assert.ok(resolved.startsWith(`${REPO}${path.sep}`), `README link escapes repo: ${ref}`);
+      assert.equal(fs.existsSync(resolved), true, `README references missing local path: ${ref}`);
     }
 
     const svgDir = path.join(REPO, 'docs', 'assets');
@@ -197,7 +197,11 @@ describe('packaging', () => {
       const text = fs.readFileSync(path.join(svgDir, f), 'utf8');
       assert.equal(/[^\x09\x0a\x0d\x20-\x7e]/.test(text), false, `${f} must be pure ASCII`);
       assert.match(text, /^<svg\b/);
-      assert.doesNotMatch(text, /<script\b|<foreignObject\b|\bon[a-z]+\s*=/i, `${f} must not contain scripts or event handlers`);
+      assert.doesNotMatch(
+        text,
+        /<script\b|<foreignObject\b|<image\b|<use\b|\bon[a-z]+\s*=|\b(?:xlink:)?href\s*=|@import|javascript:/i,
+        `${f} must not contain scripts, external refs, or event handlers`,
+      );
       assert.doesNotMatch(text, /workboard/i, `${f} must not contain legacy workboard naming`);
     }
   });

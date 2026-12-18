@@ -109,7 +109,7 @@
   <text x="930" y="282" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8" fill="#9AA7C0">OPTIONAL PUSH WAKEUP</text>
   <text x="930" y="306" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#F2F5FC">Host Push Relay</text>
   <text x="930" y="328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">- Pull by default everywhere</text>
-  <text x="930" y="347" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">- Signed webhooks, T3, OpenBot</text>
+  <text x="930" y="347" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">- Webhooks (opt HMAC), T3, OpenBot</text>
   <text x="930" y="366" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">- Dual-layer SSRF + delivery permits</text>
   <text x="930" y="385" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">- Crash-safe flock daemon</text>
 </svg>
