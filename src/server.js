@@ -200,6 +200,10 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     if (rest === 'task' && req.method === 'POST') return send(res, 200, await ownerTask(await readJson(req)));
     if (rest === 'task/withdraw' && req.method === 'POST') return send(res, 200, await ownerTaskWithdraw(await readJson(req)));
     if (rest === 'task/retry' && req.method === 'POST') return send(res, 200, await ownerTaskRetry(await readJson(req)));
+    if (rest === 'projects' && req.method === 'POST') {
+      const out = await ownerProjects(await readJson(req));
+      return send(res, out.status, out.data);
+    }
     return send(res, 404, { error: 'not_found' });
   }
 
@@ -397,7 +401,9 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
 
   async function ownerTask(body) {
     const projectName = typeof body?.project === 'string' ? body.project.trim() : '';
-    if (!projectName) throw new HttpError(400, { error: 'invalid_input', message: 'project is required' });
+    if (!projectName || projectName.includes('\u0000')) {
+      throw new HttpError(400, { error: 'invalid_input', message: 'project is required' });
+    }
     const text = typeof body?.text === 'string' ? body.text.trim() : '';
     if (!text || text.length > 4000 || text.includes('\u0000')) {
       throw new HttpError(400, { error: 'invalid_input', message: 'Write a task of up to 4000 characters' });
@@ -412,7 +418,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     }
     let explicitAgent = null;
     if (body?.agent_id !== undefined && body.agent_id !== null && body.agent_id !== '') {
-      if (typeof body.agent_id !== 'string' || !body.agent_id.trim()) {
+      if (typeof body.agent_id !== 'string' || !body.agent_id.trim() || body.agent_id.includes('\u0000')) {
         throw new HttpError(400, { error: 'invalid_input', message: 'agent_id must be a non-empty string' });
       }
       explicitAgent = body.agent_id.trim();
@@ -585,6 +591,133 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     });
   }
 
+  async function ownerProjects(body) {
+    const PROJECT_SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
+    const parseDisplayName = (raw) => {
+      if (raw === null || raw === '') return null;
+      if (typeof raw !== 'string' || raw.includes('\u0000')) {
+        throw new HttpError(400, { error: 'invalid_input', message: 'display_name must be a string up to 80 characters or null' });
+      }
+      const trimmed = raw.trim();
+      if (!trimmed) return null;
+      if (trimmed.length > 80) {
+        throw new HttpError(400, { error: 'invalid_input', message: 'display_name must be up to 80 characters' });
+      }
+      if (CREDENTIAL.test(trimmed)) {
+        throw new HttpError(422, { error: 'credential_blocked', message: 'display_name contains a board secret' });
+      }
+      return trimmed;
+    };
+    const parseSortOrder = (raw) => {
+      if (!Number.isInteger(raw) || raw < -100000 || raw > 100000) {
+        throw new HttpError(400, { error: 'invalid_input', message: 'sort_order must be an integer between -100000 and 100000' });
+      }
+      return raw;
+    };
+    const parseBool = (raw, field) => {
+      if (typeof raw !== 'boolean') {
+        throw new HttpError(400, { error: 'invalid_input', message: `${field} must be a boolean` });
+      }
+      return raw;
+    };
+
+    const action = typeof body?.action === 'string' ? body.action : '';
+    if (action === 'add') {
+      const name = body?.name;
+      if (typeof name !== 'string' || !PROJECT_SLUG.test(name)) {
+        throw new HttpError(400, { error: 'invalid_name', message: 'Project names use letters, digits, . _ - (up to 63)' });
+      }
+      const displayName = Object.hasOwn(body, 'display_name') ? parseDisplayName(body.display_name) : null;
+      const sortOrder = Object.hasOwn(body, 'sort_order') ? parseSortOrder(body.sort_order) : 0;
+      const inOthers = Object.hasOwn(body, 'in_others') ? parseBool(body.in_others, 'in_others') : false;
+      const hidden = Object.hasOwn(body, 'hidden') ? parseBool(body.hidden, 'hidden') : false;
+      return tx(pool, async (c) => {
+        const ins = await c.query(
+          `insert into projects (name, display_name, sort_order, in_others, hidden)
+           values ($1, $2, $3, $4, $5)
+           on conflict (name) do nothing
+           returning name, display_name, sort_order, in_others, hidden, created_at`,
+          [name, displayName, sortOrder, inOthers, hidden],
+        );
+        if (ins.rows.length) {
+          await audit(c, {
+            actor: 'owner',
+            action: 'project.add',
+            project: name,
+            detail: { display_name: displayName, sort_order: sortOrder, in_others: inOthers, hidden },
+          });
+          return { status: 201, data: { ok: true, created: true, project: ins.rows[0] } };
+        }
+        const cur = await c.query(
+          'select name, display_name, sort_order, in_others, hidden, created_at from projects where name = $1',
+          [name],
+        );
+        return { status: 200, data: { ok: true, created: false, project: cur.rows[0] } };
+      });
+    }
+
+    if (action === 'update') {
+      const name = body?.name;
+      if (typeof name !== 'string' || !PROJECT_SLUG.test(name)) {
+        throw new HttpError(400, { error: 'invalid_name', message: 'Project names use letters, digits, . _ - (up to 63)' });
+      }
+      const patch = {};
+      if (Object.hasOwn(body, 'display_name')) patch.display_name = parseDisplayName(body.display_name);
+      if (Object.hasOwn(body, 'sort_order')) patch.sort_order = parseSortOrder(body.sort_order);
+      if (Object.hasOwn(body, 'in_others')) patch.in_others = parseBool(body.in_others, 'in_others');
+      if (Object.hasOwn(body, 'hidden')) patch.hidden = parseBool(body.hidden, 'hidden');
+      if (!Object.keys(patch).length) {
+        throw new HttpError(400, { error: 'invalid_input', message: 'Provide display_name, sort_order, in_others, or hidden to update' });
+      }
+      return tx(pool, async (c) => {
+        const cur = await c.query(
+          'select name, display_name, sort_order, in_others, hidden, created_at from projects where name = $1 for update',
+          [name],
+        );
+        if (!cur.rows.length) throw new HttpError(404, { error: 'not_found', message: `No project ${name}` });
+        const next = { ...cur.rows[0], ...patch };
+        const upd = await c.query(
+          `update projects set display_name = $2, sort_order = $3, in_others = $4, hidden = $5
+           where name = $1
+           returning name, display_name, sort_order, in_others, hidden, created_at`,
+          [name, next.display_name, next.sort_order, next.in_others, next.hidden],
+        );
+        await audit(c, { actor: 'owner', action: 'project.update', project: name, detail: patch });
+        return { status: 200, data: { ok: true, project: upd.rows[0] } };
+      });
+    }
+
+    if (action === 'reorder') {
+      const order = body?.order;
+      if (!Array.isArray(order) || order.length === 0 || order.length > 500 ||
+          !order.every((n) => typeof n === 'string' && PROJECT_SLUG.test(n)) ||
+          new Set(order).size !== order.length) {
+        throw new HttpError(400, { error: 'invalid_input', message: 'order must be a non-empty array of unique project names' });
+      }
+      return tx(pool, async (c) => {
+        const locked = await c.query(
+          'select name from projects where name = any($1::text[]) order by name for update',
+          [order],
+        );
+        if (locked.rows.length !== order.length) {
+          const found = new Set(locked.rows.map((r) => r.name));
+          const missing = order.find((n) => !found.has(n));
+          throw new HttpError(404, { error: 'not_found', message: `No project ${missing}` });
+        }
+        for (let i = 0; i < order.length; i += 1) {
+          await c.query('update projects set sort_order = $2 where name = $1', [order[i], i * 10]);
+        }
+        await audit(c, { actor: 'owner', action: 'project.reorder', detail: { order } });
+        const all = await c.query(
+          'select name, display_name, sort_order, in_others, hidden, created_at from projects order by sort_order, name',
+        );
+        return { status: 200, data: { ok: true, projects: all.rows } };
+      });
+    }
+
+    throw new HttpError(400, { error: 'invalid_input', message: 'action must be add, update, or reorder' });
+  }
+
   async function auditPage(url) {
     const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 100, 1), 500);
     const rawBefore = url.searchParams.get('before');
@@ -615,7 +748,11 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
           actions: ACTIONS.map((a) => a.name),
         });
       case 'GET projects':
-        return send(res, 200, { projects: (await pool.query('select name, created_at from projects order by name')).rows });
+        return send(res, 200, {
+          projects: (await pool.query(
+            'select name, display_name, sort_order, in_others, hidden, created_at from projects order by sort_order, name',
+          )).rows,
+        });
       case 'POST projects': {
         const { name } = await readJson(req);
         if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(name)) {

@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parsePgBigInt } from './ids.js';
 import {
   agentsDir, beginEntry, boardHome, defaultEntryPath, entryBlock, finishEntry, insertBlock, machineName, manifestPath,
   mask, newManifest, readManifest, readToken, scanForId, scanForToken, step, tokenPath, undoManifest, writeStandalone,
@@ -28,7 +29,7 @@ const json = (value) => out(JSON.stringify(value, null, 2));
 export function parseArgs(argv) {
   const pos = [];
   const flags = {};
-  const multi = new Set(['option']);
+  const multi = new Set(['option', 'step']);
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--') {
@@ -43,7 +44,7 @@ export function parseArgs(argv) {
     const name = a.slice(2, eq > 0 ? eq : undefined);
     let value = true;
     if (eq > 0) value = a.slice(eq + 1);
-    else if (!['json', 'force', 'local', 'deep', 'help'].includes(name)) {
+    else if (!['json', 'force', 'local', 'deep', 'help', 'look', 'clear-options', 'clear-steps'].includes(name)) {
       if (i + 1 >= argv.length) throw new CliError(2, `--${name} needs a value`);
       value = argv[++i];
     }
@@ -165,7 +166,7 @@ function entryLines(s, id, publicUrl) {
     `- \`${cli} projects\` lists your projects.`,
     `- \`${cli} cards [<project>]\` lists cards with their write_base.`,
     `- \`${cli} card read <project> <key>\` reads one card.`,
-    `- \`${cli} card write <project> <key> --base <write_base|new> [--title ..] [--state todo|doing|waiting|done] [--body ..]\` writes it. Pass the write_base you read; \`new\` creates. A "stale-base" refusal means: read again, merge, retry.`,
+    `- \`${cli} card write <project> <key> --base <write_base|new> [--title ..] [--state todo|doing|queued|waiting|you|stopped|done] [--body ..] [--ask ..] [--suggest ..] [--option ..] [--step ..] [--due ..] [--look] [--preview-url ..]\` writes it. Pass the write_base you read; \`new\` creates. A "stale-base" refusal means: read again, merge, retry.`,
     `- \`${cli} ask <project> "<question>" [--card <key>] [--option <answer>]\` asks the owner.`,
     `- \`${cli} replies\` fetches owner replies; after handling one, \`${cli} ack <reply_id>\`.`,
     '',
@@ -449,7 +450,7 @@ Owner and setup (run in the board checkout):
   board invite [--projects a,b] [--actions x,y] [--minutes 60]
   board questions [--json]              open questions from agents
   board reply QUESTION_ID "ANSWER" | --option CHOICE   answer as the owner (same as the page)
-  board audit [--limit 50] [--json]
+  board audit [--limit 50] [--before ID] [--json]
   board sessions revoke                 sign the owner out everywhere
   board doctor <agent_id> [--deep]      zero-residue check for one agent (exit 0 only on zero hits)
   board uninstall [--check]             remove agents, containers, volumes, images and files
@@ -459,6 +460,9 @@ Agents (--as <id>, or BOARD_AGENT):
   board whoami | projects | cards [PROJECT] [--state S]
   board card read PROJECT KEY
   board card write PROJECT KEY --base <write_base|new> [--title T] [--state S] [--body B | --body-file F]
+                   [--ask Q] [--suggest S] [--option CHOICE]... [--clear-options]
+                   [--step NAME[:todo|doing|done|stop]]... [--steps-json JSON] [--clear-steps]
+                   [--due ISO8601] [--look | --look=false] [--preview-url HTTPS_URL]
   board ask PROJECT "QUESTION" [--card KEY] [--option ANSWER]...
   board replies [--after N] [--limit N]
   board ack REPLY_ID... [--status delivered|checking|failed] [--refusal TEXT]
@@ -536,7 +540,16 @@ export async function main(argv, env = process.env) {
       return doctor(s, sub, flags);
     case 'audit': {
       const limit = flags.limit === undefined ? 50 : Number(flags.limit);
-      const r = must(await admin(s, 'GET', `/admin/audit?limit=${limit}`), 'Reading the audit log');
+      if (!Number.isInteger(limit) || limit < 1 || limit > 500) {
+        throw new CliError(2, '--limit must be an integer from 1 to 500');
+      }
+      let qs = `limit=${limit}`;
+      if (flags.before !== undefined) {
+        const before = parsePgBigInt(String(flags.before));
+        if (!before) throw new CliError(2, '--before must be a positive integer id');
+        qs += `&before=${before}`;
+      }
+      const r = must(await admin(s, 'GET', `/admin/audit?${qs}`), 'Reading the audit log');
       if (flags.json) json(r.entries);
       else for (const e of r.entries) out(`${e.at}\t${e.actor}\t${e.action}\t${[e.project, e.target].filter(Boolean).join(' ')}`);
       return 0;
@@ -553,18 +566,18 @@ export async function main(argv, env = process.env) {
       else if (!r.questions.length) out('No open questions.');
       else {
         for (const q of r.questions) {
-          out(`#${q.id} from ${q.agent_id} in ${q.project}${q.key ? ` about ${q.key}` : ''}: ${q.body}${q.options?.length ? `  [options: ${q.options.join(' | ')}]` : ''}`);
+          out(`#${q.id_str ?? q.id} from ${q.agent_id} in ${q.project}${q.key ? ` about ${q.key}` : ''}: ${q.body}${q.options?.length ? `  [options: ${q.options.join(' | ')}]` : ''}`);
         }
       }
       return 0;
     }
     case 'reply': {
-      const id = Number(sub);
+      const id = parsePgBigInt(sub);
       const text = rest.join(' ').trim();
-      if (!Number.isInteger(id) || (!text && !flags.option)) throw new CliError(2, 'usage: board reply QUESTION_ID "ANSWER" | board reply QUESTION_ID --option CHOICE');
+      if (!id || (!text && !flags.option)) throw new CliError(2, 'usage: board reply QUESTION_ID "ANSWER" | board reply QUESTION_ID --option CHOICE');
       const body = flags.option ? { question_id: id, option: String(flags.option[0]) } : { question_id: id, text };
       const r = must(await admin(s, 'POST', '/admin/reply', body), 'Replying');
-      out(`Reply ${r.reply_id} queued for the agent.`);
+      out(`Reply ${r.reply_id_str ?? r.reply_id} queued for the agent.`);
       return 0;
     }
     case '_uninstall-agents':
@@ -590,6 +603,41 @@ export async function main(argv, env = process.env) {
         if (flags.state !== undefined) input.state = String(flags.state);
         if (flags.body !== undefined) input.body = String(flags.body);
         if (flags['body-file'] !== undefined) input.body = fs.readFileSync(String(flags['body-file']), 'utf8');
+        if (flags.ask !== undefined) input.ask = flags.ask === '' ? null : String(flags.ask);
+        if (flags.suggest !== undefined) input.suggest = flags.suggest === '' ? null : String(flags.suggest);
+        if (flags.option && flags['clear-options']) {
+          throw new CliError(2, 'Cannot combine --option and --clear-options');
+        }
+        if (flags['clear-options']) input.options = [];
+        else if (flags.option) input.options = flags.option.map(String);
+        const stepModes = [Boolean(flags.step), flags['steps-json'] !== undefined, Boolean(flags['clear-steps'])].filter(Boolean).length;
+        if (stepModes > 1) {
+          throw new CliError(2, 'Use only one of --step, --steps-json, or --clear-steps');
+        }
+        if (flags['clear-steps']) {
+          input.steps = [];
+        } else if (flags['steps-json'] !== undefined) {
+          try {
+            input.steps = JSON.parse(String(flags['steps-json']));
+          } catch {
+            throw new CliError(2, '--steps-json must be valid JSON');
+          }
+        } else if (flags.step) {
+          input.steps = flags.step.map((raw) => {
+            const s = String(raw);
+            const m = /^([\s\S]+):(todo|doing|done|stop)$/.exec(s);
+            const name = (m ? m[1] : s).trim();
+            if (!name) throw new CliError(2, '--step requires a non-empty step name');
+            return { name, status: m ? m[2] : 'todo' };
+          });
+        }
+        if (flags.due !== undefined) input.due_at = flags.due === '' ? null : String(flags.due);
+        if (flags['preview-url'] !== undefined) input.preview_url = flags['preview-url'] === '' ? null : String(flags['preview-url']);
+        if (flags.look !== undefined) {
+          if (flags.look === true || flags.look === 'true') input.look = true;
+          else if (flags.look === 'false') input.look = false;
+          else throw new CliError(2, '--look must be true or false');
+        }
         return action(s, as, 'write_card', input);
       }
       throw new CliError(2, 'usage: board card read PROJECT KEY | board card write PROJECT KEY --base <write_base|new> [...]');
@@ -604,13 +652,22 @@ export async function main(argv, env = process.env) {
     }
     case 'replies': {
       const input = {};
-      if (flags.after !== undefined) input.after = Number(flags.after);
-      if (flags.limit !== undefined) input.limit = Number(flags.limit);
+      if (flags.after !== undefined) {
+        const after = parsePgBigInt(String(flags.after), { allowZero: true });
+        if (after === null) throw new CliError(2, '--after must be 0 or a positive integer id');
+        input.after = after;
+      }
+      if (flags.limit !== undefined) {
+        const limit = Number(flags.limit);
+        if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw new CliError(2, '--limit must be an integer from 1 to 20');
+        input.limit = limit;
+      }
       return action(s, as, 'fetch_replies', input);
     }
     case 'ack': {
-      const ids = [sub, ...rest].filter((x) => x !== undefined).map(Number);
-      if (!ids.length || ids.some((n) => !Number.isInteger(n))) throw new CliError(2, 'usage: board ack REPLY_ID... [--status delivered|checking|failed] [--refusal TEXT]');
+      const rawIds = [sub, ...rest].filter((x) => x !== undefined);
+      const ids = rawIds.map((x) => parsePgBigInt(String(x)));
+      if (!ids.length || ids.some((n) => !n)) throw new CliError(2, 'usage: board ack REPLY_ID... [--status delivered|checking|failed] [--refusal TEXT]');
       const status = flags.status ?? 'delivered';
       return action(s, as, 'ack_replies', {
         receipts: ids.map((reply_id) => ({ reply_id, status, ...(flags.refusal ? { refusal: String(flags.refusal) } : {}) })),
