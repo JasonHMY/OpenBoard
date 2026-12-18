@@ -195,13 +195,18 @@ function isTypingInMain() {
   return active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || active.tagName === 'SELECT';
 }
 
+let loadSeq = 0;
+let loadingMoreTasks = false;
+
 async function load({ preservePages = true, forceRender = false } = {}) {
+  const seq = ++loadSeq;
   if (!session) {
     ui.data = null;
     render();
     return;
   }
   const { status, data } = await api('/owner/state');
+  if (seq !== loadSeq) return;
   if (status === 401) {
     keepSession(null);
     ui.data = null;
@@ -215,20 +220,28 @@ async function load({ preservePages = true, forceRender = false } = {}) {
   }
   ui.error = null;
   let allTasks = [...(data.open_tasks ?? [])];
+  const seenTaskIds = new Set(allTasks.map((tk) => tk.id_str));
   let hasMore = Boolean(data.has_more_open_tasks);
   let nextAfter = data.open_tasks_next_after;
   const targetPages = preservePages ? Math.max(1, ui.taskPagesLoaded) : 1;
   let pagesFetched = 1;
   while (pagesFetched < targetPages && hasMore && nextAfter) {
     const nextRes = await api(`/owner/state?tasks_after=${encodeURIComponent(nextAfter)}`);
+    if (seq !== loadSeq) return;
     if (nextRes.status !== 200) break;
     const chunk = nextRes.data.open_tasks ?? [];
-    allTasks = allTasks.concat(chunk);
+    for (const tk of chunk) {
+      if (!seenTaskIds.has(tk.id_str)) {
+        seenTaskIds.add(tk.id_str);
+        allTasks.push(tk);
+      }
+    }
     hasMore = Boolean(nextRes.data.has_more_open_tasks);
     nextAfter = nextRes.data.open_tasks_next_after;
     pagesFetched += 1;
     if (!chunk.length) break;
   }
+  if (seq !== loadSeq) return;
   data.has_more_open_tasks = hasMore;
   data.open_tasks_next_after = nextAfter;
   ui.taskPagesLoaded = pagesFetched;
@@ -249,14 +262,26 @@ async function load({ preservePages = true, forceRender = false } = {}) {
 }
 
 async function loadMoreTasks() {
-  if (!ui.data?.has_more_open_tasks || !ui.data.open_tasks_next_after) return;
-  const { status, data } = await api(`/owner/state?tasks_after=${encodeURIComponent(ui.data.open_tasks_next_after)}`);
-  if (status !== 200) return;
-  ui.openTasks = ui.openTasks.concat(data.open_tasks ?? []);
-  ui.data.has_more_open_tasks = Boolean(data.has_more_open_tasks);
-  ui.data.open_tasks_next_after = data.open_tasks_next_after;
-  ui.taskPagesLoaded += 1;
-  render();
+  if (loadingMoreTasks || !ui.data?.has_more_open_tasks || !ui.data.open_tasks_next_after) return;
+  loadingMoreTasks = true;
+  const seq = ++loadSeq;
+  try {
+    const { status, data } = await api(`/owner/state?tasks_after=${encodeURIComponent(ui.data.open_tasks_next_after)}`);
+    if (status !== 200 || seq !== loadSeq) return;
+    const seen = new Set(ui.openTasks.map((tk) => tk.id_str));
+    for (const tk of data.open_tasks ?? []) {
+      if (!seen.has(tk.id_str)) {
+        seen.add(tk.id_str);
+        ui.openTasks.push(tk);
+      }
+    }
+    ui.data.has_more_open_tasks = Boolean(data.has_more_open_tasks);
+    ui.data.open_tasks_next_after = data.open_tasks_next_after;
+    ui.taskPagesLoaded += 1;
+    render();
+  } finally {
+    loadingMoreTasks = false;
+  }
 }
 
 async function loadAudit(more = false) {
@@ -734,12 +759,12 @@ function boardView() {
   sectionBlock('secWaiting', secWaiting, { section: 'waiting', calm: true });
   sectionBlock('secTodo', secTodo, { section: 'todo', calm: true });
 
-  if (projTasks.length) {
+  if (projTasks.length || d.has_more_open_tasks) {
     wrap.append(h('section', { class: 'sec', 'data-section': 'tasks' },
       h('div', { class: 'sec-head' },
         h('h2', {}, t('openTasks'), h('span', { class: 'sec-count num', text: String(projTasks.length) }))),
       h('div', { class: 'panel' },
-        ...projTasks.map(openTaskRow),
+        ...(projTasks.length ? projTasks.map(openTaskRow) : [h('p', { class: 'muted', text: t('noTasks') })]),
         d.has_more_open_tasks
           ? h('p', {}, h('button', { type: 'button', class: 'ghost-btn', onclick: loadMoreTasks }, t('loadMore')))
           : null)));

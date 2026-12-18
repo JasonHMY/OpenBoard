@@ -78,7 +78,7 @@ export async function touchAgent(pool, id) {
 
 export async function listAgents(pool) {
   const { rows } = await pool.query(
-    'select id, label, kind, channel, revoked_at, last_seen_at, created_at from agents order by created_at, id',
+    'select id, label, kind, channel, permissions, revoked_at, last_seen_at, created_at from agents order by created_at, id',
   );
   return rows;
 }
