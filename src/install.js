@@ -17,9 +17,14 @@ export function boardHome(env = process.env) {
 }
 
 export const agentsDir = (home) => path.join(home, 'agents');
+export const hooksDir = (home) => path.join(home, 'hooks');
 export const tokenPath = (home, id) => path.join(agentsDir(home), `wb-agent.${id}.token`);
 export const manifestPath = (home, id) => path.join(agentsDir(home), `wb-agent.${id}.manifest.json`);
 export const defaultEntryPath = (home, id) => path.join(agentsDir(home), `wb-agent.${id}.md`);
+export const hookScriptPath = (home, id) => path.join(hooksDir(home), `wb-hook.${id}.mjs`);
+export const hookMarkerBegin = (id) => `# wb-hook:${id} begin`;
+export const hookMarkerEnd = (id) => `# wb-hook:${id} end`;
+export const hookEntryId = (id) => `wb-hook:${id}`;
 export const relayServicePath = (home) => path.join(home, 'relay-service.json');
 export const relayPidPath = (home) => path.join(home, 'relay.pid');
 export const relayLogPath = (home) => path.join(home, 'relay.log');
@@ -144,9 +149,261 @@ export function undoEntry(home, entry, id, { force = false } = {}) {
       return removeBlock(entry, id, force);
     case 'relay_binding':
       return undoRelayBinding(home, id);
+    case 'hook_file':
+      return undoHookFile(home, entry, id, force);
+    case 'hook_config_entry':
+      return undoHookConfigEntry(entry, id, force);
     default:
       return { ok: false, note: `unknown entry type ${entry.type}` };
   }
+}
+
+function canonicalJson(val) {
+  if (val === null || typeof val !== 'object') return JSON.stringify(val);
+  if (Array.isArray(val)) return `[${val.map(canonicalJson).join(',')}]`;
+  const keys = Object.keys(val).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(val[k])}`).join(',')}}`;
+}
+
+function shellQuote(arg) {
+  return /^[A-Za-z0-9_./:@%+=,-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
+function writePreservingModeAtomic(abs, text, fallbackMode = 0o600) {
+  let mode = fallbackMode;
+  try {
+    const st = fs.lstatSync(abs);
+    if (st.isSymbolicLink() || !st.isFile()) throw new Error(`${abs} must be a regular file, not a symlink`);
+    mode = st.mode & 0o777;
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  const tmp = `${abs}.wb-tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), mode);
+  try {
+    fs.writeFileSync(fd, Buffer.from(text, 'utf8'));
+    fs.fchmodSync(fd, mode);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmp, abs);
+}
+
+export function installHookFile(home, id, sourcePath) {
+  const dir = hooksDir(home);
+  try {
+    const dst = fs.lstatSync(dir);
+    if (dst.isSymbolicLink() || !dst.isDirectory()) throw new Error(`${dir} must be a directory, not a symlink`);
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(dir, 0o700);
+  const dest = hookScriptPath(home, id);
+  const content = fs.readFileSync(sourcePath, 'utf8');
+  fs.writeFileSync(dest, content, { flag: 'wx', mode: 0o700 });
+  fs.chmodSync(dest, 0o700);
+  return { path: dest, sha256: sha(content) };
+}
+
+function undoHookFile(home, entry, id, force) {
+  if (path.resolve(String(entry.path)) !== hookScriptPath(home, id)) {
+    return { ok: false, note: 'unexpected hook_file path; not touched' };
+  }
+  const res = removeFile(entry.path, entry.sha256, force);
+  if (res.ok) {
+    try { fs.rmdirSync(hooksDir(home)); } catch {}
+  }
+  return res;
+}
+
+export function insertHookConfigEntry({ configPath, format, id, nodePath = process.execPath, scriptPath }) {
+  const abs = path.resolve(String(configPath));
+  const fmt = format || (abs.endsWith('.toml') ? 'toml' : 'json');
+  if (fmt !== 'json' && fmt !== 'toml') {
+    throw new Error(`Unsupported hook config format: ${fmt} (use json or toml)`);
+  }
+  let existing = null;
+  try {
+    const st = fs.lstatSync(abs);
+    if (st.isSymbolicLink() || !st.isFile()) throw new Error(`${abs} must be a regular file, not a symlink`);
+    existing = fs.readFileSync(abs, 'utf8');
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+
+  const wbHookId = hookEntryId(id);
+
+  if (fmt === 'json') {
+    let doc = {};
+    if (existing !== null && existing.trim() !== '') {
+      try {
+        doc = JSON.parse(existing);
+      } catch {
+        throw new Error(`${abs} is not valid JSON`);
+      }
+      if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+        throw new Error(`${abs} must hold a JSON object`);
+      }
+    }
+    if (doc.hooks !== undefined && (!doc.hooks || typeof doc.hooks !== 'object' || Array.isArray(doc.hooks))) {
+      throw new Error(`${abs} has a non-object "hooks" field`);
+    }
+    const hooksObj = doc.hooks ? { ...doc.hooks } : {};
+    if (hooksObj.Stop !== undefined && !Array.isArray(hooksObj.Stop)) {
+      throw new Error(`${abs} has a non-array "hooks.Stop" field`);
+    }
+    const stopList = hooksObj.Stop ? [...hooksObj.Stop] : [];
+    if (stopList.some((x) => x && typeof x === 'object' && x.wb_hook_id === wbHookId)) {
+      throw new Error(`${abs} already has a hook entry for ${wbHookId}`);
+    }
+    const cmd = `${shellQuote(nodePath)} ${shellQuote(scriptPath)} --agent ${id}`;
+    const item = {
+      wb_hook_id: wbHookId,
+      hooks: [{ type: 'command', command: cmd }],
+    };
+    stopList.push(item);
+    hooksObj.Stop = stopList;
+    const nextDoc = { ...doc, hooks: hooksObj };
+    writePreservingModeAtomic(abs, `${JSON.stringify(nextDoc, null, 2)}\n`, 0o600);
+    return {
+      format: 'json',
+      wb_hook_id: wbHookId,
+      created_file: existing === null,
+      sha256: sha(canonicalJson(item)),
+    };
+  }
+
+  // TOML format (e.g. Codex config.toml): top-level `notify = [...]` placed before any `[table]` header.
+  const begin = hookMarkerBegin(id);
+  const end = hookMarkerEnd(id);
+  if (existing !== null && existing.includes(begin)) {
+    throw new Error(`${abs} already has a hook block for ${wbHookId}`);
+  }
+  const src = existing ?? '';
+  let tableOffset = -1;
+  {
+    let pos = 0;
+    const rawLines = src.split('\n');
+    for (let i = 0; i < rawLines.length; i += 1) {
+      const line = rawLines[i];
+      if (/^\s*\[/.test(line)) {
+        tableOffset = pos;
+        break;
+      }
+      if (/^\s*notify\s*=/.test(line)) {
+        throw new Error(`${abs} already defines a top-level notify hook; refusing to overwrite`);
+      }
+      pos += line.length + 1;
+    }
+  }
+  const block = [
+    begin,
+    `# wb_hook_id = ${JSON.stringify(wbHookId)}`,
+    `notify = [${JSON.stringify(nodePath)}, ${JSON.stringify(scriptPath)}, "--agent", ${JSON.stringify(id)}]`,
+    end,
+  ].join('\n');
+
+  let nextText;
+  let sep = '';
+  let afterSep = '\n';
+  if (existing === null) {
+    nextText = `${block}\n`;
+    writePreservingModeAtomic(abs, nextText, 0o600);
+  } else if (tableOffset >= 0) {
+    const head = src.slice(0, tableOffset);
+    const tail = src.slice(tableOffset);
+    afterSep = '\n\n';
+    nextText = `${head}${block}${afterSep}${tail}`;
+    writePreservingModeAtomic(abs, nextText);
+  } else {
+    if (src) sep = src.endsWith('\n\n') ? '' : src.endsWith('\n') ? '\n' : '\n\n';
+    nextText = `${src}${sep}${block}\n`;
+    writePreservingModeAtomic(abs, nextText);
+  }
+  return {
+    format: 'toml',
+    wb_hook_id: wbHookId,
+    created_file: existing === null,
+    sep,
+    after_sep: afterSep,
+    sha256: sha(block),
+  };
+}
+
+function undoHookConfigEntry(entry, id, force) {
+  if (typeof entry.path !== 'string' || !path.isAbsolute(entry.path)) {
+    return { ok: false, note: 'hook config path is not absolute; not touched' };
+  }
+  const wbHookId = entry.wb_hook_id || hookEntryId(id);
+  if (wbHookId !== hookEntryId(id)) {
+    return { ok: false, note: 'hook config id does not match this agent; not touched' };
+  }
+  let text;
+  try {
+    const st = fs.lstatSync(entry.path);
+    if (st.isSymbolicLink() || !st.isFile()) return { ok: false, note: `${entry.path} is not a regular file; not touched` };
+    text = fs.readFileSync(entry.path, 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT') return { ok: true, note: 'file already gone' };
+    throw e;
+  }
+
+  if (entry.format === 'json') {
+    let doc;
+    try {
+      doc = JSON.parse(text);
+    } catch {
+      return { ok: false, note: `${entry.path} is no longer valid JSON; fix by hand` };
+    }
+    const stopList = doc?.hooks?.Stop;
+    if (!Array.isArray(stopList)) return { ok: true, note: 'hook entry already gone' };
+    const matches = stopList.filter((x) => x && typeof x === 'object' && x.wb_hook_id === wbHookId);
+    if (!matches.length) return { ok: true, note: 'hook entry already gone' };
+    if (entry.sha256 && !force) {
+      const anyModified = matches.some((m) => sha(canonicalJson(m)) !== entry.sha256);
+      if (anyModified) {
+        return { ok: false, note: `hook entry ${wbHookId} in ${entry.path} changed since install; not removed (use --force)` };
+      }
+    }
+    const remaining = stopList.filter((x) => !(x && typeof x === 'object' && x.wb_hook_id === wbHookId));
+    if (remaining.length > 0) doc.hooks.Stop = remaining;
+    else delete doc.hooks.Stop;
+    if (Object.keys(doc.hooks).length === 0) delete doc.hooks;
+    if (entry.created_file && Object.keys(doc).length === 0) {
+      fs.unlinkSync(entry.path);
+      return { ok: true, note: 'removed the hook entry and the config file it created' };
+    }
+    writePreservingModeAtomic(entry.path, `${JSON.stringify(doc, null, 2)}\n`);
+    return { ok: true, note: 'removed the hook entry' };
+  }
+
+  // TOML marker-bounded block removal with sha256 tamper protection.
+  const beginMarker = hookMarkerBegin(id);
+  const endMarker = hookMarkerEnd(id);
+  const begin = text.indexOf(beginMarker);
+  if (begin < 0) return { ok: true, note: 'hook block already gone' };
+  const endAt = text.indexOf(endMarker, begin);
+  if (endAt < 0) return { ok: false, note: `${entry.path} has a hook begin marker without end marker; fix by hand` };
+  let end = endAt + endMarker.length;
+  const block = text.slice(begin, end);
+  if (entry.sha256 && sha(block) !== entry.sha256 && !force) {
+    return { ok: false, note: `hook block ${wbHookId} in ${entry.path} changed since install; not removed (use --force)` };
+  }
+  let start = begin;
+  const afterSep = typeof entry.after_sep === 'string' ? entry.after_sep : '\n';
+  if (afterSep && text.slice(end, end + afterSep.length) === afterSep) end += afterSep.length;
+  else if (text[end] === '\n') end += 1;
+  if (entry.sep && text.slice(start - entry.sep.length, start) === entry.sep) start -= entry.sep.length;
+  const rest = text.slice(0, start) + text.slice(end);
+  if (entry.created_file && !rest.trim()) {
+    fs.unlinkSync(entry.path);
+    return { ok: true, note: 'removed the hook block and the config file it created' };
+  }
+  writePreservingModeAtomic(entry.path, rest);
+  return { ok: true, note: 'removed the hook block' };
 }
 
 function writePrivateAtomic(file, text) {

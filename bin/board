@@ -266,6 +266,7 @@ cmd_uninstall() {
   fi
   if [[ $env_created == no ]]; then say "   keeping $root/.env: it was there before setup"; else rm -f -- "$root/.env"; fi
   rm -f -- "$board_home/install.env"
+  if [[ -d $board_home/hooks ]]; then rmdir -- "$board_home/hooks" 2>/dev/null || say "   $board_home/hooks is not empty; left in place"; fi
   if [[ -d $board_home/agents ]]; then rmdir -- "$board_home/agents" 2>/dev/null || say "   $board_home/agents is not empty; left in place"; fi
   if [[ -d $board_home ]]; then rmdir -- "$board_home" 2>/dev/null || say "   $board_home is not empty; left in place"; fi
   say '4. Residue check:'

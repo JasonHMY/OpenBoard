@@ -7,8 +7,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parsePgBigInt } from './ids.js';
 import {
-  agentsDir, beginEntry, boardHome, cleanupSharedRelayFiles, defaultEntryPath, entryBlock, finishEntry, insertBlock,
-  isPidAlive, LAUNCHD_PLIST_NAME, machineName, manifestPath, mask, newManifest, probeRelayLock,
+  agentsDir, beginEntry, boardHome, cleanupSharedRelayFiles, defaultEntryPath, entryBlock, finishEntry,
+  hookEntryId, hookScriptPath, insertBlock, insertHookConfigEntry, installHookFile, isPidAlive,
+  LAUNCHD_PLIST_NAME, machineName, manifestPath, mask, newManifest, probeRelayLock,
   purgeAgentFromRelayStateIfUnlocked, readManifest, readRelayPid, readRelayService, readToken,
   removeAgentFromRelayTargets, relayLogPath, relayPidPath, relayServicePath, saveManifest, saveRelayService,
   saveRelayTargets, scanForId, scanForToken, step, stopSharedRelay, SYSTEMD_UNIT_NAME, tokenPath, undoManifest,
@@ -53,7 +54,7 @@ export function parseArgs(argv) {
     const name = a.slice(2, eq > 0 ? eq : undefined);
     let value = true;
     if (eq > 0) value = a.slice(eq + 1);
-    else if (!['json', 'force', 'local', 'deep', 'help', 'look', 'clear-options', 'clear-steps', 'allow-local-http', 'no-load'].includes(name)) {
+    else if (!['json', 'force', 'local', 'deep', 'help', 'look', 'clear-options', 'clear-steps', 'allow-local-http', 'no-load', 'with-hook'].includes(name)) {
       if (i + 1 >= argv.length) throw new CliError(2, `--${name} needs a value`);
       value = argv[++i];
     }
@@ -235,6 +236,27 @@ async function installAgent(s, id, opts, register) {
           bound_agents: [...bound],
         });
       });
+    }
+    if (opts['with-hook']) {
+      const hookSource = path.join(s.root, 'hooks', 'board-reminder-hook.mjs');
+      const hookFile = hookScriptPath(s.home, id);
+      step(s.home, manifest, { type: 'hook_file', path: hookFile }, () => installHookFile(s.home, id, hookSource));
+      if (opts['hook-config']) {
+        if (opts['hook-config'] === true) throw new CliError(2, '--hook-config needs a file path');
+        const cfgPath = path.resolve(String(opts['hook-config']));
+        step(
+          s.home,
+          manifest,
+          { type: 'hook_config_entry', path: cfgPath, wb_hook_id: hookEntryId(id) },
+          () => insertHookConfigEntry({
+            configPath: cfgPath,
+            format: opts['hook-format'] ? String(opts['hook-format']) : undefined,
+            id,
+            nodePath: s.localUrl ? 'node' : process.execPath,
+            scriptPath: hookFile,
+          }),
+        );
+      }
     }
     const projects = await call(s, 'POST', '/api/v1/list_projects', { token, body: {} });
     if (projects.status !== 200) throw new Error(`smoke test list_projects answered ${projects.status}`);
@@ -497,7 +519,7 @@ async function uninstallAgents(s, flags) {
       if (e.code === 'ENOENT') continue;
       throw e;
     }
-    if (text.includes('<!-- wb-agent:')) {
+    if (text.includes('<!-- wb-agent:') || text.includes('wb-hook:')) {
       leftovers += 1;
       out(`   marker block left in ${file}`);
     }
@@ -941,6 +963,7 @@ Owner and setup (run in the board checkout):
   board project add <name> | list
   board agent add <id> --kind <kind> [--channel pull|push-<name> --route JSON] [--label L]
                   [--entry FILE] [--projects a,b] [--actions x,y]
+                  [--with-hook [--hook-config FILE] [--hook-format json|toml]]
   board agent remove <id> [--force] [--local]
   board agent route <id> --channel pull|push-<name> [--route JSON]
   board agent list [--json]
@@ -955,7 +978,7 @@ Owner and setup (run in the board checkout):
   board uninstall [--check]             remove agents, containers, volumes, images and files
 
 Agents (--as <id>, or BOARD_AGENT):
-  board join --code <invite> --id <id> --kind <kind> [--url URL] [--entry FILE]
+  board join --code <invite> --id <id> --kind <kind> [--url URL] [--entry FILE] [--with-hook [--hook-config FILE]]
   board whoami | projects | cards [PROJECT] [--state S]
   board card read PROJECT KEY
   board card write PROJECT KEY --base <write_base|new> [--title T] [--state S] [--body B | --body-file F]

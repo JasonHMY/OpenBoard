@@ -158,7 +158,7 @@ export async function getAgent(pool, id) {
   return rows[0] ?? null;
 }
 
-const ENTRY_TYPES = new Set(['site_agent_row', 'file_created', 'marker_block', 'secret_ref', 'relay_binding']);
+const ENTRY_TYPES = new Set(['site_agent_row', 'file_created', 'marker_block', 'secret_ref', 'relay_binding', 'hook_file', 'hook_config_entry']);
 
 // The board keeps a copy for the record. The CLI never undoes anything from this copy.
 export async function setManifest(pool, id, manifest, actor) {
