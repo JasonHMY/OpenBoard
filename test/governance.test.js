@@ -181,20 +181,72 @@ describe('open-source governance, templates, changelog, and workflow safety', ()
     assert.match(ci, /persist-credentials:\s*false/);
     assert.match(ci, /check-changelog\.mjs/);
 
-    // release.yml specific invariants (validate gate, environment & variable gates, zero secrets in job if:).
-    if (files.includes('release.yml')) {
-      const rel = read('.github/workflows/release.yml');
-      assert.match(rel, /concurrency:/);
-      assert.match(rel, /needs:\s*validate/);
-      assert.match(rel, /environment:\s*release-docker/);
-      assert.match(rel, /environment:\s*release-npm/);
-      assert.match(rel, /environment:\s*release-github/);
-      assert.match(rel, /vars\.RELEASE_REPOSITORY/);
-      assert.match(rel, /vars\.ENABLE_DOCKER_PUBLISH/);
-      assert.match(rel, /vars\.ENABLE_NPM_PUBLISH/);
-      assert.match(rel, /vars\.ENABLE_GH_RELEASE/);
-      assert.match(rel, /id-token:\s*write/);
-      assert.equal(/^\s*if:.*secrets\./m.test(rel), false, 'release.yml must never reference secrets in job-level if:');
+    // release.yml specific invariants (per-job validate gate, QEMU before Buildx, environment & variable gates, zero secrets in job if:).
+    assert.ok(files.includes('release.yml'), 'release.yml must exist');
+    const rel = read('.github/workflows/release.yml');
+    assert.match(rel, /^concurrency:/m);
+    const relJobs = new Map();
+    const relLines = rel.split('\n');
+    let curJob = null;
+    for (const line of relLines) {
+      const jm = /^  ([a-z0-9_-]+):\s*$/.exec(line);
+      if (jm) {
+        curJob = jm[1];
+        relJobs.set(curJob, []);
+        continue;
+      }
+      if (/^[a-z0-9_-]+:/.test(line)) {
+        curJob = null;
+        continue;
+      }
+      if (curJob) relJobs.get(curJob).push(line);
     }
+
+    const extractJobIfBlock = (jobLines) => {
+      for (let i = 0; i < jobLines.length; i += 1) {
+        const m = /^(\s*)if:\s*(.*)$/.exec(jobLines[i]);
+        if (!m) continue;
+        const baseIndent = m[1].length;
+        const rest = m[2].trim();
+        if (rest && !/^[|>][+-]?$/.test(rest)) return rest;
+        const acc = [];
+        for (let j = i + 1; j < jobLines.length; j += 1) {
+          if (!jobLines[j].trim()) continue;
+          const ind = jobLines[j].length - jobLines[j].trimStart().length;
+          if (ind <= baseIndent) break;
+          acc.push(jobLines[j].trim());
+        }
+        return acc.join(' ');
+      }
+      return '';
+    };
+
+    assert.ok(relJobs.has('validate'), 'release.yml must define validate job');
+    const publishExpectations = [
+      ['docker-publish', 'release-docker', 'vars.ENABLE_DOCKER_PUBLISH'],
+      ['npm-publish', 'release-npm', 'vars.ENABLE_NPM_PUBLISH'],
+      ['github-release', 'release-github', 'vars.ENABLE_GH_RELEASE'],
+    ];
+    for (const [jobName, envName, enableVar] of publishExpectations) {
+      const jobLines = relJobs.get(jobName);
+      assert.ok(jobLines, `release.yml must define ${jobName} job`);
+      const jobText = jobLines.join('\n');
+      assert.match(jobText, /^\s+needs:\s*validate\b/m, `${jobName} must depend on validate`);
+      assert.match(jobText, new RegExp(`^\\s+environment:\\s*${envName}\\b`, 'm'), `${jobName} must use ${envName}`);
+      const ifExpr = extractJobIfBlock(jobLines);
+      assert.match(ifExpr, /github\.event_name\s*==\s*'push'/, `${jobName} if: must require push event`);
+      assert.match(ifExpr, /vars\.RELEASE_REPOSITORY/, `${jobName} if: must check vars.RELEASE_REPOSITORY`);
+      assert.match(ifExpr, new RegExp(enableVar.replace('.', '\\.')), `${jobName} if: must check ${enableVar}`);
+      assert.equal(/secrets\./.test(ifExpr), false, `${jobName} job-level if: must never reference secrets.*`);
+    }
+
+    const dockerText = relJobs.get('docker-publish').join('\n');
+    const qemuIdx = dockerText.indexOf('docker/setup-qemu-action@');
+    const buildxIdx = dockerText.indexOf('docker/setup-buildx-action@');
+    assert.ok(qemuIdx >= 0 && buildxIdx > qemuIdx, 'docker-publish must run setup-qemu-action before setup-buildx-action');
+
+    const npmText = relJobs.get('npm-publish').join('\n');
+    assert.match(npmText, /id-token:\s*write/);
+    assert.equal(/id-token:\s*write/.test(dockerText), false, 'id-token: write must stay scoped to npm-publish');
   });
 });

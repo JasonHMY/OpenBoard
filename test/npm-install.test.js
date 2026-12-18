@@ -75,10 +75,23 @@ describe('npm packaging (openboard-ai), tarball allowlist, and symlinked bin exe
     ]) {
       assert.equal(packedFiles.has(mustExclude), false, `tarball must exclude ${mustExclude}`);
     }
+    const ALLOWED_EXACT = new Set([
+      'package.json',
+      'bin/board',
+      'schema.sql',
+      'schema-sqlite.sql',
+      'LICENSE',
+      'README.md',
+      'SKILL.md',
+      'AGENT_INSTALL.md',
+      'SECURITY.md',
+      'docs/api.md',
+      'docs/channels.md',
+    ]);
+    const ALLOWED_PREFIXES = ['hooks/', 'public/', 'src/'];
     for (const f of packedFiles) {
-      assert.equal(f.startsWith('test/'), false, `tarball must exclude test file ${f}`);
-      assert.equal(f.startsWith('.github/'), false, `tarball must exclude workflow file ${f}`);
-      assert.equal(f.startsWith('scripts/'), false, `tarball must exclude script ${f}`);
+      const ok = ALLOWED_EXACT.has(f) || ALLOWED_PREFIXES.some((p) => f.startsWith(p));
+      assert.equal(ok, true, `unexpected file in npm tarball (outside positive allowlist): ${f}`);
     }
     t.diagnostic(`packed ${meta.filename}: ${packedFiles.size} files`);
   });
@@ -92,8 +105,8 @@ describe('npm packaging (openboard-ai), tarball allowlist, and symlinked bin exe
     const meta = parseNpmPackJson(packOut);
     const tarball = path.join(packDir, meta.filename);
 
-    // Simulate npm global prefix layout with real relative symlinks and ZERO node_modules inside the package.
-    const prefix = tempDir('npm-prefix');
+    // Simulate npm global prefix layout with spaces in path, relative/chained/absolute symlinks, and ZERO node_modules.
+    const prefix = path.join(tempDir('npm-prefix'), 'dir with spaces');
     const pkgDir = path.join(prefix, 'lib', 'node_modules', 'openboard-ai');
     const binDir = path.join(prefix, 'bin');
     fs.mkdirSync(pkgDir, { recursive: true });
@@ -102,9 +115,11 @@ describe('npm packaging (openboard-ai), tarball allowlist, and symlinked bin exe
 
     const openboardAiBin = path.join(binDir, 'openboard-ai');
     const openboardBin = path.join(binDir, 'openboard');
+    const absLinkBin = path.join(binDir, 'openboard-abs');
     fs.symlinkSync('../lib/node_modules/openboard-ai/bin/board', openboardAiBin);
-    // Also verify chained relative symlink resolution
+    // Also verify chained relative symlink and absolute symlink resolution
     fs.symlinkSync('./openboard-ai', openboardBin);
+    fs.symlinkSync(path.join(pkgDir, 'bin', 'board'), absLinkBin);
 
     const home = tempDir('npm-user-home');
     const boardHome = path.join(home, '.config', 'openboard');
@@ -122,13 +137,33 @@ describe('npm packaging (openboard-ai), tarball allowlist, and symlinked bin exe
       }
     });
 
-    // 1. Relative symlink detect --json works with zero writes
+    // 1. Relative and absolute symlinks (with spaces in path) detect --json cleanly with zero writes
     const det = await run(openboardAiBin, ['detect', '--json'], { cwd: home, env });
     assert.equal(det.code, 0, det.all);
     const detJson = JSON.parse(det.out);
     assert.equal(detJson.local_sqlite_supported, true);
     assert.equal(detJson.recommended_mode, 'local');
     assert.equal(fs.existsSync(boardHome), false);
+    const detAbs = await run(absLinkBin, ['detect', '--json'], { cwd: home, env });
+    assert.equal(detAbs.code, 0, detAbs.all);
+    assert.equal(JSON.parse(detAbs.out).recommended_mode, 'local');
+
+    // 1b. P2-3: when BOARD_HOME already has Docker install.env, npm package without docker-compose.yml must NOT recommend docker and gives coherent guidance
+    const preDockerHome = tempDir('npm-predocker');
+    const preDockerBoardHome = path.join(preDockerHome, '.config', 'openboard');
+    fs.mkdirSync(preDockerBoardHome, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(preDockerBoardHome, 'install.env'), 'ENV_CREATED=yes\nENV_ROOT=/opt/openboard-checkout\n', { mode: 0o600 });
+    const preEnv = cleanEnv({ HOME: preDockerHome, BOARD_HOME: preDockerBoardHome, BOARD_DOCKER: 'nonexistent-docker-binary' });
+    const preDet = await run(openboardAiBin, ['detect', '--json'], { cwd: preDockerHome, env: preEnv });
+    assert.equal(preDet.code, 0, preDet.all);
+    assert.equal(JSON.parse(preDet.out).detected_mode, 'docker');
+    assert.equal(JSON.parse(preDet.out).recommended_mode, 'none');
+    const preDoc = await run(openboardAiBin, ['doctor'], { cwd: preDockerHome, env: preEnv });
+    assert.equal(preDoc.code, 1, preDoc.all);
+    assert.match(preDoc.out, /\/opt\/openboard-checkout/);
+    const preUninst = await run(openboardAiBin, ['uninstall'], { cwd: preDockerHome, env: preEnv });
+    assert.equal(preUninst.code, 2, preUninst.all);
+    assert.match(preUninst.err, /\/opt\/openboard-checkout/);
 
     // 2. Docker setup fails closed cleanly in npm install (no docker-compose.yml)
     const setupFail = await run(openboardAiBin, ['setup'], { cwd: home, env });
@@ -178,8 +213,12 @@ describe('npm packaging (openboard-ai), tarball allowlist, and symlinked bin exe
       }),
     });
     if (inst.code !== 0) {
-      t.skip(`npm offline install unavailable in this environment (${inst.err.trim().split('\n')[0] || `exit ${inst.code}`})`);
-      return;
+      const errOut = `${inst.err}\n${inst.out}`;
+      if (/ENOTCACHED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNREFUSED|ECONNRESET|network/i.test(errOut)) {
+        t.skip(`npm offline/network install unavailable in this environment (${inst.err.trim().split('\n')[0] || `exit ${inst.code}`})`);
+        return;
+      }
+      assert.fail(`npm install -g failed for non-network reason (exit ${inst.code}): ${errOut}`);
     }
 
     const binPath = path.join(prefix, 'bin', 'openboard-ai');

@@ -18,14 +18,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-stable
+  group: release-${{ github.event_name == 'push' && github.ref || 'dry-run' }}
   cancel-in-progress: false
 
 jobs:
   validate:
     name: Validate release candidate
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     permissions:
       contents: read
     services:
@@ -54,7 +54,7 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Verify release tag matches package.json and sits on origin/main
+      - name: Verify release tag, CHANGELOG section, and origin/main ancestry
         if: github.event_name == 'push'
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -69,6 +69,20 @@ jobs:
             echo "Tag $RELEASE_TAG does not match package.json version $pkg_ver" >&2
             exit 1
           fi
+          node -e '
+            const fs = require("node:fs");
+            const ver = process.env.RELEASE_TAG.slice(1);
+            const lines = fs.readFileSync("CHANGELOG.md", "utf8").replace(/\r\n/g, "\n").split("\n");
+            const prefix = `## [${ver}]`;
+            const start = lines.findIndex((l) => l === prefix || l.startsWith(`${prefix} `));
+            if (start < 0) { console.error(`CHANGELOG.md missing section for ${ver}`); process.exit(1); }
+            const sec = [];
+            for (let i = start + 1; i < lines.length; i += 1) {
+              if (lines[i].startsWith("## [")) break;
+              sec.push(lines[i]);
+            }
+            if (!sec.join("\n").trim()) { console.error(`CHANGELOG.md section for ${ver} is empty`); process.exit(1); }
+          '
           git fetch --no-tags origin main:refs/remotes/origin/main
           git merge-base --is-ancestor HEAD origin/main
 
@@ -94,11 +108,27 @@ jobs:
       - name: Verify npm tarball allowlist
         run: npm pack --dry-run
 
+      - name: Set up QEMU for multi-arch dry-run check
+        if: github.event_name == 'workflow_dispatch'
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+
+      - name: Set up Docker Buildx for multi-arch dry-run check
+        if: github.event_name == 'workflow_dispatch'
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Multi-arch container dry-run build (no push)
+        if: github.event_name == 'workflow_dispatch'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
+
   docker-publish:
     name: Publish multi-arch container image to GHCR
     needs: validate
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     if: >-
       github.event_name == 'push' &&
       vars.RELEASE_REPOSITORY != '' &&
@@ -113,6 +143,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+
+      - name: Set up QEMU for arm64 emulation
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
@@ -169,9 +202,25 @@ jobs:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
-      - name: Refuse publish if package.json still has private=true
+      - name: Verify package.json is publish-ready (not private, exact repository.url for provenance)
+        env:
+          EXPECTED_REPO: ${{ github.repository }}
         run: |
-          node -e "const p = JSON.parse(require('node:fs').readFileSync('package.json','utf8')); if (p.private) { console.error('package.json still has private: true; remove it in an approved release PR first.'); process.exit(1); }"
+          node -e '
+            const fs = require("node:fs");
+            const p = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (p.private) {
+              console.error("package.json still has private: true; remove it in an approved release PR first.");
+              process.exit(1);
+            }
+            const repoUrl = typeof p.repository === "string" ? p.repository : p.repository?.url;
+            const expected = `https://github.com/${process.env.EXPECTED_REPO}.git`;
+            const expectedBare = `https://github.com/${process.env.EXPECTED_REPO}`;
+            if (repoUrl !== expected && repoUrl !== expectedBare) {
+              console.error(`package.json repository.url must exactly match ${expected} for npm provenance/OIDC; found ${JSON.stringify(repoUrl)}`);
+              process.exit(1);
+            }
+          '
 
       - name: Publish with OIDC provenance
         run: npm publish --provenance --access public
@@ -210,15 +259,19 @@ jobs:
             const lines = fs.readFileSync('CHANGELOG.md', 'utf8').replace(/\r\n/g, '\n').split('\n');
             const prefix = `## [${ver}]`;
             const start = lines.findIndex((l) => l === prefix || l.startsWith(`${prefix} `));
-            let body = `Release ${tag}.`;
-            if (start >= 0) {
-              const section = [];
-              for (let i = start + 1; i < lines.length; i += 1) {
-                if (lines[i].startsWith('## [')) break;
-                section.push(lines[i]);
-              }
-              const trimmed = section.join('\n').trim();
-              if (trimmed) body = trimmed;
+            if (start < 0) {
+              core.setFailed(`CHANGELOG.md is missing a section for ${ver}`);
+              return;
+            }
+            const section = [];
+            for (let i = start + 1; i < lines.length; i += 1) {
+              if (lines[i].startsWith('## [')) break;
+              section.push(lines[i]);
+            }
+            const body = section.join('\n').trim();
+            if (!body) {
+              core.setFailed(`CHANGELOG.md section for ${ver} is empty`);
+              return;
             }
             await github.rest.repos.createRelease({
               owner: context.repo.owner,

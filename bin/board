@@ -4,6 +4,7 @@
 # Every other command runs src/cli.js with Node 24 on this machine, or inside the board's app image
 # (docker compose run) when this machine has no Node 24.
 set -euo pipefail
+unset CDPATH
 
 _src=${BASH_SOURCE[0]}
 while [[ -L $_src ]]; do
@@ -317,7 +318,7 @@ cmd_detect() {
     detected_mode=docker
   fi
   if [[ $detected_mode == docker ]]; then
-    recommended_mode=docker
+    if has_compose_file; then recommended_mode=docker; else recommended_mode=none; fi
   elif [[ $detected_mode == local ]]; then
     recommended_mode=local
   elif [[ $has_local_sqlite == true ]]; then
@@ -428,7 +429,13 @@ cmd_doctor_env() {
     return "$bad"
   fi
   if ! has_compose_file; then
-    say 'FAIL  local mode is not configured yet (Docker mode requires a full repository checkout); run: openboard-ai up'
+    if has_docker_mode; then
+      local existing_root=''
+      existing_root=$(install_value ENV_ROOT)
+      say "FAIL  Docker mode is already configured in $board_home${existing_root:+ (checkout: $existing_root)}; manage or uninstall it from that checkout before using npm local mode"
+    else
+      say 'FAIL  local mode is not configured yet (Docker mode requires a full repository checkout); run: openboard-ai up'
+    fi
     return 1
   fi
   legacy=$(legacy_install_check) || legacy_rc=$?
@@ -575,7 +582,11 @@ cmd_uninstall_local() {
 }
 
 cmd_uninstall_docker() {
-  has_compose_file || die "Docker mode uninstall requires a full repository checkout (missing $root/docker-compose.yml). To uninstall local mode, run: openboard-ai uninstall --local"
+  if ! has_compose_file; then
+    local existing_root=''
+    existing_root=$(install_value ENV_ROOT)
+    die "Docker mode uninstall requires the repository checkout${existing_root:+ ($existing_root)} (missing $root/docker-compose.yml). Run ./bin/board uninstall there."
+  fi
   local force=${1:-0}
   local force_args=()
   if ((force == 1)); then force_args=(--force); fi
