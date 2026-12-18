@@ -119,6 +119,18 @@
     </form>
   </dialog>
 
+  <div class="pv-scrim" id="pv-scrim" hidden></div>
+  <aside class="pv-drawer" id="pv-drawer" aria-label="Preview" hidden>
+    <div class="pv-head">
+      <h2 class="pv-title" id="pv-title"></h2>
+      <div class="pv-acts">
+        <a id="pv-ext" class="util-btn pv-ext-link" target="_blank" rel="noopener noreferrer"></a>
+        <button id="pv-close" type="button" class="util-btn"></button>
+      </div>
+    </div>
+    <iframe id="pv-frame" class="pv-frame" src="about:blank" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+  </aside>
+
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>

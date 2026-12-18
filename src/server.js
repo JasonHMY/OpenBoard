@@ -24,7 +24,7 @@ export const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'
 const CREDENTIAL = /wb[alsi]_[A-Za-z0-9_-]{43}/;
 const BAD_TOKEN = { error: 'bad_token' };
 const BAD_TOKEN_HEADERS = { 'www-authenticate': 'Bearer error="invalid_token"' };
-const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
+const PAGE_CSP_BASE = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
   "frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 const STATIC = {
@@ -57,6 +57,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     login: new RateLimiter({ limit: 10 }),
     owner: new RateLimiter({ limit: 600 }),
   };
+  const pageCsp = `${PAGE_CSP_BASE}; frame-src ${config.previewOrigins?.length ? config.previewOrigins.join(' ') : "'none'"}`;
   const pagePort = new URL(config.publicUrl).port || (config.https ? '443' : '80');
   const pageHosts = new Set([new URL(config.publicUrl).host, `127.0.0.1:${pagePort}`, `localhost:${pagePort}`, `[::1]:${pagePort}`]);
   const pageOrigins = new Set([...pageHosts].map((h) => `${config.https ? 'https' : 'http'}://${h}`).concat(config.publicOrigin));
@@ -70,7 +71,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     }
     if (req.method === 'GET' && files[p]) {
       const f = files[p];
-      res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': f.type, 'content-security-policy': PAGE_CSP });
+      res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': f.type, 'content-security-policy': pageCsp });
       return res.end(f.body);
     }
     if (p === '/mcp') return mcp(req, res);
@@ -285,6 +286,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       version: VERSION,
       board_instance_id: boardInstanceId,
       tz: config.tz,
+      preview_origins: config.previewOrigins ?? [],
       projects: projects.rows,
       cards: cards.rows,
       questions: questions.rows.map((q) => ({

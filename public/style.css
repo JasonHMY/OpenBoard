@@ -767,6 +767,64 @@ dialog.modal::backdrop { background: rgb(0 0 0 / 48%); }
 .form-err { margin: 0; font-size: 12.5px; color: var(--stop); }
 .form-err:empty { display: none; }
 
+/* Preview side drawer (mounted outside #main so polling never reloads the iframe) */
+.pv-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 15;
+  background: rgb(0 0 0 / 45%);
+}
+.pv-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 16;
+  width: min(760px, 92vw);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border-left: 1px solid var(--line);
+  box-shadow: -12px 0 36px rgb(0 0 0 / 26%);
+}
+.pv-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--card);
+}
+.pv-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: var(--w-strong);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pv-acts { display: flex; align-items: center; gap: 6px; flex: none; }
+.pv-ext-link { display: inline-flex; align-items: center; text-decoration: none; color: var(--accent); font-weight: var(--w-strong); }
+.pv-frame { flex: 1; width: 100%; min-height: 0; border: 0; background: var(--bg); display: block; }
+
+.pv-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: var(--w-strong);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.pv-pill:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+
 /* Toast */
 .toast {
   position: fixed;

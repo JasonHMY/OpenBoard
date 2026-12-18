@@ -210,6 +210,7 @@ async function load({ preservePages = true, forceRender = false } = {}) {
   if (status === 401) {
     keepSession(null);
     ui.data = null;
+    closePreview();
     render();
     return;
   }
@@ -380,6 +381,8 @@ function renderChrome() {
   $('logout-top').textContent = t('logout');
   $('manage-projects').textContent = t('manageProjects');
   $('manage-projects-top').textContent = t('manageProjects');
+  $('pv-ext').textContent = t('openInNewTab');
+  $('pv-close').textContent = t('close');
 
   const signedIn = Boolean(ui.data);
   $('shell').classList.toggle('signed-in', signedIn);
@@ -597,6 +600,67 @@ function renderDecisionBox(c, q) {
   return box;
 }
 
+function parseHttpsPreviewUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== 'https:' || u.username || u.password) return null;
+    return u;
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedPreviewUrl(raw) {
+  const u = parseHttpsPreviewUrl(raw);
+  if (!u || u.origin === location.origin) return false;
+  return (ui.data?.preview_origins ?? []).includes(u.origin);
+}
+
+function openPreview(title, url) {
+  if (!isAllowedPreviewUrl(url)) return;
+  const u = parseHttpsPreviewUrl(url);
+  if (!u) return;
+  $('pv-title').textContent = title || t('previewDrawerTitle');
+  $('pv-ext').setAttribute('href', u.toString());
+  const frame = $('pv-frame');
+  if (frame.getAttribute('src') !== u.toString()) frame.setAttribute('src', u.toString());
+  $('pv-scrim').hidden = false;
+  $('pv-drawer').hidden = false;
+}
+
+function closePreview() {
+  $('pv-drawer').hidden = true;
+  $('pv-scrim').hidden = true;
+  $('pv-frame').setAttribute('src', 'about:blank');
+}
+
+function renderPreviewControl(c) {
+  const u = parseHttpsPreviewUrl(c.preview_url);
+  if (!u) return null;
+  if (isAllowedPreviewUrl(c.preview_url)) {
+    return h('button', {
+      type: 'button',
+      class: 'pv-pill',
+      'data-preview-open': '1',
+      text: t('previewLink'),
+      onclick: (ev) => {
+        ev.stopPropagation();
+        openPreview(c.title, u.toString());
+      },
+    });
+  }
+  return h('a', {
+    class: 'pv-pill',
+    href: u.toString(),
+    target: '_blank',
+    rel: 'noopener noreferrer',
+    'data-preview-ext': '1',
+    text: t('previewLink'),
+    onclick: (ev) => { ev.stopPropagation(); },
+  });
+}
+
 function renderCard(c, { section, inCalm = false, showProject = false } = {}) {
   const id = cardId(c);
   const isYou = section === 'you';
@@ -609,6 +673,8 @@ function renderCard(c, { section, inCalm = false, showProject = false } = {}) {
   const overdue = Number.isFinite(dueMs) && dueMs < Date.now() && c.state !== 'done';
 
   const topActs = h('div', { class: 'card-top-acts' });
+  const pvCtrl = renderPreviewControl(c);
+  if (pvCtrl) topActs.append(pvCtrl);
   if (isLook) {
     topActs.append(h('button', {
       type: 'button',
@@ -1040,6 +1106,7 @@ const doLogout = async () => {
   await api('/owner/logout', {});
   keepSession(null);
   ui.data = null;
+  closePreview();
   render();
 };
 const toggleSidebar = () => {
@@ -1058,10 +1125,15 @@ $('manage-projects').addEventListener('click', openProjectsDialog);
 $('manage-projects-top').addEventListener('click', openProjectsDialog);
 $('side-fold').addEventListener('click', toggleSidebar);
 $('side-rail').addEventListener('click', toggleSidebar);
+$('pv-close').addEventListener('click', closePreview);
+$('pv-scrim').addEventListener('click', closePreview);
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && !$('pv-drawer').hidden) closePreview();
+});
 
 await signInFromLink();
 await load({ forceRender: true });
 if (ui.view === 'activity' && ui.data) loadAudit();
 setInterval(() => {
-  if (document.visibilityState === 'visible' && ui.data) load({ preservePages: true });
+  if (document.visibilityState === 'visible' && ui.data && !loadingMoreTasks) load({ preservePages: true });
 }, 10_000);

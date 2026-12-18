@@ -19,6 +19,7 @@ export function loadConfig(env = process.env) {
   } catch {
     throw new Error(`BOARD_TZ is not a valid IANA time zone: ${tz}`);
   }
+  const previewOrigins = parsePreviewOrigins(env.BOARD_PREVIEW_ORIGINS ?? '', parsed.origin);
   return Object.freeze({
     port,
     host,
@@ -28,10 +29,43 @@ export function loadConfig(env = process.env) {
     adminKey,
     databaseUrl: env.DATABASE_URL,
     tz,
+    previewOrigins,
     agentRatePerMinute: intIn(env.BOARD_AGENT_RATE ?? '120', 1, 100000, 'BOARD_AGENT_RATE'),
     loginLinkMinutes: intIn(env.BOARD_LOGIN_LINK_MINUTES ?? '15', 1, 1440, 'BOARD_LOGIN_LINK_MINUTES'),
     sessionDays: intIn(env.BOARD_SESSION_DAYS ?? '7', 1, 365, 'BOARD_SESSION_DAYS'),
   });
+}
+
+function parsePreviewOrigins(raw, publicOrigin) {
+  if (typeof raw !== 'string' || !raw.trim()) return Object.freeze([]);
+  const items = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  if (items.length > 20) throw new Error('BOARD_PREVIEW_ORIGINS allows at most 20 origins');
+  const out = new Set();
+  for (const item of items) {
+    if (/[\s;*'"]/.test(item)) {
+      throw new Error(`BOARD_PREVIEW_ORIGINS contains invalid or wildcard origin: ${item}`);
+    }
+    let u;
+    try {
+      u = new URL(item);
+    } catch {
+      throw new Error(`BOARD_PREVIEW_ORIGINS contains an invalid URL origin: ${item}`);
+    }
+    if (u.protocol !== 'https:') {
+      throw new Error(`BOARD_PREVIEW_ORIGINS entries must use https: ${item}`);
+    }
+    if (u.username || u.password) {
+      throw new Error(`BOARD_PREVIEW_ORIGINS entries must not include credentials: ${item}`);
+    }
+    if ((u.pathname && u.pathname !== '/') || u.search || u.hash) {
+      throw new Error(`BOARD_PREVIEW_ORIGINS entries must be bare origins without path, query, or hash: ${item}`);
+    }
+    if (u.origin === publicOrigin) {
+      throw new Error('BOARD_PREVIEW_ORIGINS must not include the board own origin');
+    }
+    out.add(u.origin);
+  }
+  return Object.freeze([...out]);
 }
 
 function intIn(raw, min, max, name) {

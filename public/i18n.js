@@ -165,6 +165,8 @@ export const STRINGS = {
     allProjectsAccess: 'All projects',
     allActionsAccess: 'All actions',
     previewLink: 'Preview',
+    openInNewTab: 'Open in new tab',
+    previewDrawerTitle: 'Preview',
   },
   zh: {
     title: '看板',
@@ -293,5 +295,7 @@ export const STRINGS = {
     allProjectsAccess: '全部项目',
     allActionsAccess: '全部动作',
     previewLink: '查看预览',
+    openInNewTab: '新标签打开',
+    previewDrawerTitle: '预览',
   },
 };
