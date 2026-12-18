@@ -21,7 +21,7 @@ async function openCdp(chromeBin, userDataDir) {
   const port = await freePort();
   const proc = spawn(chromeBin, [
     '--headless=new',
-    ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox'] : []),
+    ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-gpu',
@@ -31,7 +31,7 @@ async function openCdp(chromeBin, userDataDir) {
   ], { stdio: 'ignore' });
 
   let wsUrl = null;
-  for (let i = 0; i < 60; i += 1) {
+  for (let i = 0; i < 200; i += 1) {
     try {
       const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
       const page = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
