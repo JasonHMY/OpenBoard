@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="512" height="512">
+  <defs>
+    <radialGradient id="bg-cobalt" cx="76%" cy="26%" r="65%">
+      <stop offset="0%" stop-color="#0e58e0" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#090b14" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bg-indigo" cx="20%" cy="85%" r="55%">
+      <stop offset="0%" stop-color="#2c2473" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#090b14" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="mark-pearl" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fafcff"/>
+      <stop offset="60%" stop-color="#e3ecff"/>
+      <stop offset="100%" stop-color="#c3d4f8"/>
+    </linearGradient>
+    <linearGradient id="mark-diamond" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="45%" stop-color="#9ad8ff"/>
+      <stop offset="100%" stop-color="#288cff"/>
+    </linearGradient>
+  </defs>
+  <rect width="120" height="120" fill="#090b14"/>
+  <rect width="120" height="120" fill="url(#bg-cobalt)"/>
+  <rect width="120" height="120" fill="url(#bg-indigo)"/>
+  <!-- Left pillar -->
+  <rect x="26" y="23" width="21" height="74" rx="8" fill="url(#mark-pearl)"/>
+  <!-- Upper-right rotated luminous diamond -->
+  <rect x="61" y="25" width="27" height="27" rx="6.5" transform="rotate(45 74.5 38.5)" fill="url(#mark-diamond)"/>
+  <!-- Lower-right rounded card block -->
+  <rect x="55" y="61" width="40" height="36" rx="13" fill="url(#mark-pearl)"/>
+</svg>

@@ -32,7 +32,16 @@ const STATIC = {
   '/login': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/i18n.js': ['i18n.js', 'text/javascript; charset=utf-8'],
+  '/wb-body.js': ['wb-body.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
+  '/wb-tokens.css': ['wb-tokens.css', 'text/css; charset=utf-8'],
+  '/design-system/tokens.css': ['design-system/tokens.css', 'text/css; charset=utf-8'],
+  '/design-system/components.css': ['design-system/components.css', 'text/css; charset=utf-8'],
+  '/icon.svg': ['icon.svg', 'image/svg+xml; charset=utf-8'],
+  '/icon-180.png': ['icon-180.png', 'image/png'],
+  '/icon-192.png': ['icon-192.png', 'image/png'],
+  '/icon-512.png': ['icon-512.png', 'image/png'],
+  '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
 };
 
 export async function createApp(config, { pool, log = (line) => process.stderr.write(`${line}\n`) } = {}) {

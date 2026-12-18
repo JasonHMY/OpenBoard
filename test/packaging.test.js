@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, test } from 'node:test';
-import { REPO } from './helpers.js';
+import { ALLOW_PNG, verifyCleanPng } from '../scripts/privacy-scan.js';
+import { REPO, startBoard, tempDir } from './helpers.js';
 
 const read = (p) => fs.readFileSync(path.join(REPO, p), 'utf8');
+const UTF8_FATAL = new TextDecoder('utf-8', { fatal: true });
 
 describe('packaging', () => {
   test('Node 24 everywhere and pg is the only production dependency', () => {
@@ -32,12 +35,115 @@ describe('packaging', () => {
     assert.equal((compose.match(/ports:/g) ?? []).length, 1);
   });
 
-  test('no CJK text outside the page string table', () => {
+  test('no CJK text outside the page string table, no unexpected binaries, and clean allowlisted PNG icons', () => {
     const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: REPO, encoding: 'utf8' })
-      .split('\n').filter(Boolean).filter((f) => f !== 'public/i18n.js' && fs.existsSync(path.join(REPO, f)));
+      .split('\n').filter(Boolean).filter((f) => fs.existsSync(path.join(REPO, f)));
     const cjk = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/;
-    const offenders = files.filter((f) => cjk.test(read(f)));
+    const offenders = [];
+    const pngSeen = new Set();
+    for (const f of files) {
+      const buf = fs.readFileSync(path.join(REPO, f));
+      const expectedPng = ALLOW_PNG.get(f);
+      if (expectedPng) {
+        pngSeen.add(f);
+        const pngErr = verifyCleanPng(buf, expectedPng);
+        if (pngErr) offenders.push(`${f}: ${pngErr}`);
+        continue;
+      }
+      if (buf.includes(0)) {
+        offenders.push(`${f}: unexpected NUL/binary bytes`);
+        continue;
+      }
+      let text;
+      try {
+        text = UTF8_FATAL.decode(buf);
+      } catch {
+        offenders.push(`${f}: invalid UTF-8`);
+        continue;
+      }
+      if (f !== 'public/i18n.js' && cjk.test(text)) offenders.push(`${f}: CJK text`);
+    }
     assert.deepEqual(offenders, []);
+    assert.deepEqual([...pngSeen].sort(), [...ALLOW_PNG.keys()].sort());
+  });
+
+  test('verifyCleanPng rejects metadata chunks, corrupted CRC, wrong dimensions, and trailing bytes', () => {
+    const clean = fs.readFileSync(path.join(REPO, 'public/icon-180.png'));
+    assert.equal(verifyCleanPng(clean, { width: 180, height: 180 }), null);
+    assert.match(verifyCleanPng(clean, { width: 192, height: 192 }), /dimensions/);
+    assert.match(verifyCleanPng(Buffer.concat([clean, Buffer.from([0x00])]), { width: 180, height: 180 }), /trailing/);
+    const badCrc = Buffer.from(clean);
+    badCrc[badCrc.length - 1] ^= 0xff;
+    assert.match(verifyCleanPng(badCrc, { width: 180, height: 180 }), /CRC/);
+
+    // Construct a synthetically valid tEXt chunk before IEND and assert verifyCleanPng rejects it.
+    const iendOffset = clean.length - 12;
+    const textType = Buffer.from('tEXt', 'ascii');
+    const textData = Buffer.from('Comment\0secret', 'ascii');
+    const textLen = Buffer.alloc(4);
+    textLen.writeUInt32BE(textData.length, 0);
+    // Compute IEEE CRC32 for type + data
+    let c = 0xffffffff;
+    for (const b of Buffer.concat([textType, textData])) {
+      c ^= b;
+      for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    const textCrc = Buffer.alloc(4);
+    textCrc.writeUInt32BE((c ^ 0xffffffff) >>> 0, 0);
+    const tainted = Buffer.concat([clean.subarray(0, iendOffset), textLen, textType, textData, textCrc, clean.subarray(iendOffset)]);
+    assert.match(verifyCleanPng(tainted, { width: 180, height: 180 }), /disallowed ancillary/);
+
+    // Assert privacy-scan.js rejects an unexpected NUL-byte file instead of silently skipping it.
+    const scratchRepo = tempDir('priv-scan-nul');
+    const denyFile = path.join(tempDir('priv-scan-deny'), 'deny.txt');
+    fs.writeFileSync(denyFile, 'secret-canary\n', 'utf8');
+    execFileSync('git', ['init', '-q'], { cwd: scratchRepo });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: scratchRepo });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: scratchRepo });
+    fs.writeFileSync(path.join(scratchRepo, 'smuggle.txt'), Buffer.from('hello\0secret-canary'));
+    execFileSync('git', ['add', 'smuggle.txt'], { cwd: scratchRepo });
+    execFileSync('git', ['commit', '-q', '-m', 'add'], { cwd: scratchRepo });
+    let failed = false;
+    try {
+      execFileSync(process.execPath, [path.join(REPO, 'scripts/privacy-scan.js'), '--deny-list', denyFile], { cwd: scratchRepo, encoding: 'utf8' });
+    } catch (e) {
+      failed = true;
+      assert.match(e.stdout || '', /BINARY.*smuggle\.txt.*NUL/);
+    }
+    assert.equal(failed, true);
+  });
+
+  test('SYNC_MANIFEST matches all synced assets and the server serves every static asset with strict CSP', async (t) => {
+    const manifest = JSON.parse(read('SYNC_MANIFEST.json'));
+    assert.equal(manifest.version, 1);
+    assert.equal(manifest.assets.length, 9);
+    for (const asset of manifest.assets) {
+      const buf = fs.readFileSync(path.join(REPO, asset.path));
+      assert.equal(buf.length, asset.bytes, `byte size mismatch for ${asset.path}`);
+      assert.equal(crypto.createHash('sha256').update(buf).digest('hex'), asset.sha256, `sha256 mismatch for ${asset.path}`);
+    }
+
+    const board = await startBoard();
+    t.after(() => board.close());
+    const routes = [
+      ['/wb-body.js', 'text/javascript'],
+      ['/wb-tokens.css', 'text/css'],
+      ['/design-system/tokens.css', 'text/css'],
+      ['/design-system/components.css', 'text/css'],
+      ['/icon.svg', 'image/svg+xml'],
+      ['/icon-180.png', 'image/png'],
+      ['/icon-192.png', 'image/png'],
+      ['/icon-512.png', 'image/png'],
+      ['/manifest.webmanifest', 'application/manifest+json'],
+    ];
+    for (const [route, typePrefix] of routes) {
+      const res = await fetch(`${board.base}${route}`);
+      assert.equal(res.status, 200, `${route} expected 200`);
+      assert.ok((res.headers.get('content-type') || '').startsWith(typePrefix), `${route} content-type`);
+      const csp = res.headers.get('content-security-policy') || '';
+      assert.match(csp, /style-src 'self'/);
+      assert.doesNotMatch(csp, /unsafe-inline/);
+    }
   });
 
   test('the page has English and Chinese strings with the same keys', async () => {

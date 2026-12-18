@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "source_commit": "a7176e4d2bb70f1e7ec7b6020b537d13e61045a5",
+  "assets": [
+    {
+      "path": "public/icon.svg",
+      "kind": "text",
+      "bytes": 1563,
+      "sha256": "f6e0b5503081f91516f4fc217627ca7b92d7d0b70d349073e72af158d4ecbd3a"
+    },
+    {
+      "path": "public/icon-180.png",
+      "kind": "png",
+      "bytes": 32645,
+      "sha256": "54a152a954f7399df6aed70c8e50afb9cf0cdda294e882b908ab3ae2c118caa9"
+    },
+    {
+      "path": "public/icon-192.png",
+      "kind": "png",
+      "bytes": 36638,
+      "sha256": "44dffaa02e9973fdeece830a60dc1343478fb681a9dd3f142ee71e624d3902e9"
+    },
+    {
+      "path": "public/icon-512.png",
+      "kind": "png",
+      "bytes": 232601,
+      "sha256": "61ee35a1aa25e0d2e795e8c5f02116b551ee8011aa8f9f488aa5b3e97fcd53ce"
+    },
+    {
+      "path": "public/manifest.webmanifest",
+      "kind": "text",
+      "bytes": 559,
+      "sha256": "56bff454a3f50fce16a199f818a0d67da87169974e9fb1112e54f33cd06d2e27"
+    },
+    {
+      "path": "public/wb-tokens.css",
+      "kind": "css",
+      "bytes": 1826,
+      "sha256": "b7b144aef10470144e0cab770d83ba3aa18c7483abe04310d6f55050920c4312"
+    },
+    {
+      "path": "public/wb-body.js",
+      "kind": "text",
+      "bytes": 22117,
+      "sha256": "07e3a72cfa32a3ed33e379505af109d0e86779b20fb3d65cf1acb2158002a944"
+    },
+    {
+      "path": "public/design-system/tokens.css",
+      "kind": "css",
+      "bytes": 15856,
+      "sha256": "8e395b04b2a8971ee06386f22dc9d288779ed62232cff06ba47c5d95925139d2"
+    },
+    {
+      "path": "public/design-system/components.css",
+      "kind": "css",
+      "bytes": 119844,
+      "sha256": "d0c00800f35c39541e4f2b77b49400b823e47e9377506c3c3a44e846b83b8268"
+    }
+  ]
+}
