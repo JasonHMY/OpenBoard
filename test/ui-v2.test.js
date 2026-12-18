@@ -348,6 +348,27 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     const afterZeroThenC = await cdp.evalJs(`({ val: document.getElementById('compose-agent').value, err: document.getElementById('compose-err').textContent })`);
     assert.equal(afterZeroThenC.val, '');
     assert.ok(afterZeroThenC.err.length > 0);
+
+    // (e) Hiding the currently selected project during background refresh falls back to single-agent 'web'
+    //     and MUST STILL force reconfirm and refuse Cmd+Enter without silent cross-project dispatch!
+    await owner('POST', '/owner/projects', { action: 'update', name: 'web', sort_order: -10 });
+    await owner('POST', '/owner/projects', { action: 'update', name: 'reconfirm-proj', hidden: true });
+    await cdp.evalJs(`document.getElementById('compose-text').blur()`);
+    await triggerRefresh(`document.getElementById('compose-project').value === 'web'`);
+    const afterProjHidden = await cdp.evalJs(`(() => {
+      const txt = document.getElementById('compose-text');
+      txt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
+      return {
+        proj: document.getElementById('compose-project').value,
+        val: document.getElementById('compose-agent').value,
+        err: document.getElementById('compose-err').textContent,
+        posts: window.__taskPostCount,
+      };
+    })()`);
+    assert.equal(afterProjHidden.proj, 'web');
+    assert.equal(afterProjHidden.val, '');
+    assert.ok(afterProjHidden.err.length > 0);
+    assert.equal(afterProjHidden.posts, 1);
     await cdp.evalJs(`document.getElementById('compose-cancel').click()`);
 
     // 3. Test Cmd+K palette (excludes hidden project cards!) & ? shortcuts sheet.

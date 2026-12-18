@@ -1176,12 +1176,16 @@ function setComposerLocked(locked) {
   }
 }
 
-function syncComposerAgents({ resetSelection = false } = {}) {
+function syncComposerAgents({ userInitiated = false, forceReconfirm = false } = {}) {
   const projSel = $('compose-project');
   const agSel = $('compose-agent');
-  if (resetSelection) {
+  if (userInitiated) {
     composeRecipient = '';
     composeNeedsReconfirm = false;
+  }
+  if (forceReconfirm) {
+    composeRecipient = '';
+    composeNeedsReconfirm = true;
   }
   const eligible = projSel.value ? eligibleAgentsForProject(projSel.value) : [];
   if (composeRecipient && !eligible.some((a) => a.id === composeRecipient)) {
@@ -1196,7 +1200,7 @@ function syncComposerAgents({ resetSelection = false } = {}) {
     if (composeNeedsReconfirm) $('compose-err').textContent = t('newTaskAgentGoneErr');
     return;
   }
-  if (resetSelection && eligible.length === 1) {
+  if (userInitiated && !composeNeedsReconfirm && eligible.length === 1) {
     composeRecipient = eligible[0].id;
   }
   if (composeRecipient && !composeNeedsReconfirm) {
@@ -1221,18 +1225,18 @@ function syncComposerAgents({ resetSelection = false } = {}) {
   $('compose-send').disabled = composeSubmitting;
 }
 
-function syncComposerControls({ resetSelection = false } = {}) {
+function syncComposerControls({ userInitiated = false } = {}) {
   const visible = (ui.data?.projects ?? []).filter((p) => !p.hidden);
   const projSel = $('compose-project');
-  const prevProj = projSel.value || composeSelectedProject;
+  const prevProj = composeSelectedProject || projSel.value;
   projSel.replaceChildren(...visible.map((p) => h('option', { value: p.name }, p.display_name || p.name)));
   const preferred = visible.some((p) => p.name === prevProj)
     ? prevProj
     : (ui.project !== ALL_PROJECT && visible.some((p) => p.name === ui.project) ? ui.project : visible[0]?.name ?? '');
-  const projectChanged = preferred !== prevProj;
+  const unexpectedProjectSwap = !userInitiated && Boolean(prevProj) && preferred !== prevProj;
   projSel.value = preferred;
   composeSelectedProject = preferred;
-  syncComposerAgents({ resetSelection: resetSelection || projectChanged });
+  syncComposerAgents({ userInitiated, forceReconfirm: unexpectedProjectSwap });
   if (composeSubmitting) setComposerLocked(true);
 }
 
@@ -1241,7 +1245,7 @@ function openComposer() {
   const visible = ui.data.projects.filter((p) => !p.hidden);
   if (!visible.length) return;
   $('compose-err').textContent = '';
-  syncComposerControls({ resetSelection: $('compose-panel').hidden });
+  syncComposerControls({ userInitiated: $('compose-panel').hidden });
   $('compose-panel').hidden = false;
   $('compose-toggle').hidden = true;
   $('compose-text').focus();
@@ -1267,7 +1271,7 @@ $('compose-project').addEventListener('change', () => {
   if (composeSubmitting) return;
   $('compose-err').textContent = '';
   composeSelectedProject = $('compose-project').value;
-  syncComposerAgents({ resetSelection: true });
+  syncComposerAgents({ userInitiated: true });
 });
 $('compose-agent').addEventListener('change', () => {
   if (composeSubmitting) return;
