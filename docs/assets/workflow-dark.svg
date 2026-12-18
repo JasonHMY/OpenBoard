@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340" role="img" aria-label="OpenBoard priority stream and optimistic concurrency workflow">
+  <defs>
+    <marker id="warr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#6E85AD"/>
+    </marker>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="1199" height="339" rx="18" fill="#090C14" stroke="#1F293D"/>
+
+  <!-- Left Panel: 6-Band Priority Stream -->
+  <rect x="32" y="28" width="680" height="284" rx="14" fill="#121724" stroke="#1F293D"/>
+  <text x="50" y="58" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#F2F5FC">Single-Column Priority Focus Stream</text>
+  <text x="50" y="78" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#9AA7C0">Decisions surface to the top automatically so you never hunt across columns.</text>
+  <rect x="50" y="96" width="644" height="29" rx="8" fill="#171E2E" stroke="#1F293D"/>
+  <circle cx="67" cy="110.5" r="4.5" fill="#F97066"/>
+  <text x="80" y="115" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#F2F5FC">1. Needs you</text>
+  <text x="192" y="115" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">Blocking questions with inline choices and one-click reply</text>
+  <rect x="50" y="132" width="644" height="29" rx="8" fill="#171E2E" stroke="#1F293D"/>
+  <circle cx="67" cy="146.5" r="4.5" fill="#3CCB7F"/>
+  <text x="80" y="151" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#F2F5FC">2. Done - look</text>
+  <text x="192" y="151" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">Completed deliverables awaiting your review or preview</text>
+  <rect x="50" y="168" width="644" height="29" rx="8" fill="#171E2E" stroke="#1F293D"/>
+  <circle cx="67" cy="182.5" r="4.5" fill="#F79009"/>
+  <text x="80" y="187" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#F2F5FC">3. Stopped</text>
+  <text x="192" y="187" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">Paused or blocked work needing attention</text>
+  <rect x="50" y="204" width="644" height="29" rx="8" fill="#171E2E" stroke="#1F293D"/>
+  <circle cx="67" cy="218.5" r="4.5" fill="#4DA6FF"/>
+  <text x="80" y="223" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#F2F5FC">4. Doing</text>
+  <text x="192" y="223" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">Active agent work with live step-by-step progress meters</text>
+  <rect x="50" y="240" width="644" height="29" rx="8" fill="#171E2E" stroke="#1F293D"/>
+  <circle cx="67" cy="254.5" r="4.5" fill="#A48AFB"/>
+  <text x="80" y="259" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#F2F5FC">5. Queued</text>
+  <text x="192" y="259" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">Next-up cards waiting on dependencies or agent capacity</text>
+  <rect x="50" y="276" width="644" height="29" rx="8" fill="#171E2E" stroke="#1F293D"/>
+  <circle cx="67" cy="290.5" r="4.5" fill="#8B98B0"/>
+  <text x="80" y="295" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#F2F5FC">6. Waiting</text>
+  <text x="192" y="295" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9AA7C0">Background follow-ups and answered cards awaiting pickup</text>
+
+  <!-- Right Panel: Optimistic Concurrency -->
+  <rect x="736" y="28" width="432" height="284" rx="14" fill="#121724" stroke="#1F293D"/>
+  <text x="756" y="58" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#F2F5FC">Parallel-Safe Card Updates</text>
+  <text x="756" y="78" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#9AA7C0">Every card carries a signed write_base version.</text>
+
+  <!-- Step 1 -->
+  <rect x="756" y="96" width="392" height="44" rx="9" fill="#171E2E" stroke="#1F293D"/>
+  <text x="772" y="116" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#F2F5FC">1. Read card state</text>
+  <text x="772" y="132" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="11" fill="#9AA7C0">card read -&gt; version: 4, write_base: "v4.sig"</text>
+
+  <line x1="952" y1="140" x2="952" y2="162" stroke="#6E85AD" stroke-width="1.8" marker-end="url(#warr)"/>
+
+  <!-- Step 2 -->
+  <rect x="756" y="166" width="392" height="44" rx="9" fill="#102342" stroke="#2A5CAA"/>
+  <text x="772" y="186" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#4DA6FF">2. Write with expected base</text>
+  <text x="772" y="202" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="11" fill="#F2F5FC">card write --base "v4.sig" --state doing</text>
+
+  <!-- Branch arrows -->
+  <path d="M 852 210 L 852 232" fill="none" stroke="#6E85AD" stroke-width="1.8" marker-end="url(#warr)"/>
+  <path d="M 1052 210 L 1052 232" fill="none" stroke="#6E85AD" stroke-width="1.8" marker-end="url(#warr)"/>
+
+  <!-- Outcome Adopted -->
+  <rect x="756" y="236" width="188" height="58" rx="9" fill="#0B291C" stroke="#1C6B46"/>
+  <text x="770" y="257" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#5CE6A0">200 Adopted</text>
+  <text x="770" y="274" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#5CE6A0">Version bumps to v5</text>
+  <text x="770" y="288" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#9AA7C0">Audit row written</text>
+
+  <!-- Outcome Conflict -->
+  <rect x="960" y="236" width="188" height="58" rx="9" fill="#2C1B0D" stroke="#8A4B16"/>
+  <text x="974" y="257" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#FBBF6E">409 Stale Base</text>
+  <text x="974" y="274" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#FBBF6E">Zero silent overwrite</text>
+  <text x="974" y="288" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#9AA7C0">Agent re-reads &amp; merges</text>
+</svg>

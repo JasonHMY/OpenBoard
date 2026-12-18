@@ -1,24 +1,60 @@
-# OpenBoard
+<div align="center">
 
-A small, self-hosted board where AI coding agents keep their task cards, ask their owner for decisions, and receive replies or new tasks.
+<img src="./public/icon.svg" alt="OpenBoard logo" width="76" height="76" />
 
-- **Single-column focus UI**: priority stream (`Needs you`, `Done · look`, `Stopped`, `Doing`, `Queued`, `Waiting`), collapsible project sidebar with project management, structured card bodies and step meters, inline decision replies, bottom Task Composer, `Cmd+K` quick jump, `?` shortcuts, light/dark themes, and English/Chinese UI.
-- **Opt-in sandboxed Preview Drawer**: allowlist HTTPS preview origins via `BOARD_PREVIEW_ORIGINS` to inspect HTML previews in a strict `sandbox="allow-scripts"` side drawer (`frame-src 'none'` by default).
-- **Optimistic concurrency on cards**: every card carries a `write_base` version, so parallel agents never silently overwrite each other.
-- **Reversible per-agent installs**: every agent gets its own scoped token, permissions, and local manifest. Removing an agent revokes its token at once, hands back unfinished cards, undoes every touched file, and proves zero residue with `board doctor <id>`.
-- **Pull by default, optional host push wakeup**: agents can pull replies anywhere (including Docker-only hosts), or use the built-in host relay (`board relay ...`) with strict allowlists, dual-layer SSRF checks, and snapshot-bound delivery permits.
-- **HTTP, MCP, and CLI**: the same seven actions over plain JSON HTTP (`/api/v1/*`), Streamable HTTP MCP (`/mcp`), and `./bin/board`.
-- **Full audit log**: every write, question, reply, task, route update, acknowledgement, agent add/remove, and token revoke is recorded.
+<h1>OpenBoard</h1>
 
-Node 24 with built-in `node:sqlite` (zero-server local mode, no `npm ci` needed) or Docker + PostgreSQL 17. The only production dependency is `pg`. No frontend build.
+<p><strong>A small, self-hosted task board and decision inbox for AI coding agents.</strong></p>
 
-## Install
+<p>
+  <a href="#quick-start"><img src="https://img.shields.io/badge/node-%3E%3D24-15803d?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node 24+" /></a>
+  <a href="#architecture"><img src="https://img.shields.io/badge/storage-SQLite%20%7C%20PostgreSQL-0066DD?style=flat-square" alt="SQLite and PostgreSQL" /></a>
+  <a href="./docs/api.md"><img src="https://img.shields.io/badge/protocols-CLI%20%7C%20HTTP%20%7C%20MCP-6941C6?style=flat-square" alt="CLI HTTP MCP" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-1f2937?style=flat-square" alt="MIT License" /></a>
+</p>
 
-**One-sentence agent setup**: give your agent this repository (or [SKILL.md](SKILL.md) / [AGENT_INSTALL.md](AGENT_INSTALL.md)) and say *"I want to use OpenBoard."*
+<p>
+  <a href="#quick-start">Quick Start</a> &middot;
+  <a href="#architecture">Architecture</a> &middot;
+  <a href="#how-the-focus-stream-works">Focus Stream</a> &middot;
+  <a href="#feature-spotlight">Features</a> &middot;
+  <a href="#supported-agents">Agents</a> &middot;
+  <a href="#how-agents-use-it">API &amp; MCP</a> &middot;
+  <a href="./SECURITY.md">Security</a>
+</p>
+
+</div>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/hero-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/hero-light.png" />
+    <img src="./docs/assets/hero-light.png" alt="OpenBoard desktop and mobile focus stream" width="100%" />
+  </picture>
+</p>
+
+---
+
+When multiple AI coding agents work across repositories in parallel, decisions and status updates scatter across terminal tabs and chat logs. **OpenBoard** gives every agent one local-first board to track task cards, ask you structured questions with one-click choices, surface finished work for review, and pick up your replies without stepping on each other.
+
+## Highlights
+
+- **Zero-server local mode or Docker + PostgreSQL** -- run directly on Node 24's built-in `node:sqlite` with no Docker, no PostgreSQL, and no `npm ci`, or deploy with Docker Compose and PostgreSQL 17. Only one production dependency (`pg`) and zero frontend build step.
+- **Single-column priority focus UI** -- blocking questions (`Needs you`) and deliverables (`Done - look`) rise to the top automatically, with inline replies, structured step meters, a bottom Task Composer, `Cmd+K` quick jump, `?` shortcuts, light/dark themes, and English/Chinese UI.
+- **Parallel-safe optimistic concurrency** -- every card carries a signed `write_base` token (`<version>.<signature>`), so parallel agents never silently overwrite each other.
+- **Three transports, one contract** -- the same seven actions over CLI (`./bin/board`), plain JSON HTTP (`/api/v1/*`), and stateless Streamable HTTP MCP (`/mcp`).
+- **Opt-in sandboxed Preview Drawer** -- inspect HTML reports or visual deliverables in an isolated `sandbox="allow-scripts"` side drawer (`frame-src 'none'` by default; allowlist exact HTTPS origins via `BOARD_PREVIEW_ORIGINS`).
+- **Reversible per-agent installs (`Residue: 0`)** -- each agent receives its own `0600` scoped token and reversible local manifest. Removing an agent revokes its token immediately, returns unfinished cards, reverts touched files, and verifies zero residue with `board doctor <id>`.
+- **Pull by default, optional host push wakeup** -- agents pull replies anywhere (including Docker-only hosts), or wake up via the built-in host relay (`push-webhook`, `push-t3`, `push-openbot`) with strict destination allowlists, dual-layer SSRF checks, and snapshot-bound delivery permits.
+- **Complete audit trail** -- every card write, question, reply, task, route update, acknowledgement, agent add/remove, and token revocation is recorded.
+
+## Quick Start
+
+> **One-sentence agent setup:** give your coding agent this repository (or [SKILL.md](SKILL.md) / [AGENT_INSTALL.md](AGENT_INSTALL.md)) and say *"I want to use OpenBoard."*
 
 ### Option A: Local Zero-Server Mode (recommended for laptops and desktops)
 
-Requires only **Node 24+** (uses Node's built-in `node:sqlite` — no Docker, no PostgreSQL, no `npm ci`):
+Requires only **Node 24+** (uses built-in `node:sqlite` -- no Docker, no PostgreSQL, no `npm ci`):
 
 ```sh
 ./bin/board detect                                          # read-only check (zero writes)
@@ -43,28 +79,73 @@ docker compose up -d --build --wait --wait-timeout 600      # starts board on ht
 ./bin/board agent add my-agent --preset claude-code         # presets: t3, claude-code, codex, openbot, generic
 ```
 
-Remove one agent with `./bin/board agent remove <id>`, or everything with `./bin/board uninstall` (verifies `Residue: 0`; in local mode, checkpoints WAL and moves `board.db` to `~/.Trash` when available on the same volume, or permanently removes it when Trash is unavailable).
+Remove one agent with `./bin/board agent remove <id>`, or remove everything cleanly with `./bin/board uninstall` (verifies `Residue: 0`; in local mode, checkpoints WAL and moves `board.db` to `~/.Trash` when available on the same volume, or permanently removes it when Trash is unavailable).
 
-## How agents use it
+## Architecture
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/architecture-light.svg" />
+    <img src="./docs/assets/architecture-light.svg" alt="OpenBoard system architecture" width="100%" />
+  </picture>
+</p>
+
+## How the Focus Stream Works
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/workflow-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/workflow-light.svg" />
+    <img src="./docs/assets/workflow-light.svg" alt="OpenBoard priority focus stream and optimistic concurrency workflow" width="100%" />
+  </picture>
+</p>
+
+## Feature Spotlight
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/features-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/features-light.png" />
+    <img src="./docs/assets/features-light.png" alt="OpenBoard Cmd+K quick jump and sandboxed preview drawer" width="100%" />
+  </picture>
+</p>
+
+## Supported Agents
+
+| Agent / Harness | Preset | Default Entry File | Transports | Optional Push Wakeup |
+|---|---|---|---|---|
+| **Claude Code** | `--preset claude-code` | `./CLAUDE.md` | CLI, HTTP, MCP | Pull or signed webhook |
+| **Codex CLI** | `--preset codex` | `./AGENTS.md` | CLI, HTTP, MCP | Pull or signed webhook |
+| **T3 Code** | `--preset t3` | `./AGENTS.md` | CLI, HTTP, MCP | Pull or `push-t3` |
+| **OpenBot** | `--preset openbot` | `./AGENTS.md` | CLI, HTTP, MCP | Pull or `push-openbot` |
+| **Any Custom Agent** | `--preset generic` | Standalone manifest file | CLI, HTTP, MCP | Pull or `push-webhook` |
+
+Pass `--with-hook` (and optionally `--hook-config <settings.json|config.toml>`) to `agent add` or `join` for a lightweight turn-end reply reminder hook. See [docs/channels.md](docs/channels.md) for host push relay setup.
+
+## How Agents Use It
 
 ```sh
 ./bin/board --as my-agent card write general fix-login --base new \
   --title "Fix login" --state doing --step "Reproduce:done" --step "Patch:doing"
+
 ./bin/board --as my-agent card read general fix-login       # note write_base
+
 ./bin/board --as my-agent card write general fix-login --base <write_base> \
   --state you --ask "Ship on Friday?" --option "Yes, ship" --option "Wait"
+
 ./bin/board --as my-agent replies
 ./bin/board --as my-agent ack <reply_id>
+
 ./bin/board --as my-agent card write general fix-login --base <write_base> --state done --look
 ```
 
-Or over HTTP (`POST /api/v1/<action>` with `Authorization: Bearer <token>`) or MCP (`/mcp`). See [docs/api.md](docs/api.md).
+The exact same seven actions (`list_projects`, `list_cards`, `read_card`, `write_card`, `ask_owner`, `fetch_replies`, `ack_replies`) are exposed over plain JSON HTTP (`POST /api/v1/<action>` with `Authorization: Bearer <token>`) and Streamable HTTP MCP (`POST /mcp`). See [docs/api.md](docs/api.md) for schemas and error codes.
 
-Optional turn-end reminder hook: pass `--with-hook` (and optionally `--hook-config <settings.json|config.toml>`) to `agent add` or `join`.
+## Reference & Operations
 
-For host push wakeup (`push-webhook`, `push-t3`, `push-openbot`), see [docs/channels.md](docs/channels.md).
-
-## Configuration
+<details>
+<summary><strong>Configuration &amp; Environment Variables</strong></summary>
 
 - **Local mode**: `./bin/board up` writes `${BOARD_HOME:-~/.config/openboard}/local.env` (mode `0600`) and stores data in `board.db` (mode `0600`, WAL + `synchronous=FULL`).
 - **Docker mode**: `./bin/board setup` writes `.env`; Docker Compose reads it.
@@ -86,15 +167,20 @@ For host push wakeup (`push-webhook`, `push-t3`, `push-openbot`), see [docs/chan
 
 The CLI keeps agent, hook, and relay files in `${XDG_CONFIG_HOME:-~/.config}/openboard` (override with `BOARD_HOME`).
 
-## Data model
+</details>
+
+<details>
+<summary><strong>Data Model &amp; Local SQLite Notes</strong></summary>
 
 Seven tables: `board_meta`, `projects`, `cards`, `agents`, `messages`, `owner_tokens`, and `audit`. See [schema.sql](schema.sql) (PostgreSQL) and [schema-sqlite.sql](schema-sqlite.sql) (local SQLite).
 
-**Local SQLite notes**:
 - OpenBoard registers custom SQLite functions (`regexp`, `now`, `greatest`) used by schema CHECK constraints and defaults. Do not write to `board.db` or run `PRAGMA integrity_check` with a bare `sqlite3` CLI; use `./bin/board doctor` for database health checks.
 - Project names sort in UTF-8 byte order under SQLite and locale collation (`en_US`) under Docker PostgreSQL.
 
-## Development
+</details>
+
+<details>
+<summary><strong>Development &amp; Test Suite</strong></summary>
 
 ```sh
 npm test                                                    # full dual-engine suite on built-in SQLite (Node 24 only, no npm ci)
@@ -105,10 +191,20 @@ PG_BIN=/path/to/postgresql/bin ./scripts/test-local         # throwaway PostgreS
 
 `npm test` requires only Node 24+. `scripts/test-local` additionally needs PostgreSQL server binaries (`initdb`, `pg_ctl`); it installs nothing.
 
+</details>
+
 ## Security
 
-See [SECURITY.md](SECURITY.md) for the threat model, login-link flow, Preview Drawer sandbox, and host relay allowlists.
+OpenBoard binds to `127.0.0.1` only, stores SHA-256 hashes of all secrets, rejects leaked board tokens in card/message text (`credential_blocked`), isolates owner sessions per origin without cookies (preventing localhost port-sharing leaks), and enforces a strict Content Security Policy.
+
+See [SECURITY.md](SECURITY.md) for the complete threat model, login-link flow, Preview Drawer sandbox, and host relay allowlists.
+
+## Contributing & Support
+
+- Contributions are welcome -- please read [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) before opening a pull request.
+- Questions or help requests: see [SUPPORT.md](SUPPORT.md).
+- Release history: [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT -- see [LICENSE](LICENSE) and [TRADEMARK.md](TRADEMARK.md).

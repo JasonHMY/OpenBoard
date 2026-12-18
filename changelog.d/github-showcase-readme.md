@@ -1,0 +1,1 @@
+- Added: GitHub README showcase with theme-adaptive desktop/mobile screenshots, feature spotlight visuals, and architecture/workflow diagrams.
