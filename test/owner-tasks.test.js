@@ -94,7 +94,7 @@ describe('Batch 2C: POST /owner/task dispatch, recipient checks & rollback drill
     await board2c.close();
 
     const rbDir = tempDir('rollback-2c-2a2');
-    const tar = execFileSync('git', ['archive', 'v2-read-baseline'], { cwd: REPO, maxBuffer: 50 * 1024 * 1024 });
+    const tar = execFileSync('git', ['archive', 'f015c0a5725322e2c5bd05fc85d3a6c7b27ed27c'], { cwd: REPO, maxBuffer: 50 * 1024 * 1024 });
     execFileSync('tar', ['-xf', '-', '-C', rbDir], { input: tar });
     fs.symlinkSync(path.join(REPO, 'node_modules'), path.join(rbDir, 'node_modules'));
 

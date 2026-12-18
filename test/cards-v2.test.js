@@ -228,7 +228,7 @@ describe('Batch 2B: cards v2 fields, card_you lifecycle, permissions & anti-leak
 
     // Extract actual v2-read-baseline code into an isolated temp dir and boot it against the SAME database.
     const rbDir = tempDir('rollback-2a2');
-    const tar = execFileSync('git', ['archive', 'v2-read-baseline'], { cwd: REPO, maxBuffer: 50 * 1024 * 1024 });
+    const tar = execFileSync('git', ['archive', 'f015c0a5725322e2c5bd05fc85d3a6c7b27ed27c'], { cwd: REPO, maxBuffer: 50 * 1024 * 1024 });
     execFileSync('tar', ['-xf', '-', '-C', rbDir], { input: tar });
     fs.symlinkSync(path.join(REPO, 'node_modules'), path.join(rbDir, 'node_modules'));
 

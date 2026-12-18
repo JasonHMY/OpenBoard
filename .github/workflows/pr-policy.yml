@@ -30,6 +30,7 @@ jobs:
         with:
           script: |
             const MAX_OPEN_PRS = 3;
+            const MAX_ISSUE_REFS = 10;
             const XL_THRESHOLD = 1000;
             const MARKER = '<!-- openboard-pr-policy -->';
             const EXEMPT_ASSOC = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
@@ -64,11 +65,18 @@ jobs:
               }
             }
 
-            async function upsertStickyComment(issueNumber, body) {
+            async function findOwnStickyComment(issueNumber) {
               const comments = await github.paginate(github.rest.issues.listComments, {
                 owner, repo, issue_number: issueNumber, per_page: 100,
               });
-              const mine = comments.find((c) => typeof c.body === 'string' && c.body.includes(MARKER));
+              return comments.find(
+                (c) => c.user?.type === 'Bot' && c.user.login === 'github-actions[bot]' &&
+                  typeof c.body === 'string' && c.body.includes(MARKER),
+              );
+            }
+
+            async function upsertStickyComment(issueNumber, body) {
+              const mine = await findOwnStickyComment(issueNumber);
               if (!body) {
                 if (mine) {
                   await github.rest.issues.deleteComment({ owner, repo, comment_id: mine.id }).catch(() => {});
@@ -89,6 +97,11 @@ jobs:
               return;
             }
 
+            // Never mutate or re-evaluate closed/merged PRs on non-close events (such as labeled or edited).
+            if (action !== 'closed' && pr.state !== 'open') {
+              return;
+            }
+
             const openPrs = await github.paginate(github.rest.pulls.list, {
               owner, repo, state: 'open', per_page: 100,
             });
@@ -99,6 +112,10 @@ jobs:
               if (authorOpen.length <= MAX_OPEN_PRS) {
                 for (const other of authorOpen) {
                   await setLabel(other.number, 'pr-limit-exceeded', false, 'd93f0b', 'Author exceeds open external PR limit');
+                  const mine = await findOwnStickyComment(other.number);
+                  if (mine && mine.body.includes('Open PR limit exceeded:') && !mine.body.includes('needs-approved-issue')) {
+                    await github.rest.issues.deleteComment({ owner, repo, comment_id: mine.id }).catch(() => {});
+                  }
                 }
               }
               return;
@@ -123,11 +140,18 @@ jobs:
 
             // 2. Approved-issue gate when maintainer applies needs-approved-issue.
             if (labels.has('needs-approved-issue')) {
-              const body = pr.body || '';
+              const strippedBody = (pr.body || '').replace(/<!--[\s\S]*?-->/g, '');
               const refRe = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b/gi;
-              const nums = new Set();
+              const nums = [];
+              const seen = new Set();
               let m;
-              while ((m = refRe.exec(body)) !== null) nums.add(Number(m[1]));
+              while ((m = refRe.exec(strippedBody)) !== null && nums.length < MAX_ISSUE_REFS) {
+                const n = Number(m[1]);
+                if (!seen.has(n)) {
+                  seen.add(n);
+                  nums.push(n);
+                }
+              }
               let approvedFound = false;
               for (const n of nums) {
                 try {

@@ -21,6 +21,7 @@ async function openCdp(chromeBin, userDataDir) {
   const port = await freePort();
   const proc = spawn(chromeBin, [
     '--headless=new',
+    ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox'] : []),
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-gpu',

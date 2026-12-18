@@ -23,7 +23,7 @@ Open a Feature Request issue using the repository issue form and wait for a main
 - Authentication, authorization, relay allowlist, or security-boundary changes.
 - CI, release pipeline, or packaging changes.
 
-Broad product ideas and open-ended questions belong in the repository's GitHub Discussions tab.
+Broad product ideas and open-ended questions belong in GitHub Discussions when enabled (or a short question issue).
 
 ## Pull Request Rules
 
@@ -34,7 +34,7 @@ Broad product ideas and open-ended questions belong in the repository's GitHub D
    - For UI changes, attach before and after screenshots (or a short recording for motion/timing changes) directly in the GitHub PR description. Never commit screenshots or temporary binaries into the repository.
 5. **AI-assisted contributions.** Disclose any AI model/tool used in the PR template. You remain responsible for reading, testing, and understanding every line you submit. Unverified drive-by AI PRs will be closed without review.
 6. **Add a changelog fragment.** User-visible changes should include a short fragment file in `changelog.d/` (see [changelog.d/README.md](changelog.d/README.md)) instead of editing `CHANGELOG.md` directly.
-7. **Zero secrets or private data.** Never commit tokens (`wba_*`, `wbl_*`, `wbs_*`, `wbi_*`), `.env` files, personal file paths, or private data. All source files and docs outside `public/i18n.js` must remain ASCII English.
+7. **Zero secrets or private data.** Never commit tokens (`wba_*`, `wbl_*`, `wbs_*`, `wbi_*`), `.env` files, personal file paths, or private data. Keep CJK text strictly inside `public/i18n.js`; keep new documentation, templates, and changelog fragments pure ASCII English.
 
 ## PR Labels Used by Automation
 

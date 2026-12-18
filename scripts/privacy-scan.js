@@ -9,15 +9,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const SECRETS = [
-  ['board secret', /\bwb[alsi]_[A-Za-z0-9_-]{43}\b/],
+export const SECRETS = [
+  ['board secret', /wb[alsi]_[A-Za-z0-9_-]{43,}/],
   ['private key', /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
-  ['AWS key id', /\bAKIA[0-9A-Z]{16}\b/],
-  ['GitHub token', /\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})\b/],
-  ['OpenAI-style key', /\bsk-[A-Za-z0-9_-]{20,}\b/],
-  ['Slack token', /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/],
-  ['Google API key', /\bAIza[0-9A-Za-z_-]{35}\b/],
-  ['JWT', /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/],
+  ['AWS key id', /(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}(?![A-Za-z0-9_])/],
+  ['GitHub token', /(?<![A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})(?![A-Za-z0-9_])/],
+  ['OpenAI-style key', /(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/],
+  ['Slack token', /(?<![A-Za-z0-9_-])xox[abprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9_-])/],
+  ['Google API key', /(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])/],
+  ['JWT', /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/],
   ['password in URL', /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:(?!\$\{)[^\s@/]{3,}@/i],
   ['assigned secret', /\b(password|passwd|secret|api[_-]?key|access[_-]?token)\s*[:=]\s*["'][^"'\s]{12,}["']/i],
 ];

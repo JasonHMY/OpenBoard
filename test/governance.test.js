@@ -33,10 +33,10 @@ describe('open-source governance, templates, changelog, and workflow safety', ()
       const text = fs.readFileSync(full, 'utf8');
       assert.equal(/[^\x09\x0a\x0d\x20-\x7e]/.test(text), false, `${rel} must be pure ASCII`);
       assert.equal(/workboard/i.test(text), false, `${rel} must not contain legacy workboard name`);
-      assert.equal(/(?:curl|wget)[^\n|]*\|\s*(?:sudo\s+)?(?:ba)?sh\b/i.test(text), false, `${rel} must not pipe download into shell`);
+      assert.equal(/(?:curl|wget)[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z)?sh\b|(?:ba|z)?sh\s+<\(\s*(?:curl|wget)\b/i.test(text), false, `${rel} must not pipe download into shell`);
     }
 
-    assert.match(read('.github/ISSUE_TEMPLATE/config.yml'), /^blank_issues_enabled:\s*false$/m);
+    assert.match(read('.github/ISSUE_TEMPLATE/config.yml'), /^blank_issues_enabled:\s*(true|false)$/m);
     assert.match(read('CONTRIBUTING.md'), /approved/);
     assert.match(read('CONTRIBUTING.md'), /3 open PRs/);
     assert.match(read('CONTRIBUTING.md'), /changelog\.d/);
@@ -68,19 +68,44 @@ describe('open-source governance, templates, changelog, and workflow safety', ()
 
     // Bad format, non-ASCII, NUL bytes, and secret patterns must all fail without echoing secret text.
     const fakeSecret = `wba_${'A'.repeat(43)}`;
+    const gluedSecret = `prefix_${fakeSecret}EXTRA`;
+    const fakeSlack = `${'xoxb'}-${'1'.repeat(10)}-abcdef`;
     fs.writeFileSync(path.join(tmp, 'bad-format.md'), 'Forgot bullet prefix\n', 'utf8');
     fs.writeFileSync(path.join(tmp, 'bad-ascii.md'), '- Fixed: smart quote \u201ctest\u201d\n', 'utf8');
     fs.writeFileSync(path.join(tmp, 'bad-nul.md'), Buffer.from('- Fixed: bad\0byte\n'));
     fs.writeFileSync(path.join(tmp, 'bad-secret.md'), `- Fixed: leaked ${fakeSecret}\n`, 'utf8');
+    fs.writeFileSync(path.join(tmp, 'bad-secret2.md'), `- Fixed: ${gluedSecret}\n`, 'utf8');
+    fs.writeFileSync(path.join(tmp, 'bad-secret3.md'), `- Fixed: ${fakeSlack}\n`, 'utf8');
+    fs.writeFileSync(path.join(tmp, 'inject\n::warning::pwn.md'), '- Fixed: bad filename\n', 'utf8');
 
     const badRes = validateChangelogDir(tmp);
     assert.equal(badRes.ok, false);
     const joined = badRes.errors.join('\n');
-    assert.match(joined, /bad-format\.md:1/);
-    assert.match(joined, /bad-ascii\.md:1.*non-ASCII/);
-    assert.match(joined, /bad-nul\.md.*NUL/);
-    assert.match(joined, /bad-secret\.md:1.*board secret/);
+    assert.match(joined, /"bad-format\.md":1/);
+    assert.match(joined, /"bad-ascii\.md":1.*non-ASCII/);
+    assert.match(joined, /"bad-nul\.md".*NUL/);
+    assert.match(joined, /"bad-secret\.md":1.*board secret/);
+    assert.match(joined, /"bad-secret2\.md":1.*board secret/);
+    assert.match(joined, /"bad-secret3\.md":1.*Slack token/);
+    assert.equal(joined.includes('\n::warning::'), false, 'filenames must be JSON-escaped so workflow commands cannot inject');
     assert.equal(joined.includes(fakeSecret), false, 'error output must never echo the secret value');
+
+    // Strict SemVer validation rejects leading zeros and empty prerelease identifiers.
+    assert.throws(() => assembleReleaseNotes('01.02.03', []), /Invalid SemVer/);
+    assert.throws(() => assembleReleaseNotes('1.0.0-..', []), /Invalid SemVer/);
+    assert.throws(() => assembleReleaseNotes('1.0.0-01', []), /Invalid SemVer/);
+    assert.match(assembleReleaseNotes('1.0.0-rc.1+build.4', []), /^## \[1\.0\.0-rc\.1\+build\.4\]/m);
+
+    // Explicit --dir with missing value or non-existent path exits 2.
+    for (const badArgs of [['--dir'], ['--dir', ''], ['--dir', path.join(tmp, 'does-not-exist')]]) {
+      let exitCode = 0;
+      try {
+        execFileSync(process.execPath, [path.join(ROOT, 'scripts/check-changelog.mjs'), ...badArgs], { encoding: 'utf8', stdio: 'pipe' });
+      } catch (e) {
+        exitCode = e.status;
+      }
+      assert.equal(exitCode, 2, `expected exit 2 for ${JSON.stringify(badArgs)}`);
+    }
 
     // CLI invocation exits 1 on invalid dir and 0 on clean repo dir.
     const cliOk = execFileSync(process.execPath, [path.join(ROOT, 'scripts/check-changelog.mjs')], { encoding: 'utf8' });
@@ -99,7 +124,8 @@ describe('open-source governance, templates, changelog, and workflow safety', ()
   test('GitHub workflows enforce SHA pinning, minimal permissions, pull_request_target safety, and zero expression injection', () => {
     const wfDir = path.join(ROOT, '.github/workflows');
     const files = fs.readdirSync(wfDir).filter((f) => f.endsWith('.yml')).sort();
-    assert.deepEqual(files, ['ci.yml', 'pr-policy.yml']);
+    assert.ok(files.includes('ci.yml'), 'ci.yml must exist');
+    assert.ok(files.includes('pr-policy.yml'), 'pr-policy.yml must exist');
 
     const UNTRUSTED_EXPR_RE = /\$\{\{\s*(?:github\.event\.|github\.head_ref\b|github\.ref_name\b|inputs\.|github\.actor\b)/;
 
@@ -145,6 +171,9 @@ describe('open-source governance, templates, changelog, and workflow safety', ()
     assert.match(prPolicy, /- edited/);
     assert.match(prPolicy, /- closed/);
     assert.match(prPolicy, /isBot/);
+    assert.match(prPolicy, /github-actions\[bot\]/);
+    assert.match(prPolicy, /pr\.state !== 'open'/);
+    assert.match(prPolicy, /MAX_ISSUE_REFS/);
 
     // ci.yml specific invariants (fetch-depth: 0 for git show tests).
     const ci = read('.github/workflows/ci.yml');

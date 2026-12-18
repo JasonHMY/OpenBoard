@@ -5,30 +5,32 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SECRETS } from './privacy-scan.js';
 
 const CATEGORIES = ['Added', 'Changed', 'Deprecated', 'Removed', 'Fixed', 'Security'];
 const LINE_RE = /^- (Added|Changed|Deprecated|Removed|Fixed|Security): (\S.*)$/;
 const NON_ASCII_RE = /[^\x09\x0a\x0d\x20-\x7e]/;
-const SECRETS = [
-  ['board secret', /\bwb[alsi]_[A-Za-z0-9_-]{43}\b/],
-  ['private key', /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
-  ['AWS key id', /\bAKIA[0-9A-Z]{16}\b/],
-  ['GitHub token', /\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})\b/],
-  ['OpenAI-style key', /\bsk-[A-Za-z0-9_-]{20,}\b/],
-  ['JWT', /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/],
-  ['password in URL', /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:(?!\$\{)[^\s@/]{3,}@/i],
-];
+// Official SemVer 2.0.0 grammar (semver.org).
+const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const MAX_LINES = 20;
 const MAX_LINE_LEN = 300;
 const UTF8_FATAL = new TextDecoder('utf-8', { fatal: true });
 
-export function validateChangelogDir(dir) {
-  if (!fs.existsSync(dir)) {
-    return { ok: true, files: [], entries: [], errors: [] };
+export function validateChangelogDir(dir, { requireExists = false } = {}) {
+  let st;
+  try {
+    st = fs.lstatSync(dir);
+  } catch (e) {
+    if (e.code === 'ENOENT') {
+      if (requireExists) {
+        return { ok: false, files: [], entries: [], errors: [`${JSON.stringify(dir)}: directory does not exist`] };
+      }
+      return { ok: true, files: [], entries: [], errors: [] };
+    }
+    throw e;
   }
-  const st = fs.lstatSync(dir);
   if (st.isSymbolicLink() || !st.isDirectory()) {
-    return { ok: false, files: [], entries: [], errors: [`${dir}: must be a regular directory`] };
+    return { ok: false, files: [], entries: [], errors: [`${JSON.stringify(dir)}: must be a regular directory`] };
   }
   const names = fs.readdirSync(dir).sort();
   const files = [];
@@ -37,27 +39,28 @@ export function validateChangelogDir(dir) {
 
   for (const name of names) {
     if (name === 'README.md' || name === '.gitkeep') continue;
+    const safeName = JSON.stringify(name);
     const full = path.join(dir, name);
     const fst = fs.lstatSync(full);
     if (fst.isSymbolicLink() || !fst.isFile()) {
-      errors.push(`${name}: must be a regular file`);
+      errors.push(`${safeName}: must be a regular file`);
       continue;
     }
     if (!/^[a-z0-9][a-z0-9._-]{0,79}\.md$/.test(name)) {
-      errors.push(`${name}: filename must be lowercase ASCII ending in .md`);
+      errors.push(`${safeName}: filename must be lowercase ASCII ending in .md`);
       continue;
     }
     files.push(name);
     const buf = fs.readFileSync(full);
     if (buf.includes(0)) {
-      errors.push(`${name}: contains NUL/binary bytes`);
+      errors.push(`${safeName}: contains NUL/binary bytes`);
       continue;
     }
     let text;
     try {
       text = UTF8_FATAL.decode(buf);
     } catch {
-      errors.push(`${name}: invalid UTF-8`);
+      errors.push(`${safeName}: invalid UTF-8`);
       continue;
     }
     const rawLines = text.replace(/\r\n/g, '\n').split('\n');
@@ -68,26 +71,26 @@ export function validateChangelogDir(dir) {
       nonEmpty.push({ num: i + 1, line });
     }
     if (!nonEmpty.length) {
-      errors.push(`${name}: fragment is empty`);
+      errors.push(`${safeName}: fragment is empty`);
       continue;
     }
     if (nonEmpty.length > MAX_LINES) {
-      errors.push(`${name}: too many entries (${nonEmpty.length} > ${MAX_LINES})`);
+      errors.push(`${safeName}: too many entries (${nonEmpty.length} > ${MAX_LINES})`);
       continue;
     }
     for (const { num, line } of nonEmpty) {
       if (NON_ASCII_RE.test(line)) {
-        errors.push(`${name}:${num}: contains non-ASCII character`);
+        errors.push(`${safeName}:${num}: contains non-ASCII character`);
         continue;
       }
       if (line.length > MAX_LINE_LEN) {
-        errors.push(`${name}:${num}: line exceeds ${MAX_LINE_LEN} characters`);
+        errors.push(`${safeName}:${num}: line exceeds ${MAX_LINE_LEN} characters`);
         continue;
       }
       let hitSecret = false;
       for (const [label, re] of SECRETS) {
         if (re.test(line)) {
-          errors.push(`${name}:${num}: contains disallowed secret pattern (${label})`);
+          errors.push(`${safeName}:${num}: contains disallowed secret pattern (${label})`);
           hitSecret = true;
           break;
         }
@@ -95,7 +98,7 @@ export function validateChangelogDir(dir) {
       if (hitSecret) continue;
       const m = LINE_RE.exec(line);
       if (!m) {
-        errors.push(`${name}:${num}: must start with "- (${CATEGORIES.join('|')}): <summary>"`);
+        errors.push(`${safeName}:${num}: must start with "- (${CATEGORIES.join('|')}): <summary>"`);
         continue;
       }
       entries.push({ file: name, category: m[1], summary: m[2].trim() });
@@ -106,8 +109,8 @@ export function validateChangelogDir(dir) {
 }
 
 export function assembleReleaseNotes(version, entries, date = new Date().toISOString().slice(0, 10)) {
-  if (!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(version)) {
-    throw new Error(`Invalid SemVer version: ${version}`);
+  if (!SEMVER_RE.test(version)) {
+    throw new Error(`Invalid SemVer version: ${JSON.stringify(version)}`);
   }
   const byCat = new Map(CATEGORIES.map((c) => [c, []]));
   for (const e of entries) {
@@ -132,17 +135,23 @@ export function assembleReleaseNotes(version, entries, date = new Date().toISOSt
 
 function parseCli(argv) {
   let dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'changelog.d');
+  let explicitDir = false;
   let assemble = null;
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--dir') {
-      dir = path.resolve(argv[++i] ?? '');
+      const val = argv[++i];
+      if (!val || val.startsWith('--')) throw new Error('--dir requires a non-empty directory path');
+      dir = path.resolve(val);
+      explicitDir = true;
     } else if (argv[i] === '--assemble') {
-      assemble = argv[++i] ?? '';
+      const val = argv[++i];
+      if (!val || val.startsWith('--')) throw new Error('--assemble requires a SemVer version');
+      assemble = val;
     } else {
-      throw new Error(`Unknown argument: ${argv[i]}`);
+      throw new Error(`Unknown argument: ${JSON.stringify(argv[i])}`);
     }
   }
-  return { dir, assemble };
+  return { dir, explicitDir, assemble };
 }
 
 if (process.argv[1]) {
@@ -154,11 +163,11 @@ if (process.argv[1]) {
   }
   if (same) {
     try {
-      const { dir, assemble } = parseCli(process.argv.slice(2));
-      const res = validateChangelogDir(dir);
+      const { dir, explicitDir, assemble } = parseCli(process.argv.slice(2));
+      const res = validateChangelogDir(dir, { requireExists: explicitDir });
       if (!res.ok) {
         for (const e of res.errors) process.stderr.write(`changelog: ${e}\n`);
-        process.exit(1);
+        process.exit(explicitDir && res.errors.some((e) => e.includes('directory does not exist')) ? 2 : 1);
       }
       if (assemble !== null) {
         process.stdout.write(assembleReleaseNotes(assemble, res.entries));
