@@ -2,21 +2,123 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
-  <title>Workboard</title>
+  <meta name="robots" content="noindex">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Board">
+  <meta name="theme-color" content="#F2F2F7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <title>Board</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <link rel="stylesheet" href="/design-system/tokens.css">
+  <link rel="stylesheet" href="/design-system/components.css">
+  <link rel="stylesheet" href="/wb-tokens.css">
   <link rel="stylesheet" href="/style.css">
+  <link rel="modulepreload" href="/wb-body.js">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <header class="top">
-    <h1 id="title">Workboard</h1>
-    <nav id="tabs" class="tabs" hidden></nav>
-    <div class="actions">
-      <button id="lang" type="button" class="ghost"></button>
-      <button id="logout" type="button" class="ghost" hidden></button>
+  <svg class="svg-defs" width="0" height="0" aria-hidden="true">
+    <defs>
+      <symbol id="i-chev" viewBox="0 0 16 16">
+        <path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="i-sun" viewBox="0 0 20 20">
+        <circle cx="10" cy="10" r="3.6" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="i-moon" viewBox="0 0 20 20">
+        <path d="M14.8 12.4A5.8 5.8 0 0 1 7.6 5.2a5.8 5.8 0 1 0 7.2 7.2Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="i-sliders" viewBox="0 0 20 20">
+        <path d="M3.5 6h13M3.5 10h13M3.5 14h13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        <circle cx="7" cy="6" r="1.8" fill="var(--bg)" stroke="currentColor" stroke-width="1.6"/>
+        <circle cx="13" cy="10" r="1.8" fill="var(--bg)" stroke="currentColor" stroke-width="1.6"/>
+        <circle cx="9" cy="14" r="1.8" fill="var(--bg)" stroke="currentColor" stroke-width="1.6"/>
+      </symbol>
+      <symbol id="i-check" viewBox="0 0 16 16">
+        <path d="M3.5 8.5 6.5 11.5 12.5 4.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <div class="shell" id="shell">
+    <aside class="side" id="side" aria-label="Projects" hidden>
+      <div class="side-head">
+        <div class="brand">
+          <img class="brand-icon" src="/icon.svg" alt="" width="24" height="24">
+          <span class="brand-name" id="brand-name">Board</span>
+        </div>
+        <button id="side-fold" type="button" class="icon-btn side-fold-btn" aria-expanded="true"></button>
+      </div>
+      <button id="side-rail" type="button" class="side-rail" aria-expanded="false"></button>
+      <div class="side-scroll">
+        <nav class="plist" id="plist" aria-label="Projects"></nav>
+        <div class="pothers" id="pothers"></div>
+        <div class="side-sep"></div>
+        <nav class="vlist" id="vlist" aria-label="Views"></nav>
+      </div>
+      <div class="side-foot">
+        <button id="manage-projects" type="button" class="foot-btn"></button>
+        <div class="foot-utils">
+          <button id="theme-side" type="button" class="util-btn"></button>
+          <button id="lang-side" type="button" class="util-btn"></button>
+          <button id="logout-side" type="button" class="util-btn"></button>
+        </div>
+      </div>
+    </aside>
+
+    <div class="col">
+      <header class="top" id="top">
+        <div class="top-row">
+          <div class="brand brand-mobile">
+            <img class="brand-icon" src="/icon.svg" alt="" width="22" height="22">
+            <span class="brand-name" id="brand-name-mobile">Board</span>
+          </div>
+          <h1 class="view-title" id="view-title">Board</h1>
+          <div class="top-actions">
+            <button id="manage-projects-top" type="button" class="util-btn mobile-only" hidden></button>
+            <button id="theme-top" type="button" class="util-btn"></button>
+            <button id="lang-top" type="button" class="util-btn"></button>
+            <button id="logout-top" type="button" class="util-btn" hidden></button>
+          </div>
+        </div>
+        <div class="mobile-nav" id="mobile-nav" hidden>
+          <div class="mtabs" id="mobile-projects" role="tablist"></div>
+          <div class="mviews" id="mobile-views"></div>
+        </div>
+      </header>
+      <main id="main" class="main"></main>
     </div>
-  </header>
-  <main id="main"></main>
+  </div>
+
+  <dialog id="projects-dialog" class="modal" aria-labelledby="projects-dialog-title">
+    <div class="modal-head">
+      <h2 id="projects-dialog-title"></h2>
+      <button id="projects-close" type="button" class="util-btn"></button>
+    </div>
+    <p id="projects-hint" class="muted modal-hint"></p>
+    <div id="projects-list" class="proj-edit-list"></div>
+    <form id="projects-add-form" class="proj-add-form">
+      <h3 id="projects-add-title"></h3>
+      <div class="form-grid">
+        <label>
+          <span id="projects-slug-label"></span>
+          <input id="proj-new-slug" type="text" maxlength="63" autocomplete="off" required>
+        </label>
+        <label>
+          <span id="projects-display-label"></span>
+          <input id="proj-new-display" type="text" maxlength="80" autocomplete="off">
+        </label>
+      </div>
+      <p id="projects-err" class="form-err" role="alert"></p>
+      <button id="projects-add-btn" type="submit" class="pri-btn"></button>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>
