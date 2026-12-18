@@ -17,25 +17,48 @@ export class AgentError extends Error {
   }
 }
 
+export function checkRouteFields(channel, route = null) {
+  const normRoute = route === undefined ? null : route;
+  const routeJson = normRoute === null ? null : JSON.stringify(normRoute);
+  if (typeof routeJson === 'string' && SECRET.test(routeJson)) {
+    throw new AgentError(400, 'credential_blocked', 'labels, routes and permissions must not hold board secrets');
+  }
+  if (typeof channel !== 'string' || !CHANNEL.test(channel)) {
+    throw new AgentError(400, 'invalid_channel', 'channel must be pull or push-<name>');
+  }
+  if (channel === 'pull' ? normRoute !== null : (normRoute === null || typeof normRoute !== 'object' || Array.isArray(normRoute))) {
+    throw new AgentError(400, 'invalid_route', 'pull takes no route; a push-* channel needs a route object for its plugin');
+  }
+  if (typeof routeJson === 'string' && (routeJson.length > 4096 || routeJson.includes('\u0000'))) {
+    throw new AgentError(400, 'invalid_route', 'route is too large or contains invalid bytes');
+  }
+  return { channel, route: normRoute };
+}
+
 export function checkAgentFields({ id, kind, channel, route = null, label, permissions }) {
+  const name = label ?? id;
+  if ((typeof name === 'string' && SECRET.test(name)) ||
+      SECRET.test(JSON.stringify(route ?? null)) ||
+      SECRET.test(JSON.stringify(permissions ?? null))) {
+    throw new AgentError(400, 'credential_blocked', 'labels, routes and permissions must not hold board secrets');
+  }
   if (typeof id !== 'string' || !AGENT_ID.test(id) || id.length < 2 || id.length > 48) {
     throw new AgentError(400, 'invalid_id', 'id must be 2-48 characters: lowercase letters and digits, single dashes between them');
   }
   if (RESERVED.has(id)) throw new AgentError(400, 'invalid_id', `${id} is reserved`);
   if (typeof kind !== 'string' || !KIND.test(kind)) throw new AgentError(400, 'invalid_kind', 'kind must be a short lowercase word such as claude-code, codex, cloud or other');
-  if (typeof channel !== 'string' || !CHANNEL.test(channel)) throw new AgentError(400, 'invalid_channel', 'channel must be pull or push-<name>');
-  if (channel === 'pull' ? route !== null : (route === null || typeof route !== 'object' || Array.isArray(route))) {
-    throw new AgentError(400, 'invalid_route', 'pull takes no route; a push-* channel needs a route object for its plugin');
-  }
-  const name = label ?? id;
+  const checkedRoute = checkRouteFields(channel, route);
   if (typeof name !== 'string' || !name.trim() || name.length > 40 || /[\u0000-\u001f\u007f]/.test(name)) {
     throw new AgentError(400, 'invalid_label', 'label must be one line of up to 40 characters');
   }
-  if (route !== null && JSON.stringify(route).length > 4096) throw new AgentError(400, 'invalid_route', 'route is too large');
-  if (SECRET.test(name) || SECRET.test(JSON.stringify(route)) || SECRET.test(JSON.stringify(permissions ?? null))) {
-    throw new AgentError(400, 'credential_blocked', 'labels, routes and permissions must not hold board secrets');
-  }
-  return { id, kind, channel, route, label: name.trim(), permissions: checkPermissions(permissions ?? FULL_PERMISSIONS) };
+  return {
+    id,
+    kind,
+    channel: checkedRoute.channel,
+    route: checkedRoute.route,
+    label: name.trim(),
+    permissions: checkPermissions(permissions ?? FULL_PERMISSIONS),
+  };
 }
 
 export function checkPermissions(p) {
@@ -52,13 +75,48 @@ export async function createAgent(c, fields, { actor, createdBy }) {
   const used = await c.query('select 1 from agents where id = $1', [a.id]);
   if (used.rows.length) throw new AgentError(409, 'id_used', `Agent id ${a.id} was used before; ids are never reused, pick a new one`);
   const token = newAgentToken();
+  const routeBoundBy = createdBy === 'admin' ? 'admin' : 'legacy';
   await c.query(
-    `insert into agents (id, label, kind, channel, route, permissions, token_sha256, created_by)
-     values ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [a.id, a.label, a.kind, a.channel, a.route, a.permissions, sha256(token), createdBy],
+    `insert into agents (id, label, kind, channel, route, route_version, route_bound_by, permissions, token_sha256, created_by)
+     values ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9)`,
+    [a.id, a.label, a.kind, a.channel, a.route, routeBoundBy, a.permissions, sha256(token), createdBy],
   );
   await audit(c, { actor, action: 'agent.add', target: a.id, detail: { kind: a.kind, channel: a.channel, label: a.label, via: createdBy } });
-  return { agent: a, token };
+  return { agent: { ...a, route_version: 1, route_bound_by: routeBoundBy }, token };
+}
+
+export async function updateAgentRoute(pool, id, body, actor) {
+  if (typeof id !== 'string' || !id || id.includes('\u0000')) {
+    throw new AgentError(400, 'invalid_id', 'invalid agent id');
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new AgentError(400, 'invalid_input', 'request body must be a JSON object');
+  }
+  for (const k of Object.keys(body)) {
+    if (k !== 'channel' && k !== 'route') {
+      throw new AgentError(400, 'invalid_input', `unknown field: ${k}`);
+    }
+  }
+  const { channel, route } = checkRouteFields(body.channel, body.route);
+  return tx(pool, async (c) => {
+    const cur = await c.query('select id, revoked_at from agents where id = $1 for update', [id]);
+    if (!cur.rows.length) throw new AgentError(404, 'no_agent', `No agent ${id}`);
+    if (cur.rows[0].revoked_at) throw new AgentError(409, 'agent_revoked', `Agent ${id} is revoked`);
+    const upd = await c.query(
+      `update agents
+       set channel = $2, route = $3, route_version = route_version + 1, route_bound_by = 'admin'
+       where id = $1
+       returning id, label, kind, channel, route, route_version, route_bound_by, permissions`,
+      [id, channel, route],
+    );
+    await audit(c, {
+      actor,
+      action: 'agent.route.update',
+      target: id,
+      detail: { channel, route_version: upd.rows[0].route_version },
+    });
+    return { ok: true, agent: upd.rows[0] };
+  });
 }
 
 // The token check of contract section 3. Every failure is the same null.
@@ -78,14 +136,14 @@ export async function touchAgent(pool, id) {
 
 export async function listAgents(pool) {
   const { rows } = await pool.query(
-    'select id, label, kind, channel, permissions, revoked_at, last_seen_at, created_at from agents order by created_at, id',
+    'select id, label, kind, channel, route_version, route_bound_by, permissions, revoked_at, last_seen_at, created_at from agents order by created_at, id',
   );
   return rows;
 }
 
 export async function getAgent(pool, id) {
   const { rows } = await pool.query(
-    `select a.id, a.label, a.kind, a.channel, a.route, a.permissions, a.manifest, a.created_by, a.created_at,
+    `select a.id, a.label, a.kind, a.channel, a.route, a.route_version, a.route_bound_by, a.permissions, a.manifest, a.created_by, a.created_at,
             a.revoked_at, a.revoked_by, a.last_seen_at, a.token_sha256,
             (select count(*)::int from messages m where m.agent_id = a.id and m.kind = 'question'
                and m.answered_at is null and m.withdrawn_at is null) as open_questions,

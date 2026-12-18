@@ -592,8 +592,12 @@ async function fetchReplies({ pool, agent }, input) {
   const after = input.after === undefined ? '0' : parsePgBigInt(input.after, { allowZero: true });
   if (after === null) throw new Rejection('invalid-input', 'after must be 0 or a positive integer id');
   const limit = optionalInt(input, 'limit', 1, 20) ?? 20;
-  const { rows, instanceId } = await tx(pool, async (c) => {
-    await lockLiveAgent(c, agent.id);
+  const { rows, instanceId, routeVersion, routeBoundBy } = await tx(pool, async (c) => {
+    const agRes = await c.query(
+      'select route_version, route_bound_by from agents where id = $1 and revoked_at is null for share',
+      [agent.id],
+    );
+    if (!agRes.rows.length) throw new Revoked('agent revoked');
     const meta = await c.query('select instance_id from board_meta where id = 1');
     const res = await c.query(
       `with picked as (
@@ -616,7 +620,12 @@ async function fetchReplies({ pool, agent }, input) {
        order by r.id`,
       [agent.id, after, limit],
     );
-    return { rows: res.rows, instanceId: meta.rows[0]?.instance_id ?? null };
+    return {
+      rows: res.rows,
+      instanceId: meta.rows[0]?.instance_id ?? null,
+      routeVersion: agRes.rows[0].route_version,
+      routeBoundBy: agRes.rows[0].route_bound_by,
+    };
   });
   const replies = rows
     .filter((r) => allows(agent.permissions?.projects, r.project))
@@ -637,6 +646,8 @@ async function fetchReplies({ pool, agent }, input) {
   const nextAfterStr = replies.length ? replies[replies.length - 1].reply_id_str : after;
   return {
     board_instance_id: instanceId,
+    route_version: routeVersion,
+    route_bound_by: routeBoundBy,
     replies,
     next_after: formatWireId(nextAfterStr),
     next_after_str: nextAfterStr,

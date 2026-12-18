@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { ACTIONS, Rejection, Revoked, allows, hasAction, runAction } from './actions.js';
 import {
   AgentError, agentForToken, checkPermissions, createAgent, getAgent, leaveAgent, listAgents, releaseAgent, revokeAgent,
-  setManifest, touchAgent,
+  setManifest, touchAgent, updateAgentRoute,
 } from './agents.js';
 import { loadConfig } from './config.js';
 import { audit, createPool, getBoardInstanceId, migrate, tx } from './db.js';
@@ -135,7 +135,15 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       const agent = await authAgent(req);
       const row = await getAgent(pool, agent.id);
       return send(res, 200, {
-        agent: { id: row.id, label: row.label, kind: row.kind, channel: row.channel, permissions: row.permissions },
+        agent: {
+          id: row.id,
+          label: row.label,
+          kind: row.kind,
+          channel: row.channel,
+          route_version: row.route_version,
+          route_bound_by: row.route_bound_by,
+          permissions: row.permissions,
+        },
         manifest: row.manifest,
       });
     }
@@ -148,6 +156,14 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     if (rest === 'me/leave' && req.method === 'POST') {
       const agent = await authAgent(req);
       return send(res, 200, { ok: true, ...(await leaveAgent(pool, agent.id)) });
+    }
+    if (rest === 'delivery_permit') {
+      if (req.method !== 'POST') return send(res, 405, { error: 'method_not_allowed' }, { allow: 'POST' });
+      const agent = await authAgent(req);
+      const body = await readJson(req);
+      const out = await deliveryPermit(agent, body);
+      await touchAgent(pool, agent.id);
+      return send(res, 200, out);
     }
     if (!hasAction(rest)) return send(res, 404, { error: 'not_found' });
     if (req.method !== 'POST') return send(res, 405, { error: 'method_not_allowed' }, { allow: 'POST' });
@@ -163,6 +179,77 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     }
   }
 
+  async function deliveryPermit(agent, body) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new HttpError(400, { error: 'invalid_input', message: 'request body must be a JSON object' });
+    }
+    for (const k of Object.keys(body)) {
+      if (k !== 'reply_id' && k !== 'expected_route_version') {
+        throw new HttpError(400, { error: 'invalid_input', message: `unknown field: ${k}` });
+      }
+    }
+    const replyId = parsePgBigInt(body.reply_id);
+    if (!replyId) throw new HttpError(400, { error: 'invalid_input', message: 'reply_id must be a positive integer id' });
+    const expectedVersion = body.expected_route_version;
+    if (!Number.isInteger(expectedVersion) || expectedVersion < 1) {
+      throw new HttpError(400, { error: 'invalid_input', message: 'expected_route_version must be a positive integer' });
+    }
+    return tx(pool, async (c) => {
+      // Lock agent first, then message (global lock order: agents -> cards -> messages).
+      const agRes = await c.query(
+        'select id, channel, route, route_version, route_bound_by, permissions, revoked_at from agents where id = $1 for share',
+        [agent.id],
+      );
+      const ag = agRes.rows[0];
+      if (!ag || ag.revoked_at) throw new Revoked('agent revoked');
+      if (!allows(ag.permissions?.actions, 'fetch_replies') || !allows(ag.permissions?.actions, 'ack_replies')) {
+        throw new HttpError(403, { error: 'permission_denied', message: 'Agent lacks fetch_replies/ack_replies permission' });
+      }
+      if (!ag.channel.startsWith('push-') || ag.route === null) {
+        throw new HttpError(409, { error: 'not_push_channel', message: 'Agent channel is not configured for push delivery' });
+      }
+      if (ag.route_bound_by !== 'admin') {
+        throw new HttpError(403, { error: 'route_not_admin_bound', message: 'Push route must be bound by an administrator before delivery' });
+      }
+      if (ag.route_version !== expectedVersion) {
+        throw new HttpError(409, {
+          error: 'route_changed',
+          message: 'Agent route changed since this message was fetched',
+          expected_route_version: expectedVersion,
+          current_route_version: ag.route_version,
+        });
+      }
+      const msgRes = await c.query(
+        `select m.id, m.agent_id, m.kind, m.acked_at, m.withdrawn_at, m.cancelled_at, m.superseded_by, p.name as project
+         from messages m join projects p on p.id = m.project_id
+         where m.id = $1::bigint for share of m`,
+        [replyId],
+      );
+      const msg = msgRes.rows[0];
+      if (!msg || msg.agent_id !== agent.id || (msg.kind !== 'reply' && msg.kind !== 'task')) {
+        throw new HttpError(404, { error: 'not_found', message: 'Message not found' });
+      }
+      if (!allows(ag.permissions?.projects, msg.project)) {
+        throw new HttpError(403, { error: 'permission_denied', message: `Agent cannot access project ${msg.project}` });
+      }
+      if (msg.acked_at) throw new HttpError(409, { error: 'already_acked', message: 'Message was already acknowledged' });
+      if (msg.withdrawn_at || msg.cancelled_at || msg.superseded_by) {
+        throw new HttpError(409, { error: 'message_withdrawn', message: 'Message was withdrawn, cancelled, or superseded' });
+      }
+      const meta = await c.query('select instance_id from board_meta where id = 1');
+      return {
+        ok: true,
+        permitted: true,
+        board_instance_id: meta.rows[0]?.instance_id ?? null,
+        agent_id: ag.id,
+        reply_id_str: replyId,
+        channel: ag.channel,
+        route: ag.route,
+        route_version: ag.route_version,
+      };
+    });
+  }
+
   async function join(req, res) {
     const wait = limits.login.take(`join:${clientIp(req)}`);
     if (wait) return send(res, 429, { error: 'rate_limited' }, { 'retry-after': String(wait) });
@@ -170,8 +257,21 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     const result = await tx(pool, async (c) => {
       const invite = await consumeInvite(c, body.code);
       if (!invite) return null;
+      const name = body?.label ?? body?.id;
+      if ((typeof name === 'string' && CREDENTIAL.test(name)) ||
+          CREDENTIAL.test(String(JSON.stringify(body?.route ?? null)))) {
+        throw new AgentError(400, 'credential_blocked', 'labels, routes and permissions must not hold board secrets');
+      }
+      const channel = body?.channel ?? 'pull';
+      if (channel !== 'pull') {
+        throw new AgentError(403, 'push_requires_admin', 'Joined agents must use pull; an admin binds push channels via PUT /admin/agents/:id/route');
+      }
+      const route = body?.route === undefined ? null : body.route;
+      if (route !== null) {
+        throw new AgentError(400, 'invalid_route', 'pull takes no route');
+      }
       return createAgent(c, {
-        id: body.id, kind: body.kind, channel: body.channel, route: body.route ?? null, label: body.label,
+        id: body.id, kind: body.kind, channel: 'pull', route: null, label: body.label,
         permissions: invite.permissions,
       }, { actor: `agent:${body.id}`, createdBy: 'invite' });
     });
@@ -750,7 +850,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       if (wait) return send(res, 429, { error: 'rate_limited' }, { 'retry-after': String(wait) });
       return send(res, 401, { error: 'bad_admin_key' }, { 'www-authenticate': 'Bearer' });
     }
-    const m = /^agents\/([^/]+)(?:\/(manifest|revoke|release))?$/.exec(rest);
+    const m = /^agents\/([^/]+)(?:\/(manifest|revoke|release|route))?$/.exec(rest);
     const key = `${req.method} ${m ? `agents/:id${m[2] ? `/${m[2]}` : ''}` : rest}`;
     switch (key) {
       case 'GET info':
@@ -803,6 +903,10 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
         const body = await readJson(req);
         await setManifest(pool, decodeURIComponent(m[1]), body.manifest, 'admin');
         return send(res, 200, { ok: true });
+      }
+      case 'PUT agents/:id/route': {
+        const body = await readJson(req);
+        return send(res, 200, await updateAgentRoute(pool, decodeURIComponent(m[1]), body, 'admin'));
       }
       case 'POST agents/:id/revoke':
         await readJson(req);
@@ -861,7 +965,15 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
 }
 
 function publicAgent(a) {
-  return { id: a.id, label: a.label, kind: a.kind, channel: a.channel, permissions: a.permissions };
+  return {
+    id: a.id,
+    label: a.label,
+    kind: a.kind,
+    channel: a.channel,
+    route_version: a.route_version,
+    route_bound_by: a.route_bound_by,
+    permissions: a.permissions,
+  };
 }
 
 function isDbDown(err) {
