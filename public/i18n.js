@@ -198,6 +198,10 @@ export const STRINGS = {
     replyFailed: 'Could not send reply; restored card.',
     repliedChoice: 'Selected',
     repliedText: 'Reply queued',
+    demoBadge: 'Demo',
+    demoReset: 'Reset',
+    demoResetDone: 'Demo reset',
+    tryDemo: 'Try interactive demo',
   },
   zh: {
     title: 'OpenBoard',
@@ -359,5 +363,9 @@ export const STRINGS = {
     replyFailed: '回复发送失败，已恢复原卡片。',
     repliedChoice: '已选',
     repliedText: '已提交回复',
+    demoBadge: '演示',
+    demoReset: '重置',
+    demoResetDone: '演示已重置',
+    tryDemo: '体验互动演示',
   },
 };

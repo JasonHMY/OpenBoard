@@ -186,6 +186,11 @@ describe('packaging', () => {
       const stripped = read(cssFile).replace(/\/\*[\s\S]*?\*\//g, '');
       assert.doesNotMatch(stripped, semanticVarHex, `${cssFile} must map semantic tokens from design-system/tokens.css without hardcoded hexes`);
     }
+    for (const demoFile of ['public/demo-data.js', 'public/demo-preview.html', 'public/demo-preview.css']) {
+      const text = read(demoFile);
+      assert.equal(/[^\x09\x0a\x0d\x20-\x7e]/.test(text), false, `${demoFile} must be pure ASCII`);
+      assert.doesNotMatch(text, /workboard/i, `${demoFile} must not contain legacy naming`);
+    }
   });
 
   test('the page has English and Chinese strings with the same keys', async () => {

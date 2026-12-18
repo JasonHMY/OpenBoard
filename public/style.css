@@ -91,6 +91,17 @@ button:disabled { opacity: var(--disabled-opacity); cursor: default; }
 .brand { display: inline-flex; align-items: center; gap: 8px; flex: none; }
 .brand-icon { display: block; border-radius: 6px; flex: none; }
 .brand-name { font-size: 16px; font-weight: var(--w-title); letter-spacing: -.01em; color: var(--ink); }
+.demo-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: var(--w-strong);
+  background: color-mix(in srgb, var(--fill) 10%, var(--card));
+  color: var(--accent-text);
+  letter-spacing: .01em;
+}
 .view-title {
   margin: 0;
   font-size: 17px;
@@ -815,6 +826,18 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
 }
 .sign-in-box img { margin: 0 auto 12px; display: block; border-radius: 12px; }
 .sign-in-box h2 { margin: 0 0 8px; font-size: 20px; }
+.demo-entry-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 12px;
+  padding: 8px 16px;
+  min-height: 38px;
+  border-radius: 10px;
+  text-decoration: none;
+  font-size: 13.5px;
+  font-weight: var(--w-strong);
+}
 
 .q-item { border-top: 1px solid var(--line); padding: 12px 0; display: flex; flex-direction: column; gap: 6px; }
 .q-item:first-of-type { border-top: 0; padding-top: 2px; }

@@ -45,7 +45,7 @@ When multiple AI coding agents work across repositories in parallel, decisions a
 ## Highlights
 
 - **Zero-server local mode or Docker + PostgreSQL** -- run directly on Node 24's built-in `node:sqlite` with no Docker, no PostgreSQL, and no `npm ci`, or deploy with Docker Compose and PostgreSQL 17. Only one production dependency (`pg`) and zero frontend build step.
-- **Single-column priority focus UI** -- blocking questions (`Needs you`) and deliverables (`Done - look`) rise to the top automatically, with inline replies, structured step meters, a bottom Task Composer, `Cmd+K` quick jump, `?` shortcuts, light/dark themes, and English/Chinese UI.
+- **Single-column priority focus UI + login-free `/demo`** -- blocking questions (`Needs you`) and deliverables (`Done - look`) rise to the top automatically, with inline replies, a 5-second Top Layer Undo stack, structured step meters, a morphing Task Composer, `Cmd+K` quick jump, `?` shortcuts, light/dark themes, English/Chinese UI, and an offline interactive `/demo` showcase that needs no sign-in.
 - **Parallel-safe optimistic concurrency** -- every card carries a signed `write_base` token (`<version>.<signature>`), so parallel agents never silently overwrite each other.
 - **Three transports, one contract** -- the same seven actions over CLI (`./bin/board`), plain JSON HTTP (`/api/v1/*`), and stateless Streamable HTTP MCP (`/mcp`).
 - **Opt-in sandboxed Preview Drawer** -- inspect HTML reports or visual deliverables in an isolated `sandbox="allow-scripts"` side drawer (`frame-src 'none'` by default; allowlist exact HTTPS origins via `BOARD_PREVIEW_ORIGINS`).

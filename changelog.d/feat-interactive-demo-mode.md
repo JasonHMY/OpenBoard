@@ -1,0 +1,1 @@
+- Added: Login-free interactive Demo mode at `/demo` with synthetic data, sandboxed `/demo-preview.html` drawer, and isolated in-memory state.

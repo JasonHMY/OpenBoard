@@ -25,9 +25,11 @@ export const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'
 const CREDENTIAL = /wb[alsi]_[A-Za-z0-9_-]{43}/;
 const BAD_TOKEN = { error: 'bad_token' };
 const BAD_TOKEN_HEADERS = { 'www-authenticate': 'Bearer error="invalid_token"' };
-const HTML_ROUTES = new Set(['/', '/login']);
+const HTML_ROUTES = new Set(['/', '/login', '/demo']);
 const CSP_NONCE_PLACEHOLDER = '__CSP_NONCE__';
 const CSP_NONCE_META = `<meta name="csp-nonce" content="${CSP_NONCE_PLACEHOLDER}">`;
+const DEMO_PREVIEW_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+  "connect-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'";
 
 function buildPageCsp(frameSrc, styleNonce = null) {
   const styleSrc = styleNonce ? `style-src 'self' 'nonce-${styleNonce}'` : "style-src 'self'";
@@ -37,6 +39,9 @@ function buildPageCsp(frameSrc, styleNonce = null) {
 
 const STATIC = {
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/demo-data.js': ['demo-data.js', 'text/javascript; charset=utf-8'],
+  '/demo-preview.html': ['demo-preview.html', 'text/html; charset=utf-8'],
+  '/demo-preview.css': ['demo-preview.css', 'text/css; charset=utf-8'],
   '/i18n.js': ['i18n.js', 'text/javascript; charset=utf-8'],
   '/wb-body.js': ['wb-body.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
@@ -96,16 +101,26 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     if (req.method === 'GET' && HTML_ROUTES.has(p)) {
       const nonce = crypto.randomBytes(16).toString('base64url');
       const body = indexHtmlTemplate.replace(CSP_NONCE_PLACEHOLDER, nonce);
+      const htmlFrameSrc = p === '/demo' ? "'self'" : frameSrc;
       res.writeHead(200, {
         ...SECURITY_HEADERS,
         'content-type': 'text/html; charset=utf-8',
-        'content-security-policy': buildPageCsp(frameSrc, nonce),
+        'content-security-policy': buildPageCsp(htmlFrameSrc, nonce),
         'cache-control': 'no-store',
       });
       return res.end(body);
     }
     if (req.method === 'GET' && files[p]) {
       const f = files[p];
+      if (p === '/demo-preview.html') {
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          'x-frame-options': 'SAMEORIGIN',
+          'content-type': f.type,
+          'content-security-policy': DEMO_PREVIEW_CSP,
+        });
+        return res.end(f.body);
+      }
       res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': f.type, 'content-security-policy': pageCsp });
       return res.end(f.body);
     }

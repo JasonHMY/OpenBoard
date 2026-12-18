@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>v2.4 Motion &amp; Contrast Verification Report</title>
+  <link rel="stylesheet" href="/design-system/tokens.css">
+  <link rel="stylesheet" href="/demo-preview.css">
+</head>
+<body>
+  <main class="report">
+    <header class="report-head">
+      <span class="pill-ok">PASSED</span>
+      <h1>v2.4 Motion &amp; Contrast Verification Report</h1>
+      <p class="muted">Synthetic sandboxed preview rendered inside OpenBoard's Top Layer side drawer.</p>
+    </header>
+
+    <section class="metrics" aria-label="Summary metrics">
+      <div class="metric">
+        <span class="metric-val">126 / 126</span>
+        <span class="metric-lab">Automated checks</span>
+      </div>
+      <div class="metric">
+        <span class="metric-val">0</span>
+        <span class="metric-lab">CSP violations</span>
+      </div>
+      <div class="metric">
+        <span class="metric-val">4.89:1+</span>
+        <span class="metric-lab">Min AA contrast</span>
+      </div>
+      <div class="metric">
+        <span class="metric-val">0</span>
+        <span class="metric-lab">External deps</span>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Verification Matrix</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Surface</th>
+            <th>Light</th>
+            <th>Dark</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Primary CTA button</td>
+            <td>6.78:1</td>
+            <td>6.78:1</td>
+            <td><span class="tag-ok">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Overdue chip on tinted card</td>
+            <td>5.13:1</td>
+            <td>5.75:1</td>
+            <td><span class="tag-ok">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Success status badge</td>
+            <td>4.89:1</td>
+            <td>7.41:1</td>
+            <td><span class="tag-ok">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Sandboxed iframe origin</td>
+            <td>opaque null</td>
+            <td>opaque null</td>
+            <td><span class="tag-ok">Isolated</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+</body>
+</html>

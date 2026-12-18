@@ -1,18 +1,22 @@
 import {
   asyncPill, autoHeight, drawer, flip, glide, morphTray, numberFlow, toastStack,
 } from './design-system/ds.js';
+import { createDemoStore } from './demo-data.js';
 import { BODY_PATTERNS, BODY_TAG_CLASS, STRINGS } from './i18n.js';
 import { createRichBodyRenderer, hydrateMeters } from './wb-body.js';
 
 // OpenBoard owner page. Untrusted card/question text is rendered via DOM textContent
 // or through wb-body.js's strictly escaped block renderer (zero inline styles for strict CSP).
 
+const IS_DEMO = location.pathname === '/demo';
+const DEMO_PREVIEW_PATH = '/demo-preview.html';
 const ALL_PROJECT = '__all__';
 const THEMES = ['auto', 'light', 'dark'];
 const MAX_PENDING_UNDOS = 3;
 const KEEPALIVE_BYTE_BUDGET = 56 * 1024;
 const CSP_NONCE = document.querySelector('meta[name="csp-nonce"]')?.getAttribute('content') || undefined;
 const UTF8 = new TextEncoder();
+let demoStore = IS_DEMO ? createDemoStore() : null;
 
 const ui = {
   lang: 'en',
@@ -35,18 +39,26 @@ const ui = {
 };
 
 try {
-  const savedLang = localStorage.getItem('wb-lang');
-  if (savedLang && STRINGS[savedLang]) ui.lang = savedLang;
-  const savedTheme = localStorage.getItem('wb-theme');
-  if (savedTheme && THEMES.includes(savedTheme)) ui.theme = savedTheme;
-  const savedView = localStorage.getItem('wb-tab');
-  if (savedView && ['board', 'questions', 'agents', 'activity'].includes(savedView)) ui.view = savedView;
-  const savedProj = localStorage.getItem('wb-project');
-  if (savedProj) ui.project = savedProj;
-  if (localStorage.getItem('wb-side-folded') === '1') ui.sideFolded = true;
+  if (IS_DEMO) {
+    const savedLang = localStorage.getItem('wb-demo-lang');
+    if (savedLang && STRINGS[savedLang]) ui.lang = savedLang;
+    const savedTheme = localStorage.getItem('wb-demo-theme');
+    if (savedTheme && THEMES.includes(savedTheme)) ui.theme = savedTheme;
+  } else {
+    const savedLang = localStorage.getItem('wb-lang');
+    if (savedLang && STRINGS[savedLang]) ui.lang = savedLang;
+    const savedTheme = localStorage.getItem('wb-theme');
+    if (savedTheme && THEMES.includes(savedTheme)) ui.theme = savedTheme;
+    const savedView = localStorage.getItem('wb-tab');
+    if (savedView && ['board', 'questions', 'agents', 'activity'].includes(savedView)) ui.view = savedView;
+    const savedProj = localStorage.getItem('wb-project');
+    if (savedProj) ui.project = savedProj;
+    if (localStorage.getItem('wb-side-folded') === '1') ui.sideFolded = true;
+  }
 } catch { /* storage may be blocked; defaults apply */ }
 
 function loadSavedDrafts() {
+  if (IS_DEMO) return;
   try {
     const raw = sessionStorage.getItem('wb-reply-drafts');
     if (!raw) return;
@@ -60,6 +72,7 @@ function loadSavedDrafts() {
 }
 
 function persistDrafts() {
+  if (IS_DEMO) return;
   try {
     if (!ui.drafts.size) {
       sessionStorage.removeItem('wb-reply-drafts');
@@ -78,6 +91,12 @@ const prefersReducedMotion = () => window.matchMedia?.('(prefers-reduced-motion:
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function remember(key, value) {
+  if (IS_DEMO) {
+    const demoKey = key === 'wb-theme' ? 'wb-demo-theme' : key === 'wb-lang' ? 'wb-demo-lang' : null;
+    if (!demoKey) return;
+    try { localStorage.setItem(demoKey, value); } catch { /* ignore */ }
+    return;
+  }
   try { localStorage.setItem(key, value); } catch { /* ignore */ }
 }
 
@@ -223,12 +242,16 @@ function renderRichBody(text, updatedAt) {
 }
 
 // Owner session lives strictly in origin-bound localStorage (never in cookies).
+// In /demo mode, real owner storage is NEVER read, written, or cleared.
 let session = null;
-try { session = localStorage.getItem('wb-session'); } catch { /* ignore */ }
+if (!IS_DEMO) {
+  try { session = localStorage.getItem('wb-session'); } catch { /* ignore */ }
+}
 let sessionEpoch = 0;
 let loggingOut = false;
 
 function keepSession(value) {
+  if (IS_DEMO) return;
   session = value;
   try {
     if (value) localStorage.setItem('wb-session', value);
@@ -237,6 +260,9 @@ function keepSession(value) {
 }
 
 async function api(pathname, body, { keepalive = false } = {}) {
+  if (IS_DEMO) {
+    return demoStore.handle(pathname, body);
+  }
   const headers = session ? { authorization: `Bearer ${session}` } : {};
   const init = body === undefined
     ? { headers, credentials: 'omit' }
@@ -496,7 +522,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
 async function load({ preservePages = true, forceRender = false, userTriggered = false } = {}) {
   const seq = ++loadSeq;
   const reqEpoch = sessionEpoch;
-  if (!session) {
+  if (!IS_DEMO && !session) {
     ui.data = null;
     render();
     return;
@@ -808,12 +834,16 @@ function renderChrome() {
   syncUndoStackLabel();
   $('brand-name').textContent = t('title');
   $('brand-name-mobile').textContent = t('title');
+  $('demo-badge-side').textContent = t('demoBadge');
+  $('demo-badge-side').hidden = !IS_DEMO;
+  $('demo-badge-mobile').textContent = t('demoBadge');
+  $('demo-badge-mobile').hidden = !IS_DEMO;
   $('theme-side').textContent = themeLabel();
   $('theme-top').textContent = themeLabel();
   $('lang-side').textContent = t('language');
   $('lang-top').textContent = t('language');
-  $('logout-side').textContent = t('logout');
-  $('logout-top').textContent = t('logout');
+  $('logout-side').textContent = IS_DEMO ? t('demoReset') : t('logout');
+  $('logout-top').textContent = IS_DEMO ? t('demoReset') : t('logout');
   $('manage-projects').textContent = t('manageProjects');
   $('cmdk-side').textContent = t('cmdkBtn');
   $('cmdk-top').textContent = '⌘K';
@@ -1061,7 +1091,8 @@ function render({ animateFlip = false } = {}) {
       h('img', { src: '/icon.svg', alt: '', width: 48, height: 48 }),
       h('h2', { text: t('signInTitle') }),
       ui.error ? h('p', { class: 'error-text', text: ui.error }) : null,
-      h('p', { class: 'muted', text: t('signInBody') })));
+      h('p', { class: 'muted', text: t('signInBody') }),
+      h('a', { class: 'ghost-btn demo-entry-btn', href: '/demo', text: t('tryDemo') })));
     return;
   }
   if (ui.view === 'board') {
@@ -1240,10 +1271,16 @@ function parseHttpsPreviewUrl(raw) {
   }
 }
 
-function isAllowedPreviewUrl(raw) {
-  const u = parseHttpsPreviewUrl(raw);
-  if (!u || u.origin === location.origin) return false;
-  return (ui.data?.preview_origins ?? []).includes(u.origin);
+function resolvePreviewTarget(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const trimmed = raw.trim();
+  if (IS_DEMO && trimmed === DEMO_PREVIEW_PATH) {
+    return { href: DEMO_PREVIEW_PATH, allowDrawer: true };
+  }
+  const u = parseHttpsPreviewUrl(trimmed);
+  if (!u) return null;
+  const allowDrawer = u.origin !== location.origin && (ui.data?.preview_origins ?? []).includes(u.origin);
+  return { href: u.toString(), allowDrawer };
 }
 
 // Vaul-style native Top Layer side preview drawer (<dialog class="ds-drawer">).
@@ -1284,15 +1321,14 @@ if (pvHandleEl) {
 }
 
 function openPreview(title, url, triggerEl = document.activeElement, triggerCardId = null) {
-  if (!isAllowedPreviewUrl(url)) return;
-  const u = parseHttpsPreviewUrl(url);
-  if (!u) return;
+  const target = resolvePreviewTarget(url);
+  if (!target || !target.allowDrawer) return;
   pvTriggerEl = triggerEl instanceof HTMLElement ? triggerEl : null;
   pvTriggerCardId = triggerCardId;
   $('pv-title').textContent = title || t('previewDrawerTitle');
-  $('pv-ext').setAttribute('href', u.toString());
+  $('pv-ext').setAttribute('href', target.href);
   const frame = $('pv-frame');
-  if (frame.getAttribute('src') !== u.toString()) frame.setAttribute('src', u.toString());
+  if (frame.getAttribute('src') !== target.href) frame.setAttribute('src', target.href);
   pvDrawerApi?.open(pvTriggerEl || document.activeElement);
 }
 
@@ -1306,10 +1342,10 @@ function closePreview({ restoreFocus = true } = {}) {
 }
 
 function renderPreviewControl(c) {
-  const u = parseHttpsPreviewUrl(c.preview_url);
-  if (!u) return null;
+  const target = resolvePreviewTarget(c.preview_url);
+  if (!target) return null;
   const id = cardId(c);
-  if (isAllowedPreviewUrl(c.preview_url)) {
+  if (target.allowDrawer) {
     return h('button', {
       type: 'button',
       class: 'pv-pill',
@@ -1317,13 +1353,13 @@ function renderPreviewControl(c) {
       text: t('previewLink'),
       onclick: (ev) => {
         ev.stopPropagation();
-        openPreview(c.title, u.toString(), ev.currentTarget, id);
+        openPreview(c.title, target.href, ev.currentTarget, id);
       },
     });
   }
   return h('a', {
     class: 'pv-pill',
-    href: u.toString(),
+    href: target.href,
     target: '_blank',
     rel: 'noopener noreferrer',
     'data-preview-ext': '1',
@@ -2052,7 +2088,49 @@ const toggleLang = () => {
   if ($('projects-dialog').open) renderProjectsDialog();
 };
 
+async function resetDemo() {
+  if (!IS_DEMO) return;
+  sessionEpoch += 1;
+  loadSeq += 1;
+  loggingOut = false;
+  for (const entry of pendingReplies.values()) {
+    entry.suppressedDismiss = true;
+    entry.state = 'aborted';
+  }
+  pendingReplies.clear();
+  undoStack.clear();
+  ui.drafts.clear();
+  ui.openCards.clear();
+  ui.collapsedYou.clear();
+  ui.audit = [];
+  ui.auditDone = false;
+  ui.view = 'board';
+  ui.project = ALL_PROJECT;
+  ui.sideFolded = false;
+  ui.taskPagesLoaded = 1;
+  ui.dirtyWhileTyping = false;
+  ui.doneOpen = false;
+  ui.othersOpen = false;
+  ui.error = null;
+  closePreview({ restoreFocus: false });
+  forceCloseComposer(true);
+  if ($('cmdk-dialog')?.open) $('cmdk-dialog').close();
+  if ($('shortcuts-dialog')?.open) $('shortcuts-dialog').close();
+  if ($('projects-dialog')?.open) $('projects-dialog').close();
+  $('projects-add-form')?.reset?.();
+  if ($('projects-err')) $('projects-err').textContent = '';
+  if ($('cmdk-input')) $('cmdk-input').value = '';
+  demoStore = createDemoStore();
+  teardownBoardRegistry();
+  await load({ preservePages: false, forceRender: true });
+  showStatusDone(t('demoResetDone'));
+}
+
 const doLogout = async () => {
+  if (IS_DEMO) {
+    await resetDemo();
+    return;
+  }
   if (loggingOut) return;
   loggingOut = true;
   const logoutEpoch = sessionEpoch;
@@ -2564,6 +2642,7 @@ document.addEventListener('keydown', (ev) => {
 
 // Best-effort keepalive flush on pagehide within UTF-8 shared body budget, plus bfcache reconciliation on pageshow.
 window.addEventListener('pagehide', () => {
+  if (IS_DEMO) return;
   let bytesUsed = 0;
   for (const entry of pendingReplies.values()) {
     if (entry.state !== 'undoable' || entry.sessionEpoch !== sessionEpoch) continue;
@@ -2577,16 +2656,19 @@ window.addEventListener('pagehide', () => {
 });
 
 window.addEventListener('pageshow', (ev) => {
+  if (IS_DEMO) return;
   if (ev.persisted && session && !loggingOut) {
     load({ preservePages: true, forceRender: true });
   }
 });
 
-await signInFromLink();
+if (!IS_DEMO) await signInFromLink();
 await load({ forceRender: true });
 if (ui.view === 'activity' && ui.data) loadAudit();
-setInterval(() => {
-  if (document.visibilityState === 'visible' && ui.data && !loadingMoreTasks && !loggingOut) {
-    load({ preservePages: true });
-  }
-}, 10_000);
+if (!IS_DEMO) {
+  setInterval(() => {
+    if (document.visibilityState === 'visible' && ui.data && !loadingMoreTasks && !loggingOut) {
+      load({ preservePages: true });
+    }
+  }, 10_000);
+}
