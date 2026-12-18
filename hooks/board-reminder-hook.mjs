@@ -66,10 +66,21 @@ function readBoundedStdin(timeoutMs) {
   });
 }
 
+const ALLOWED_CLAUDE_EVENTS = new Set(['Stop', 'UserPromptSubmit']);
+const ALLOWED_CODEX_TYPES = new Set(['agent-turn-complete']);
+const ALLOWED_CODEX_TURN_TYPES = new Set(['user', 'main', 'assistant']);
+const ALLOWED_GENERIC_EVENTS = new Set(['turn_end', 'reply', 'stop', 'assistant_done', 'response_complete']);
+
 function extractMessageText(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
   // Claude Code anti-loop guard: never re-trigger when a Stop hook is already active.
   if (payload.stop_hook_active === true) return null;
+
+  // Enforce explicit event/turn-type gates so unrelated tool/heartbeat/subagent events stay silent.
+  if (payload.hook_event_name !== undefined && !ALLOWED_CLAUDE_EVENTS.has(payload.hook_event_name)) return null;
+  if (payload.type !== undefined && !ALLOWED_CODEX_TYPES.has(payload.type)) return null;
+  if (payload['turn-type'] !== undefined && !ALLOWED_CODEX_TURN_TYPES.has(payload['turn-type'])) return null;
+  if (payload.event !== undefined && !ALLOWED_GENERIC_EVENTS.has(payload.event)) return null;
 
   const candidates = [
     payload.last_assistant_message,

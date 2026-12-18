@@ -159,10 +159,267 @@ export function undoEntry(home, entry, id, { force = false } = {}) {
 }
 
 function canonicalJson(val) {
+  if (val !== null && typeof val === 'object' && typeof JSON.isRawJSON === 'function' && JSON.isRawJSON(val)) {
+    return val.rawJSON;
+  }
   if (val === null || typeof val !== 'object') return JSON.stringify(val);
   if (Array.isArray(val)) return `[${val.map(canonicalJson).join(',')}]`;
   const keys = Object.keys(val).sort();
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(val[k])}`).join(',')}}`;
+}
+
+// Fail closed if any JSON object in `src` contains duplicate keys (which JSON.parse would silently drop).
+function assertNoDuplicateJsonKeys(src) {
+  const stack = []; // entries: { kind: 'obj'|'arr', keys?: Set<string>, expectKey?: boolean }
+  let i = 0;
+  const n = src.length;
+  const skipWs = () => {
+    while (i < n && (src[i] === ' ' || src[i] === '\t' || src[i] === '\n' || src[i] === '\r')) i += 1;
+  };
+  const readJsonString = () => {
+    const start = i;
+    i += 1; // skip opening "
+    while (i < n) {
+      const ch = src[i];
+      if (ch === '\\') { i += 2; continue; }
+      if (ch === '"') {
+        i += 1;
+        return JSON.parse(src.slice(start, i));
+      }
+      i += 1;
+    }
+    throw new Error('unterminated JSON string');
+  };
+  while (i < n) {
+    skipWs();
+    if (i >= n) break;
+    const ch = src[i];
+    const top = stack[stack.length - 1];
+    if (ch === '{') {
+      stack.push({ kind: 'obj', keys: new Set(), expectKey: true });
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      stack.push({ kind: 'arr' });
+      i += 1;
+      continue;
+    }
+    if (ch === '}' || ch === ']') {
+      stack.pop();
+      i += 1;
+      continue;
+    }
+    if (ch === ',') {
+      if (top && top.kind === 'obj') top.expectKey = true;
+      i += 1;
+      continue;
+    }
+    if (ch === ':') {
+      if (top && top.kind === 'obj') top.expectKey = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      const str = readJsonString();
+      if (top && top.kind === 'obj' && top.expectKey) {
+        if (top.keys.has(str)) {
+          throw new Error(`JSON object has duplicate key "${str}"; refusing lossless-unsafe rewrite`);
+        }
+        top.keys.add(str);
+        top.expectKey = false;
+      }
+      continue;
+    }
+    i += 1;
+  }
+}
+
+function parseLosslessJson(src, fileLabel) {
+  let doc;
+  try {
+    assertNoDuplicateJsonKeys(src);
+    doc = JSON.parse(src, (_k, value, ctx) => {
+      if (typeof value === 'number' && ctx && typeof ctx.source === 'string' && String(value) !== ctx.source) {
+        if (typeof JSON.rawJSON !== 'function') {
+          throw new Error(`number ${ctx.source} cannot be preserved losslessly`);
+        }
+        return JSON.rawJSON(ctx.source);
+      }
+      return value;
+    });
+  } catch (e) {
+    throw new Error(`${fileLabel} cannot be parsed losslessly: ${e.message}`);
+  }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+    throw new Error(`${fileLabel} must hold a JSON object`);
+  }
+  return doc;
+}
+
+// Fail-closed TOML lexical scanner for the top-level section (everything before the first `[table]` header).
+// Properly tracks basic/literal single-line and multi-line strings, inline arrays/tables, comments, and quoted keys.
+function scanTomlTopLevel(src, fileLabel) {
+  let i = 0;
+  const n = src.length;
+  let lineStart = true;
+  let lineStartOffset = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let afterEquals = false;
+
+  const consumeMultilineBasic = () => {
+    i += 3;
+    while (i < n) {
+      if (src[i] === '\\') { i += 2; continue; }
+      if (src.startsWith('"""', i)) {
+        i += 3;
+        let extra = 0;
+        while (i < n && src[i] === '"' && extra < 2) { i += 1; extra += 1; }
+        return;
+      }
+      i += 1;
+    }
+    throw new Error(`${fileLabel} has an unterminated multiline basic string`);
+  };
+
+  const consumeMultilineLiteral = () => {
+    i += 3;
+    while (i < n) {
+      if (src.startsWith("'''", i)) {
+        i += 3;
+        let extra = 0;
+        while (i < n && src[i] === "'" && extra < 2) { i += 1; extra += 1; }
+        return;
+      }
+      i += 1;
+    }
+    throw new Error(`${fileLabel} has an unterminated multiline literal string`);
+  };
+
+  const readSingleBasic = () => {
+    const start = i;
+    i += 1;
+    while (i < n) {
+      const ch = src[i];
+      if (ch === '\n' || ch === '\r') throw new Error(`${fileLabel} has an unterminated basic string`);
+      if (ch === '\\') { i += 2; continue; }
+      if (ch === '"') {
+        i += 1;
+        try {
+          return JSON.parse(src.slice(start, i));
+        } catch {
+          throw new Error(`${fileLabel} has an unsupported TOML string escape`);
+        }
+      }
+      i += 1;
+    }
+    throw new Error(`${fileLabel} has an unterminated basic string`);
+  };
+
+  const readSingleLiteral = () => {
+    const start = i + 1;
+    i += 1;
+    while (i < n) {
+      const ch = src[i];
+      if (ch === '\n' || ch === '\r') throw new Error(`${fileLabel} has an unterminated literal string`);
+      if (ch === "'") {
+        const val = src.slice(start, i);
+        i += 1;
+        return val;
+      }
+      i += 1;
+    }
+    throw new Error(`${fileLabel} has an unterminated literal string`);
+  };
+
+  while (i < n) {
+    const ch = src[i];
+    if (ch === ' ' || ch === '\t') {
+      i += 1;
+      continue;
+    }
+    if (ch === '#') {
+      while (i < n && src[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && src[i + 1] === '\n') i += 2;
+      else i += 1;
+      lineStart = true;
+      lineStartOffset = i;
+      if (bracketDepth === 0 && braceDepth === 0) afterEquals = false;
+      continue;
+    }
+    if (lineStart && bracketDepth === 0 && braceDepth === 0 && !afterEquals) {
+      if (ch === '[') {
+        return { firstTableOffset: lineStartOffset };
+      }
+      let firstKey;
+      if (ch === '"') {
+        if (src.startsWith('"""', i)) throw new Error(`${fileLabel} uses ambiguous multiline key syntax`);
+        firstKey = readSingleBasic();
+      } else if (ch === "'") {
+        if (src.startsWith("'''", i)) throw new Error(`${fileLabel} uses ambiguous multiline key syntax`);
+        firstKey = readSingleLiteral();
+      } else if (/[A-Za-z0-9_-]/.test(ch)) {
+        const start = i;
+        while (i < n && /[A-Za-z0-9_-]/.test(src[i])) i += 1;
+        firstKey = src.slice(start, i);
+      } else {
+        throw new Error(`${fileLabel} has unrecognized TOML top-level syntax near offset ${i}`);
+      }
+      if (firstKey === 'notify') {
+        throw new Error(`${fileLabel} already defines a top-level notify hook; refusing to overwrite`);
+      }
+      lineStart = false;
+      continue;
+    }
+    lineStart = false;
+    if (ch === '"') {
+      if (src.startsWith('"""', i)) consumeMultilineBasic();
+      else readSingleBasic();
+      continue;
+    }
+    if (ch === "'") {
+      if (src.startsWith("'''", i)) consumeMultilineLiteral();
+      else readSingleLiteral();
+      continue;
+    }
+    if (ch === '=' && bracketDepth === 0 && braceDepth === 0) {
+      afterEquals = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      bracketDepth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === ']') {
+      bracketDepth -= 1;
+      if (bracketDepth < 0) throw new Error(`${fileLabel} has unbalanced "]" in top-level TOML`);
+      i += 1;
+      continue;
+    }
+    if (ch === '{') {
+      braceDepth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === '}') {
+      braceDepth -= 1;
+      if (braceDepth < 0) throw new Error(`${fileLabel} has unbalanced "}" in top-level TOML`);
+      i += 1;
+      continue;
+    }
+    i += 1;
+  }
+
+  if (bracketDepth !== 0 || braceDepth !== 0) {
+    throw new Error(`${fileLabel} has unclosed array or inline table in top-level TOML`);
+  }
+  return { firstTableOffset: -1 };
 }
 
 function shellQuote(arg) {
@@ -191,7 +448,13 @@ function writePreservingModeAtomic(abs, text, fallbackMode = 0o600) {
   fs.renameSync(tmp, abs);
 }
 
-export function installHookFile(home, id, sourcePath) {
+export function planHookFile(home, id, sourcePath) {
+  const dest = hookScriptPath(home, id);
+  const content = fs.readFileSync(sourcePath, 'utf8');
+  return { path: dest, content, sha256: sha(content) };
+}
+
+export function installHookFile(home, id, sourceOrPlan) {
   const dir = hooksDir(home);
   try {
     const dst = fs.lstatSync(dir);
@@ -201,25 +464,49 @@ export function installHookFile(home, id, sourcePath) {
   }
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(dir, 0o700);
+  const plan = typeof sourceOrPlan === 'string' ? planHookFile(home, id, sourceOrPlan) : sourceOrPlan;
   const dest = hookScriptPath(home, id);
-  const content = fs.readFileSync(sourcePath, 'utf8');
-  fs.writeFileSync(dest, content, { flag: 'wx', mode: 0o700 });
+  fs.writeFileSync(dest, plan.content, { flag: 'wx', mode: 0o700 });
   fs.chmodSync(dest, 0o700);
-  return { path: dest, sha256: sha(content) };
+  return { path: dest, sha256: plan.sha256 };
 }
 
 function undoHookFile(home, entry, id, force) {
-  if (path.resolve(String(entry.path)) !== hookScriptPath(home, id)) {
+  const target = hookScriptPath(home, id);
+  if (typeof entry.path !== 'string' || entry.path !== target) {
     return { ok: false, note: 'unexpected hook_file path; not touched' };
   }
-  const res = removeFile(entry.path, entry.sha256, force);
-  if (res.ok) {
-    try { fs.rmdirSync(hooksDir(home)); } catch {}
+  const dir = hooksDir(home);
+  try {
+    const dst = fs.lstatSync(dir);
+    if (dst.isSymbolicLink() || !dst.isDirectory()) return { ok: false, note: `${dir} is not a real directory; not touched` };
+  } catch (e) {
+    if (e.code === 'ENOENT') return { ok: true, note: 'already gone' };
+    throw e;
   }
-  return res;
+  let text;
+  try {
+    const st = fs.lstatSync(target);
+    if (st.isSymbolicLink() || !st.isFile()) return { ok: false, note: `${target} is not a regular file; not touched` };
+    text = fs.readFileSync(target, 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT') return { ok: true, note: 'already gone' };
+    throw e;
+  }
+  if (!entry.sha256 && !force) {
+    return { ok: false, note: `${target} lacks expected install digest; not removed (use --force)` };
+  }
+  if (entry.sha256 && sha(text) !== entry.sha256 && !force) {
+    return { ok: false, note: `${target} changed since install; not removed (use --force)` };
+  }
+  fs.unlinkSync(target);
+  try { fs.rmdirSync(dir); } catch {}
+  return { ok: true, note: 'removed' };
 }
 
-export function insertHookConfigEntry({ configPath, format, id, nodePath = process.execPath, scriptPath }) {
+// Compute all write-ahead recovery/digest fields BEFORE touching disk, so even a crash between
+// writing the config file and finishEntry() leaves complete undo metadata in the manifest.
+export function planHookConfigEntry({ configPath, format, id, nodePath = process.execPath, scriptPath }) {
   const abs = path.resolve(String(configPath));
   const fmt = format || (abs.endsWith('.toml') ? 'toml' : 'json');
   if (fmt !== 'json' && fmt !== 'toml') {
@@ -239,14 +526,7 @@ export function insertHookConfigEntry({ configPath, format, id, nodePath = proce
   if (fmt === 'json') {
     let doc = {};
     if (existing !== null && existing.trim() !== '') {
-      try {
-        doc = JSON.parse(existing);
-      } catch {
-        throw new Error(`${abs} is not valid JSON`);
-      }
-      if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
-        throw new Error(`${abs} must hold a JSON object`);
-      }
+      doc = parseLosslessJson(existing, abs);
     }
     if (doc.hooks !== undefined && (!doc.hooks || typeof doc.hooks !== 'object' || Array.isArray(doc.hooks))) {
       throw new Error(`${abs} has a non-object "hooks" field`);
@@ -267,38 +547,27 @@ export function insertHookConfigEntry({ configPath, format, id, nodePath = proce
     stopList.push(item);
     hooksObj.Stop = stopList;
     const nextDoc = { ...doc, hooks: hooksObj };
-    writePreservingModeAtomic(abs, `${JSON.stringify(nextDoc, null, 2)}\n`, 0o600);
+    const nextText = `${JSON.stringify(nextDoc, null, 2)}\n`;
     return {
-      format: 'json',
-      wb_hook_id: wbHookId,
-      created_file: existing === null,
-      sha256: sha(canonicalJson(item)),
+      path: abs,
+      nextText,
+      meta: {
+        format: 'json',
+        wb_hook_id: wbHookId,
+        created_file: existing === null,
+        sha256: sha(canonicalJson(item)),
+      },
     };
   }
 
-  // TOML format (e.g. Codex config.toml): top-level `notify = [...]` placed before any `[table]` header.
+  // TOML format (e.g. Codex config.toml): top-level `notify = [...]` placed before the first real `[table]` header.
   const begin = hookMarkerBegin(id);
   const end = hookMarkerEnd(id);
   if (existing !== null && existing.includes(begin)) {
     throw new Error(`${abs} already has a hook block for ${wbHookId}`);
   }
   const src = existing ?? '';
-  let tableOffset = -1;
-  {
-    let pos = 0;
-    const rawLines = src.split('\n');
-    for (let i = 0; i < rawLines.length; i += 1) {
-      const line = rawLines[i];
-      if (/^\s*\[/.test(line)) {
-        tableOffset = pos;
-        break;
-      }
-      if (/^\s*notify\s*=/.test(line)) {
-        throw new Error(`${abs} already defines a top-level notify hook; refusing to overwrite`);
-      }
-      pos += line.length + 1;
-    }
-  }
+  const { firstTableOffset } = scanTomlTopLevel(src, abs);
   const block = [
     begin,
     `# wb_hook_id = ${JSON.stringify(wbHookId)}`,
@@ -311,26 +580,37 @@ export function insertHookConfigEntry({ configPath, format, id, nodePath = proce
   let afterSep = '\n';
   if (existing === null) {
     nextText = `${block}\n`;
-    writePreservingModeAtomic(abs, nextText, 0o600);
-  } else if (tableOffset >= 0) {
-    const head = src.slice(0, tableOffset);
-    const tail = src.slice(tableOffset);
+  } else if (firstTableOffset >= 0) {
+    const head = src.slice(0, firstTableOffset);
+    const tail = src.slice(firstTableOffset);
     afterSep = '\n\n';
     nextText = `${head}${block}${afterSep}${tail}`;
-    writePreservingModeAtomic(abs, nextText);
   } else {
     if (src) sep = src.endsWith('\n\n') ? '' : src.endsWith('\n') ? '\n' : '\n\n';
     nextText = `${src}${sep}${block}\n`;
-    writePreservingModeAtomic(abs, nextText);
   }
   return {
-    format: 'toml',
-    wb_hook_id: wbHookId,
-    created_file: existing === null,
-    sep,
-    after_sep: afterSep,
-    sha256: sha(block),
+    path: abs,
+    nextText,
+    meta: {
+      format: 'toml',
+      wb_hook_id: wbHookId,
+      created_file: existing === null,
+      sep,
+      after_sep: afterSep,
+      sha256: sha(block),
+    },
   };
+}
+
+export function applyHookConfigPlan(plan) {
+  writePreservingModeAtomic(plan.path, plan.nextText, 0o600);
+  return plan.meta;
+}
+
+export function insertHookConfigEntry(opts) {
+  const plan = planHookConfigEntry(opts);
+  return applyHookConfigPlan(plan);
 }
 
 function undoHookConfigEntry(entry, id, force) {
@@ -340,6 +620,12 @@ function undoHookConfigEntry(entry, id, force) {
   const wbHookId = entry.wb_hook_id || hookEntryId(id);
   if (wbHookId !== hookEntryId(id)) {
     return { ok: false, note: 'hook config id does not match this agent; not touched' };
+  }
+  if (entry.format !== 'json' && entry.format !== 'toml') {
+    return { ok: false, note: `hook config entry for ${entry.path} is missing a valid format; fix by hand` };
+  }
+  if (!entry.sha256 && !force) {
+    return { ok: false, note: `hook config entry in ${entry.path} lacks expected install digest; not removed (use --force)` };
   }
   let text;
   try {
@@ -354,9 +640,9 @@ function undoHookConfigEntry(entry, id, force) {
   if (entry.format === 'json') {
     let doc;
     try {
-      doc = JSON.parse(text);
-    } catch {
-      return { ok: false, note: `${entry.path} is no longer valid JSON; fix by hand` };
+      doc = parseLosslessJson(text, entry.path);
+    } catch (e) {
+      return { ok: false, note: `${e.message}; fix by hand` };
     }
     const stopList = doc?.hooks?.Stop;
     if (!Array.isArray(stopList)) return { ok: true, note: 'hook entry already gone' };

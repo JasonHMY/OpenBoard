@@ -7,10 +7,10 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parsePgBigInt } from './ids.js';
 import {
-  agentsDir, beginEntry, boardHome, cleanupSharedRelayFiles, defaultEntryPath, entryBlock, finishEntry,
-  hookEntryId, hookScriptPath, insertBlock, insertHookConfigEntry, installHookFile, isPidAlive,
-  LAUNCHD_PLIST_NAME, machineName, manifestPath, mask, newManifest, probeRelayLock,
-  purgeAgentFromRelayStateIfUnlocked, readManifest, readRelayPid, readRelayService, readToken,
+  agentsDir, applyHookConfigPlan, beginEntry, boardHome, cleanupSharedRelayFiles, defaultEntryPath, entryBlock,
+  finishEntry, hookEntryId, hookScriptPath, insertBlock, installHookFile, isPidAlive,
+  LAUNCHD_PLIST_NAME, machineName, manifestPath, mask, newManifest, planHookConfigEntry, planHookFile,
+  probeRelayLock, purgeAgentFromRelayStateIfUnlocked, readManifest, readRelayPid, readRelayService, readToken,
   removeAgentFromRelayTargets, relayLogPath, relayPidPath, relayServicePath, saveManifest, saveRelayService,
   saveRelayTargets, scanForId, scanForToken, step, stopSharedRelay, SYSTEMD_UNIT_NAME, tokenPath, undoManifest,
   writeStandalone, writeToken,
@@ -239,22 +239,23 @@ async function installAgent(s, id, opts, register) {
     }
     if (opts['with-hook']) {
       const hookSource = path.join(s.root, 'hooks', 'board-reminder-hook.mjs');
-      const hookFile = hookScriptPath(s.home, id);
-      step(s.home, manifest, { type: 'hook_file', path: hookFile }, () => installHookFile(s.home, id, hookSource));
+      const filePlan = planHookFile(s.home, id, hookSource);
+      step(s.home, manifest, { type: 'hook_file', path: filePlan.path, sha256: filePlan.sha256 }, () => installHookFile(s.home, id, filePlan));
       if (opts['hook-config']) {
         if (opts['hook-config'] === true) throw new CliError(2, '--hook-config needs a file path');
         const cfgPath = path.resolve(String(opts['hook-config']));
+        const cfgPlan = planHookConfigEntry({
+          configPath: cfgPath,
+          format: opts['hook-format'] ? String(opts['hook-format']) : undefined,
+          id,
+          nodePath: s.localUrl ? 'node' : process.execPath,
+          scriptPath: filePlan.path,
+        });
         step(
           s.home,
           manifest,
-          { type: 'hook_config_entry', path: cfgPath, wb_hook_id: hookEntryId(id) },
-          () => insertHookConfigEntry({
-            configPath: cfgPath,
-            format: opts['hook-format'] ? String(opts['hook-format']) : undefined,
-            id,
-            nodePath: s.localUrl ? 'node' : process.execPath,
-            scriptPath: hookFile,
-          }),
+          { type: 'hook_config_entry', path: cfgPlan.path, ...cfgPlan.meta },
+          () => applyHookConfigPlan(cfgPlan),
         );
       }
     }
