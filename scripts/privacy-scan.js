@@ -63,8 +63,13 @@ export function verifyCleanPng(buf, expected = null) {
     const len = buf.readUInt32BE(off);
     if (len > 0x7fffffff || off + 12 + len > buf.length) return 'truncated PNG chunk body';
     const typeBuf = buf.subarray(off + 4, off + 8);
+    for (let i = 0; i < 4; i += 1) {
+      const b = typeBuf[i];
+      if (!((b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a))) {
+        return 'non-ASCII PNG chunk type';
+      }
+    }
     const type = typeBuf.toString('ascii');
-    if (!/^[A-Za-z]{4}$/.test(type)) return 'non-ASCII PNG chunk type';
     const dataStart = off + 8;
     const dataEnd = dataStart + len;
     const expectedCrc = buf.readUInt32BE(dataEnd);

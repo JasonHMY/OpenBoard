@@ -388,5 +388,27 @@ describe('Batch 4C: Universal reminder hook & reversible --with-hook manifest en
     fs.mkdirSync(hooksDir(home), { recursive: true, mode: 0o700 });
     fs.writeFileSync(filePlan.path, 'edited', { mode: 0o700 });
     assert.equal(undoEntry(home, { type: 'hook_file', path: filePlan.path }, id, { force: false }).ok, false);
+
+    // Case D: TOML 8-hex \UXXXXXXXX escape works in normal values and catches escaped "notify" keys
+    const tomlOk = path.join(work, 'unicode-ok.toml');
+    const tomlOkText = 'model = "demo"\n\n[ui]\nlabel = "\\U0001F600"\n';
+    fs.writeFileSync(tomlOk, tomlOkText);
+    const pOk = planHookConfigEntry({ configPath: tomlOk, format: 'toml', id: 'u8-bot', scriptPath: '/tmp/wb-hook.u8-bot.mjs' });
+    applyHookConfigPlan(pOk);
+    const afterOk = fs.readFileSync(tomlOk, 'utf8');
+    const pyCheck = spawnSync('python3', ['-c', 'import sys, tomllib; d = tomllib.loads(sys.stdin.read()); assert d["ui"]["label"] == "\\U0001F600"; assert "notify" in d'], {
+      input: afterOk, encoding: 'utf8',
+    });
+    assert.equal(pyCheck.status, 0, pyCheck.stderr);
+    const undoOk = undoEntry(home, { type: 'hook_config_entry', path: pOk.path, ...pOk.meta }, 'u8-bot');
+    assert.equal(undoOk.ok, true);
+    assert.equal(fs.readFileSync(tomlOk, 'utf8'), tomlOkText);
+
+    const tomlEscNotify = path.join(work, 'unicode-notify.toml');
+    fs.writeFileSync(tomlEscNotify, '"\\U0000006Eotify" = ["custom"]\n');
+    assert.throws(
+      () => planHookConfigEntry({ configPath: tomlEscNotify, format: 'toml', id: 'u8-bot', scriptPath: '/tmp/wb-hook.u8-bot.mjs' }),
+      /already defines a top-level notify/i,
+    );
   });
 });

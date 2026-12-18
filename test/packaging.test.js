@@ -36,8 +36,8 @@ describe('packaging', () => {
   });
 
   test('no CJK text outside the page string table, no unexpected binaries, and clean allowlisted PNG icons', () => {
-    const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: REPO, encoding: 'utf8' })
-      .split('\n').filter(Boolean).filter((f) => fs.existsSync(path.join(REPO, f)));
+    const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: REPO, encoding: 'utf8' })
+      .split('\0').filter(Boolean).filter((f) => fs.existsSync(path.join(REPO, f)));
     const cjk = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/;
     const offenders = [];
     const pngSeen = new Set();
@@ -151,8 +151,15 @@ describe('packaging', () => {
     assert.deepEqual(Object.keys(STRINGS.zh).sort(), Object.keys(STRINGS.en).sort());
   });
 
+  test('verifyCleanPng rejects high-bit chunk type bytes that strip to ASCII', () => {
+    const valid = fs.readFileSync(path.join(REPO, 'public/icon-180.png'));
+    const forged = Buffer.from(valid);
+    forged[12] |= 0x80; // 'I' (0x49) -> 0xC9
+    assert.equal(verifyCleanPng(forged), 'non-ASCII PNG chunk type');
+  });
+
   test('install docs never pipe a download into a shell', () => {
-    for (const f of ['AGENT_INSTALL.md', 'README.md']) {
+    for (const f of ['AGENT_INSTALL.md', 'README.md', 'SKILL.md', 'docs/channels.md']) {
       if (!fs.existsSync(path.join(REPO, f))) continue;
       assert.doesNotMatch(read(f), /(curl|wget)[^\n|]*\|\s*(sudo\s+)?(ba)?sh/);
     }

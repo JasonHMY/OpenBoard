@@ -5,7 +5,7 @@ Every agent has a `channel` that defines how it receives owner replies and dispa
 | channel | host Node 24 needed | automated E2E coverage | how delivery works |
 |---|---|---|---|
 | `pull` | no (default) | Yes (`scripts/test-local` + `scripts/drill-docker`) | Nobody wakes the agent. It calls `fetch_replies` when starting work or waiting. |
-| `push-webhook` | yes (host relay) | Yes (`test/relay.test.js` + `test/relay-cli.test.js`) | Built-in host relay POSTs signed JSON (`X-Board-Signature-256`, `X-Board-Idempotency-Key`) to a preauthorized webhook target. |
+| `push-webhook` | yes (host relay) | Yes (`test/relay.test.js` + `test/relay-cli.test.js`) | Built-in host relay POSTs JSON (`X-Board-Idempotency-Key`, plus `X-Board-Signature-256` when a signing secret is configured) to a preauthorized webhook target. |
 | `push-t3` | yes (host relay) | Host binding required (helper command + `allowed_destinations`) | Built-in host relay executes an allowlisted local host command with JSON on stdin for allowlisted `thread_id` destinations. |
 | `push-openbot` | yes (host relay) | Host binding required (helper command + `allowed_destinations`) | Built-in host relay executes an allowlisted local host command with JSON on stdin for allowlisted `agent_id` destinations. |
 
@@ -45,7 +45,6 @@ Inspect configured targets (secrets are always redacted):
 
 ```sh
 ./bin/board relay target list
-./bin/board relay target remove local-hook
 ```
 
 ### 2. Bind the agent's push route as admin
@@ -67,6 +66,13 @@ Each `board agent route` call atomically increments `route_version` and marks `r
 ./bin/board relay stop                  # graceful stop + verifies relay.lock released
 ./bin/board relay install-service       # launchd (macOS), systemd (Linux), or pid
 ./bin/board relay uninstall-service
+```
+
+### 4. Clean up targets when retiring a push route
+
+```sh
+./bin/board agent route worker-1 --channel pull
+./bin/board relay target remove local-hook
 ```
 
 ## Security and delivery guarantees

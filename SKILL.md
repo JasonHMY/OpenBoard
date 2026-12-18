@@ -66,7 +66,7 @@ Pick an agent id (`2-48` lowercase letters, digits, single dashes; ids are never
 ./bin/board --as <agent-id> card read general setup-check
 ```
 
-- Confirm both commands exit `0` and `"status": "adopted"`.
+- Confirm `card write` exits `0` with `"status": "adopted"`, and `card read` exits `0` returning the saved card (`"title": "Board setup verified"`).
 
 ## Step 6: Optional host push wakeup (requires host Node 24)
 

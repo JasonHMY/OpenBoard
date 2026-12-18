@@ -6,7 +6,10 @@
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-board_home=${BOARD_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/workboard-core}
+board_home=''
+if [[ ${1:-} != detect ]]; then
+  board_home=${BOARD_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/workboard-core}
+fi
 docker_bin=${BOARD_DOCKER:-docker}
 project=workboard-core
 app_image=workboard-core-app:local
@@ -131,13 +134,26 @@ app_healthy() {
 }
 
 json_str() {
-  local s=$1
-  s=${s//\\/\\\\}
-  s=${s//\"/\\\"}
-  s=${s//$'\n'/\\n}
-  s=${s//$'\r'/\\r}
-  s=${s//$'\t'/\\t}
-  printf '"%s"' "$s"
+  local s=$1 out='' i ch ord
+  for ((i = 0; i < ${#s}; i++)); do
+    ch=${s:i:1}
+    case $ch in
+      '"') out+='\"' ;;
+      '\') out+='\\' ;;
+      $'\b') out+='\b' ;;
+      $'\f') out+='\f' ;;
+      $'\n') out+='\n' ;;
+      $'\r') out+='\r' ;;
+      $'\t') out+='\t' ;;
+      *)
+        LC_ALL=C printf -v ord '%d' "'$ch"
+        if ((ord >= 0 && ord < 32)); then
+          printf -v ch '\\u%04x' "$ord"
+        fi
+        out+=$ch ;;
+    esac
+  done
+  printf '"%s"' "$out"
 }
 
 # Pure-host, strictly read-only environment detection. Runs before any mkdir or Docker fallback.

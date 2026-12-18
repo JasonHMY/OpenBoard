@@ -128,6 +128,64 @@ describe('Batch 4D: Zero-write bin/board detect, --preset defaults & agent setup
     assert.equal(data2.recommended_preset, 't3');
     assert.equal(data2.recommended_channel, 'pull');
     assert.equal(fs.existsSync(fakeBoardHome), false);
+
+    // 5. Unset HOME, BOARD_HOME, and XDG_CONFIG_HOME still works with Bash 3.2 set -u and zero writes
+    const noHome = spawnSync('/bin/bash', [BOARD_BIN, 'detect', '--json'], {
+      cwd: sandbox,
+      env: {
+        PATH: '/usr/bin:/bin',
+        BOARD_DOCKER: 'nonexistent-docker-binary',
+        BOARD_DETECT_APPS_DIR: fakeApps,
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(noHome.status, 0, `detect failed without HOME: ${noHome.stderr}`);
+    const dataNoHome = JSON.parse(noHome.stdout);
+    assert.deepEqual(dataNoHome.clients, []);
+    assert.equal(dataNoHome.recommended_preset, 'generic');
+
+    // 6. Control chars (ESC, BEL, BS, FF, quotes, backslash) in node --version emit valid JSON,
+    //    and a stub docker binary receives ONLY read-only version checks with zero file writes
+    const stubBin = path.join(sandbox, 'stub-bin');
+    fs.mkdirSync(stubBin, { recursive: true });
+    const dockerLog = path.join(sandbox, 'docker-calls.log');
+    const stubNode = path.join(stubBin, 'node');
+    const stubDocker = path.join(stubBin, 'docker');
+    fs.writeFileSync(
+      stubNode,
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then printf \'v24.0.0\\033\\007\\010\\014"\\\\ok\\n\'; exit 0; fi\nexit 0\n',
+      { mode: 0o755 },
+    );
+    fs.writeFileSync(
+      stubDocker,
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(dockerLog)}\nif [ "$1" = "version" ]; then echo "27.0.0"; exit 0; fi\nif [ "$1" = "compose" ]; then echo "2.29.0"; exit 0; fi\nexit 1\n`,
+      { mode: 0o755 },
+    );
+    const fakeHomeClean = path.join(sandbox, 'home-stub');
+    fs.mkdirSync(fakeHomeClean, { recursive: true });
+    const withStubs = spawnSync('/bin/bash', [BOARD_BIN, 'detect', '--json'], {
+      cwd: sandbox,
+      env: {
+        PATH: `${stubBin}:/usr/bin:/bin`,
+        HOME: fakeHomeClean,
+        BOARD_HOME: fakeBoardHome,
+        BOARD_DOCKER: stubDocker,
+        BOARD_DETECT_APPS_DIR: fakeApps,
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(withStubs.status, 0, withStubs.stderr);
+    const dataStub = JSON.parse(withStubs.stdout);
+    assert.equal(dataStub.docker, true);
+    assert.equal(dataStub.compose, true);
+    assert.equal(dataStub.node24, true);
+    assert.equal(dataStub.node_version, 'v24.0.0\x1b\x07\x08\x0c"\\ok');
+    assert.equal(fs.existsSync(fakeBoardHome), false);
+    assert.deepEqual(fs.readdirSync(fakeHomeClean), []);
+    const calls = fs.readFileSync(dockerLog, 'utf8').trim().split('\n');
+    assert.equal(calls.length, 2);
+    assert.match(calls[0], /^version --format /);
+    assert.match(calls[1], /^compose .* version --short$/);
   });
 
   test('--preset applies safe defaults on agent add/join, allows explicit overrides, and rejects unknown presets', async (t) => {
@@ -207,6 +265,48 @@ describe('Batch 4D: Zero-write bin/board detect, --preset defaults & agent setup
     assert.match(fs.readFileSync(noExtCfg, 'utf8'), /^notify = \[/m);
     assert.equal((await runCliCapture(['agent', 'remove', 'codex-noext-bot'], env)).code, 0);
     assert.equal(fs.readFileSync(noExtCfg, 'utf8'), 'model = "demo"\n');
+
+    // --preset codex with uppercase .TOML --hook-config uses TOML consistently in both CLI and install.js
+    const upperTomlCfg = path.join(work, 'CONFIG.TOML');
+    fs.writeFileSync(upperTomlCfg, 'model = "demo"\n', 'utf8');
+    const hookUpperToml = await runCliCapture([
+      'agent', 'add', 'upper-toml-bot', '--preset', 'codex', '--entry', path.join(work, 'UP.md'),
+      '--with-hook', '--hook-config', upperTomlCfg,
+    ], env);
+    assert.equal(hookUpperToml.code, 0, hookUpperToml.error?.message || hookUpperToml.stdout);
+    assert.match(fs.readFileSync(upperTomlCfg, 'utf8'), /^notify = \[/m);
+    assert.equal((await runCliCapture(['agent', 'remove', 'upper-toml-bot'], env)).code, 0);
+    assert.equal(fs.readFileSync(upperTomlCfg, 'utf8'), 'model = "demo"\n');
+
+    // Shared AGENTS.md created by t3 + joined by codex leaves ZERO empty file in BOTH removal orders
+    const sharedEntry = path.join(work, 'AGENTS.md');
+    assert.equal(fs.existsSync(sharedEntry), false);
+    // Order 1: creator (t3-first) removed first, second agent (codex-second) removed second
+    assert.equal((await runCliCapture(['agent', 'add', 't3-first', '--preset', 't3'], env)).code, 0);
+    assert.equal((await runCliCapture(['agent', 'add', 'codex-second', '--preset', 'codex'], env)).code, 0);
+    assert.equal(fs.existsSync(sharedEntry), true);
+    assert.equal((await runCliCapture(['agent', 'remove', 't3-first'], env)).code, 0);
+    assert.equal(fs.existsSync(sharedEntry), true);
+    assert.equal((await runCliCapture(['agent', 'remove', 'codex-second'], env)).code, 0);
+    assert.equal(fs.existsSync(sharedEntry), false, 'removing creator first then second agent must delete empty shared AGENTS.md');
+
+    // Order 2: second agent removed first, creator removed second
+    assert.equal((await runCliCapture(['agent', 'add', 't3-alpha', '--preset', 't3'], env)).code, 0);
+    assert.equal((await runCliCapture(['agent', 'add', 'codex-beta', '--preset', 'codex'], env)).code, 0);
+    assert.equal((await runCliCapture(['agent', 'remove', 'codex-beta'], env)).code, 0);
+    assert.equal(fs.existsSync(sharedEntry), true);
+    assert.equal((await runCliCapture(['agent', 'remove', 't3-alpha'], env)).code, 0);
+    assert.equal(fs.existsSync(sharedEntry), false, 'removing second agent first then creator must delete empty shared AGENTS.md');
+
+    // Symlink --entry is refused before writing
+    const realTarget = path.join(work, 'real-target.md');
+    const symEntry = path.join(work, 'sym-entry.md');
+    fs.writeFileSync(realTarget, '# keep\n', 'utf8');
+    fs.symlinkSync(realTarget, symEntry);
+    const symRes = await runCliCapture(['agent', 'add', 'sym-bot', '--preset', 'generic', '--entry', symEntry], env);
+    assert.equal(symRes.code, 1);
+    assert.equal(fs.readFileSync(realTarget, 'utf8'), '# keep\n');
+    await runCliCapture(['agent', 'remove', 'sym-bot'], env);
   });
 
   test('SKILL.md, README.md, AGENT_INSTALL.md, and docs/channels.md stay ASCII, never pipe curl|sh, and document honest driver coverage', () => {

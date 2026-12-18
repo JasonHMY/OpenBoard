@@ -99,6 +99,10 @@ export function entryBlock(id, lines) {
 export function insertBlock(file, id, block) {
   let existing = null;
   try {
+    const st = fs.lstatSync(file);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`${file} must be a regular file, not a symlink`);
+    }
     existing = fs.readFileSync(file, 'utf8');
   } catch (e) {
     if (e.code !== 'ENOENT') throw e;
@@ -146,7 +150,7 @@ export function undoEntry(home, entry, id, { force = false } = {}) {
       if (path.resolve(String(entry.path)) !== defaultEntryPath(home, id)) return { ok: false, note: 'unexpected file path; not touched' };
       return removeFile(entry.path, entry.sha256, force);
     case 'marker_block':
-      return removeBlock(entry, id, force);
+      return removeBlock(home, entry, id, force);
     case 'relay_binding':
       return undoRelayBinding(home, id);
     case 'hook_file':
@@ -301,6 +305,46 @@ function scanTomlDocument(src, fileLabel) {
     throw new Error(`${fileLabel} has an unterminated multiline literal string`);
   };
 
+  const decodeTomlBasicString = (raw) => {
+    let out = '';
+    for (let k = 1; k < raw.length - 1; k += 1) {
+      const ch = raw[k];
+      if (ch.charCodeAt(0) < 0x20 && ch !== '\t') {
+        throw new Error(`${fileLabel} has an unescaped control character in a TOML basic string`);
+      }
+      if (ch !== '\\') {
+        out += ch;
+        continue;
+      }
+      k += 1;
+      if (k >= raw.length - 1) throw new Error(`${fileLabel} has an incomplete TOML string escape`);
+      const esc = raw[k];
+      if (esc === 'b') out += '\b';
+      else if (esc === 't') out += '\t';
+      else if (esc === 'n') out += '\n';
+      else if (esc === 'f') out += '\f';
+      else if (esc === 'r') out += '\r';
+      else if (esc === '"') out += '"';
+      else if (esc === '\\') out += '\\';
+      else if (esc === 'u' || esc === 'U') {
+        const len = esc === 'u' ? 4 : 8;
+        const hex = raw.slice(k + 1, k + 1 + len);
+        if (hex.length !== len || !/^[0-9A-Fa-f]+$/.test(hex)) {
+          throw new Error(`${fileLabel} has an invalid TOML \\${esc} escape`);
+        }
+        const cp = Number.parseInt(hex, 16);
+        if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+          throw new Error(`${fileLabel} has an invalid TOML Unicode scalar value`);
+        }
+        out += String.fromCodePoint(cp);
+        k += len;
+      } else {
+        throw new Error(`${fileLabel} has an unsupported TOML string escape`);
+      }
+    }
+    return out;
+  };
+
   const readSingleBasic = () => {
     const start = i;
     i += 1;
@@ -310,11 +354,7 @@ function scanTomlDocument(src, fileLabel) {
       if (ch === '\\') { i += 2; continue; }
       if (ch === '"') {
         i += 1;
-        try {
-          return JSON.parse(src.slice(start, i));
-        } catch {
-          throw new Error(`${fileLabel} has an unsupported TOML string escape`);
-        }
+        return decodeTomlBasicString(src.slice(start, i));
       }
       i += 1;
     }
@@ -551,7 +591,7 @@ function undoHookFile(home, entry, id, force) {
 // writing the config file and finishEntry() leaves complete undo metadata in the manifest.
 export function planHookConfigEntry({ configPath, format, id, nodePath = process.execPath, scriptPath }) {
   const abs = path.resolve(String(configPath));
-  const fmt = format || (abs.endsWith('.toml') ? 'toml' : 'json');
+  const fmt = format || (abs.toLowerCase().endsWith('.toml') ? 'toml' : 'json');
   if (fmt !== 'json' && fmt !== 'toml') {
     throw new Error(`Unsupported hook config format: ${fmt} (use json or toml)`);
   }
@@ -1004,10 +1044,39 @@ function removeFile(file, expected, force) {
   return { ok: true, note: 'removed' };
 }
 
-function removeBlock(entry, id, force) {
+function transferCreatedFileOwnership(home, filePath, excludingId, remainingText) {
+  let names;
+  try {
+    names = fs.readdirSync(agentsDir(home));
+  } catch (e) {
+    if (e.code === 'ENOENT') return;
+    throw e;
+  }
+  for (const name of names.sort()) {
+    const m = /^wb-agent\.(.+)\.manifest\.json$/.exec(name);
+    if (!m || m[1] === excludingId) continue;
+    const other = readManifest(home, m[1]);
+    if (!other || !Array.isArray(other.entries)) continue;
+    const match = other.entries.find((e) => (
+      e.type === 'marker_block' &&
+      e.status === 'done' &&
+      !e.undone_at &&
+      e.path === filePath
+    ));
+    if (match && remainingText.includes(markerBegin(other.agent_id))) {
+      match.created_file = true;
+      saveManifest(home, other);
+      return;
+    }
+  }
+}
+
+function removeBlock(home, entry, id, force) {
   if (typeof entry.path !== 'string' || !path.isAbsolute(entry.path)) return { ok: false, note: 'marker block path is not absolute; not touched' };
   let text;
   try {
+    const st = fs.lstatSync(entry.path);
+    if (st.isSymbolicLink() || !st.isFile()) return { ok: false, note: `${entry.path} is not a regular file; not touched` };
     text = fs.readFileSync(entry.path, 'utf8');
   } catch (e) {
     if (e.code === 'ENOENT') return { ok: true, note: 'file already gone' };
@@ -1031,6 +1100,9 @@ function removeBlock(entry, id, force) {
     return { ok: true, note: 'removed the block and the file it created' };
   }
   fs.writeFileSync(entry.path, rest);
+  if (entry.created_file && home) {
+    transferCreatedFileOwnership(home, entry.path, id, rest);
+  }
   return { ok: true, note: 'removed the block' };
 }
 
