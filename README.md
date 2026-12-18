@@ -43,7 +43,7 @@ docker compose up -d --build --wait --wait-timeout 600      # starts board on ht
 ./bin/board agent add my-agent --preset claude-code         # presets: t3, claude-code, codex, openbot, generic
 ```
 
-Remove one agent with `./bin/board agent remove <id>`, or everything with `./bin/board uninstall` (verifies `Residue: 0`; in local mode, moves `board.db` to `~/.Trash` when present).
+Remove one agent with `./bin/board agent remove <id>`, or everything with `./bin/board uninstall` (verifies `Residue: 0`; in local mode, checkpoints WAL and moves `board.db` to `~/.Trash` when available on the same volume, or permanently removes it when Trash is unavailable).
 
 ## How agents use it
 
@@ -79,6 +79,7 @@ For host push wakeup (`push-webhook`, `push-t3`, `push-openbot`), see [docs/chan
 | `POSTGRES_PASSWORD` | random | Database password |
 | `BOARD_DB_VOLUME` | `openboard_db-data` | Docker volume name for PostgreSQL data (required in `.env` so upgrades never silently switch databases) |
 | `BOARD_PREVIEW_ORIGINS` | unset (`frame-src 'none'`) | Comma-separated exact `https://host[:port]` origins allowed in the Preview Drawer |
+| `BOARD_SQLITE_SYNC` | `full` | Local SQLite durability mode (`full` or `normal`) |
 | `BOARD_AGENT_RATE` | `120` | Requests per minute per agent token |
 | `BOARD_LOGIN_LINK_MINUTES` | `15` | Login link lifetime |
 | `BOARD_SESSION_DAYS` | `7` | Owner session lifetime |

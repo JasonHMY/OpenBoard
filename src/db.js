@@ -14,12 +14,12 @@ function createLazyPgPool(databaseUrl) {
   let innerPromise = null;
   const getInner = () => {
     if (!innerPromise) {
-      innerPromise = import('pg').then(({ default: pg }) => new pg.Pool({
-        connectionString: databaseUrl,
-        max: 10,
-        connectionTimeoutMillis: 5000,
-        idleTimeoutMillis: 30000,
-      }));
+      innerPromise = import('pg').then(({ default: pg }) => {
+        const pool = new pg.Pool({ connectionString: databaseUrl, max: 10 });
+        // Idle clients can be closed by the server (restart, sleep); ignore so the next query reconnects.
+        pool.on('error', () => {});
+        return pool;
+      });
     }
     return innerPromise;
   };
@@ -39,9 +39,9 @@ function createLazyPgPool(databaseUrl) {
   };
 }
 
-export function createPool(databaseUrl) {
+export function createPool(databaseUrl, opts = {}) {
   if (typeof databaseUrl === 'string' && databaseUrl.startsWith('sqlite:')) {
-    return createSqlitePool(databaseUrl);
+    return createSqlitePool(databaseUrl, opts);
   }
   if (typeof databaseUrl === 'string' && /^postgres(?:ql)?:\/\//i.test(databaseUrl)) {
     return createLazyPgPool(databaseUrl);

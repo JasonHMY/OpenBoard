@@ -50,7 +50,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
   let createdPool = false;
   try {
     if (!pool) {
-      pool = createPool(config.databaseUrl);
+      pool = createPool(config.databaseUrl, { syncMode: config.sqliteSync });
       createdPool = true;
     }
     await migrate(pool);
@@ -1016,8 +1016,10 @@ async function main() {
   const env = { ...process.env };
   if (env.BOARD_LOCAL_ENV) {
     const fromFile = readLocalEnvFile(env.BOARD_LOCAL_ENV);
+    // local.env is authoritative for local SQLite mode; ambient shell env vars must never redirect it.
+    delete env.BOARD_HOST;
     for (const [k, v] of Object.entries(fromFile)) {
-      if (env[k] === undefined) env[k] = v;
+      env[k] = v;
     }
     if (!env.BOARD_LOCAL_LOCK) {
       env.BOARD_LOCAL_LOCK = path.join(path.dirname(path.resolve(env.BOARD_LOCAL_ENV)), 'server.lock.db');

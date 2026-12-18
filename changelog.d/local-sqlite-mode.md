@@ -1,0 +1,2 @@
+- Added: Local zero-server SQLite mode powered by Node 24 built-in `node:sqlite` (`board up`, `board down`, `board status`, `board service`, and zero-Docker `doctor`/`uninstall`).
+- Changed: Dynamic `pg` import so cloning OpenBoard and running `./bin/board up` or `npm test` requires only Node 24 without `npm ci` or Docker.

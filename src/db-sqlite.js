@@ -257,6 +257,23 @@ function runStatement(db, rawSql, params = []) {
   return { rows: [], rowCount: Number(info.changes ?? 0) };
 }
 
+export function checkpointSqliteDbForArchive(filePath) {
+  const st = fs.lstatSync(filePath);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new Error(`SQLite database path is not a regular file: ${filePath}`);
+  }
+  const db = new DatabaseSync(filePath);
+  try {
+    registerSqliteFunctions(db, () => new Date().toISOString());
+    db.exec('pragma busy_timeout = 2000;');
+    const row = db.prepare('pragma wal_checkpoint(truncate)').get();
+    const busy = Number(row?.busy ?? 0);
+    return { ok: busy === 0 };
+  } finally {
+    db.close();
+  }
+}
+
 export function openSqliteDbForHealthCheck(filePath) {
   const st = fs.lstatSync(filePath);
   if (st.isSymbolicLink() || !st.isFile()) {

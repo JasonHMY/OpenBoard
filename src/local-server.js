@@ -4,7 +4,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { openSqliteDbForHealthCheck, parseSqliteUrl } from './db-sqlite.js';
+import { checkpointSqliteDbForArchive, openSqliteDbForHealthCheck, parseSqliteUrl } from './db-sqlite.js';
 import { agentsDir, isPidAlive } from './install.js';
 import { probeLocalServerLock } from './local-lock.js';
 
@@ -21,6 +21,12 @@ export const serverServicePath = (home) => path.join(home, 'server-service.json'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+function systemdQuote(s) {
+  const escaped = String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '');
+  return `"${escaped}"`;
+}
+
+const LOCAL_OVERRIDE_ENV_KEYS = ['DATABASE_URL', 'BOARD_ADMIN_KEY', 'BOARD_PORT', 'BOARD_PUBLIC_URL', 'BOARD_TZ', 'BOARD_HOST'];
 function xmlEsc(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
@@ -240,9 +246,14 @@ async function ensureGeneralAndLoginLink(localBaseUrl, adminKey) {
     body: '{}',
     signal: AbortSignal.timeout(3000),
   });
-  if (!res.ok) return null;
+  if (!res.ok) {
+    throw new Error(`OpenBoard started, but minting a login link failed (HTTP ${res.status}). Run "./bin/board login-link" to retry.`);
+  }
   const data = await res.json().catch(() => null);
-  return data?.url ?? null;
+  if (!data?.url) {
+    throw new Error('OpenBoard started, but /admin/login-links returned no url. Run "./bin/board login-link" to retry.');
+  }
+  return data.url;
 }
 
 export function detectModeConflict(root, home) {
@@ -388,8 +399,10 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
     throw new Error(`port ${cfgPort} on 127.0.0.1 is in use by another program. Pick a free one: ./bin/board up --port 18080`);
   }
 
+  const cleanServerEnv = { ...env };
+  for (const k of LOCAL_OVERRIDE_ENV_KEYS) delete cleanServerEnv[k];
   const serverEnv = {
-    ...env,
+    ...cleanServerEnv,
     BOARD_ROOT: root,
     BOARD_HOME: home,
     BOARD_LOCAL_ENV: localEnvPath(home),
@@ -476,7 +489,15 @@ export async function stopLocalServer({ home, env = process.env, force = false, 
     return { ok: true, wasRunning: false, note: 'local server is not running' };
   }
 
-  if (pid && isPidAlive(pid)) {
+  const pidOwnedByServer = Boolean(pid && isLikelyOpenBoardServerPid(pid));
+  if (pid && isPidAlive(pid) && !pidOwnedByServer) {
+    return {
+      ok: false,
+      wasRunning: true,
+      note: `refusing to signal pid ${pid} from ${serverPidPath(home)} because it does not appear to be an OpenBoard server process`,
+    };
+  }
+  if (pidOwnedByServer) {
     try {
       process.kill(pid, 'SIGTERM');
     } catch (e) {
@@ -582,12 +603,12 @@ After=network.target
 
 [Service]
 Type=simple
-Environment=BOARD_ROOT=${root}
-Environment=BOARD_HOME=${home}
-Environment=BOARD_LOCAL_ENV=${localEnvPath(home)}
-Environment=BOARD_LOCAL_LOCK=${localLockPath(home)}
-Environment=BOARD_LOCAL_PID=${serverPidPath(home)}
-ExecStart=${process.execPath} ${serverScript}
+Environment=${systemdQuote(`BOARD_ROOT=${root}`)}
+Environment=${systemdQuote(`BOARD_HOME=${home}`)}
+Environment=${systemdQuote(`BOARD_LOCAL_ENV=${localEnvPath(home)}`)}
+Environment=${systemdQuote(`BOARD_LOCAL_LOCK=${localLockPath(home)}`)}
+Environment=${systemdQuote(`BOARD_LOCAL_PID=${serverPidPath(home)}`)}
+ExecStart=${systemdQuote(process.execPath)} ${systemdQuote(serverScript)}
 Restart=on-failure
 RestartSec=3
 
@@ -757,7 +778,15 @@ export function cleanupLocalFiles({ home, env = process.env } = {}) {
   const cfg = readLocalEnv(home);
   const dbPath = cfg?.DATABASE_URL ? parseSqliteUrl(cfg.DATABASE_URL) : localDbPath(home);
   let trashedTo = null;
+  let deletedDbPath = null;
   if (fs.existsSync(dbPath)) {
+    // Flush WAL into the main DB file before moving to Trash so crash-killed databases remain 100% recoverable.
+    let checkpointed = false;
+    try {
+      checkpointed = checkpointSqliteDbForArchive(dbPath).ok;
+    } catch {
+      checkpointed = false;
+    }
     const homeDir = env.HOME || os.homedir();
     const trashDir = path.join(homeDir, '.Trash');
     let moved = false;
@@ -766,6 +795,13 @@ export function cleanupLocalFiles({ home, env = process.env } = {}) {
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
         const dest = path.join(trashDir, `openboard-board-${stamp}-${crypto.randomBytes(3).toString('hex')}.db`);
         fs.renameSync(dbPath, dest);
+        if (!checkpointed) {
+          for (const suffix of ['-wal', '-shm']) {
+            if (fs.existsSync(`${dbPath}${suffix}`)) {
+              try { fs.renameSync(`${dbPath}${suffix}`, `${dest}${suffix}`); } catch {}
+            }
+          }
+        }
         trashedTo = dest;
         moved = true;
       }
@@ -774,6 +810,7 @@ export function cleanupLocalFiles({ home, env = process.env } = {}) {
     }
     if (!moved) {
       fs.unlinkSync(dbPath);
+      deletedDbPath = dbPath;
     }
   }
 
@@ -792,5 +829,5 @@ export function cleanupLocalFiles({ home, env = process.env } = {}) {
   for (const f of files) {
     try { fs.unlinkSync(f); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   }
-  return { ok: true, trashedTo };
+  return { ok: true, trashedTo, deletedDbPath };
 }

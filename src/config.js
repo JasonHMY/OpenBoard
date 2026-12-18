@@ -30,6 +30,10 @@ export function loadConfig(env = process.env) {
   }
   const previewOrigins = parsePreviewOrigins(env.BOARD_PREVIEW_ORIGINS ?? '', parsed.origin);
   const localLockPath = env.BOARD_LOCAL_LOCK ? String(env.BOARD_LOCAL_LOCK).trim() : null;
+  const sqliteSyncRaw = env.BOARD_SQLITE_SYNC ? String(env.BOARD_SQLITE_SYNC).trim().toLowerCase() : null;
+  if (sqliteSyncRaw && !['full', 'normal'].includes(sqliteSyncRaw)) {
+    throw new Error('BOARD_SQLITE_SYNC must be full or normal');
+  }
   return Object.freeze({
     port,
     host,
@@ -39,6 +43,7 @@ export function loadConfig(env = process.env) {
     adminKey,
     databaseUrl,
     storage: databaseUrl.startsWith('sqlite:') ? 'sqlite' : 'postgres',
+    sqliteSync: sqliteSyncRaw,
     localLockPath,
     tz,
     previewOrigins,

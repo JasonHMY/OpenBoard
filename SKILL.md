@@ -103,4 +103,4 @@ Tell the user:
 - Check board status anytime with `./bin/board status`; stop or restart local mode with `./bin/board down` and `./bin/board up`.
 - Add more agents locally with `./bin/board agent add <id> --preset <preset>`, or invite remote agents with `./bin/board invite`.
 - Remove one agent cleanly: `./bin/board agent remove <id>` (ends with `doctor <id>: 0 hits`).
-- Remove everything from this machine: `./bin/board uninstall` (stops any shared relay and local server first, moves `board.db` to Trash in local mode when available, and ends with `Residue: 0`), then delete the checkout folder.
+- Remove everything from this machine: `./bin/board uninstall` (stops any shared relay and local server first, checkpoints WAL and moves `board.db` to `~/.Trash` when available on the same volume or removes it otherwise, and ends with `Residue: 0`), then delete the checkout folder.

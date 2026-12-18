@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, test } from 'node:test';
 import { createPool, migrate, tx } from '../src/db.js';
-import { openSqliteDbForHealthCheck, parseSqliteUrl, pgToSqliteSql } from '../src/db-sqlite.js';
+import { openSqliteDbForHealthCheck, parseSqliteUrl, pgToSqliteSql, registerSqliteFunctions } from '../src/db-sqlite.js';
 import { acquireLocalServerLock, probeLocalServerLock } from '../src/local-lock.js';
+import { isPidAlive } from '../src/install.js';
 import { REPO, freePort, run, setNextSeq, startBoard, tempDir } from './helpers.js';
 
 function cleanEnv(extra = {}) {
@@ -510,5 +512,105 @@ describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards
     const uninst = await run(path.join(REPO, 'bin', 'board'), ['uninstall'], { cwd: home, env });
     assert.equal(uninst.code, 0, uninst.all);
     assert.match(uninst.out, /Residue: 0/);
+  });
+
+  test('R1 regressions: shell DATABASE_URL cannot hijack local up, SIGKILL + uninstall checkpoints WAL into recoverable Trash DB, BOARD_SQLITE_SYNC propagates, stale PID refused, systemd quoted', async (t) => {
+    // 1. BOARD_SQLITE_SYNC propagation (default FULL=2 vs normal=1)
+    const syncDir = tempDir('sync-mode');
+    const fullPool = createPool(`sqlite:${path.join(syncDir, 'full.db')}`);
+    t.after(() => fullPool.end());
+    assert.equal((await fullPool.query('pragma synchronous')).rows[0].synchronous, 2);
+    const normBoard = await startBoard({ DATABASE_URL: `sqlite:${path.join(syncDir, 'norm.db')}`, BOARD_SQLITE_SYNC: 'normal' });
+    t.after(() => normBoard.close());
+    assert.equal((await normBoard.pool.query('pragma synchronous')).rows[0].synchronous, 1);
+
+    // 2. Ambient shell DATABASE_URL must NOT redirect `board up`, and SIGKILL + uninstall must leave a recoverable DB in ~/.Trash
+    const home = tempDir('r1-reg-home');
+    const trashDir = path.join(home, '.Trash');
+    fs.mkdirSync(trashDir, { mode: 0o700 });
+    const boardHome = path.join(home, '.config', 'openboard');
+    const wrongDb = path.join(home, 'wrong-shell.db');
+    const svcDir = path.join(home, 'systemd dir with space');
+    const port = await freePort();
+    const env = cleanEnv({
+      HOME: home,
+      BOARD_HOME: boardHome,
+      BOARD_SERVICE_DIR: svcDir,
+      BOARD_DOCKER: 'nonexistent-docker-binary',
+      BOARD_SCAN_DIRS: home,
+      DATABASE_URL: `sqlite:${wrongDb}`,
+      BOARD_PORT: '19999',
+    });
+    const boardCmd = (args, extra = {}) => run(path.join(REPO, 'bin', 'board'), args, { cwd: home, env: { ...env, ...extra } });
+
+    t.after(async () => {
+      if (fs.existsSync(path.join(boardHome, 'local.env'))) {
+        await boardCmd(['down', '--force']).catch(() => {});
+      }
+    });
+
+    const up = await boardCmd(['up', '--port', String(port)]);
+    assert.equal(up.code, 0, up.all);
+    assert.equal(fs.existsSync(wrongDb), false, 'ambient shell DATABASE_URL must never be touched by board up');
+    assert.equal(fs.existsSync(path.join(boardHome, 'board.db')), true);
+
+    // Verify systemd unit quoting with space in path
+    const svcRes = await boardCmd(['service', 'install', '--type', 'systemd', '--no-load']);
+    assert.equal(svcRes.code, 0, svcRes.all);
+    const unitText = fs.readFileSync(path.join(svcDir, 'openboard-server.service'), 'utf8');
+    assert.match(unitText, /Environment="BOARD_HOME=.*"/);
+    assert.match(unitText, /ExecStart=".*" ".*src\/server\.js"/);
+
+    // Write real project + card data through the live local server
+    const add = await boardCmd(['agent', 'add', 'crash-bot', '--preset', 'generic']);
+    assert.equal(add.code, 0, add.all);
+    const wr = await boardCmd(['--as', 'crash-bot', 'card', 'write', 'general', 'wal-card', '--base', 'new', '--title', 'Survives SIGKILL', '--state', 'doing']);
+    assert.equal(wr.code, 0, wr.all);
+
+    // Verify `down` refuses to signal a non-OpenBoard PID overwritten into server.pid
+    const realPid = Number(fs.readFileSync(path.join(boardHome, 'server.pid'), 'utf8').trim());
+    const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+    t.after(() => { try { sleeper.kill('SIGKILL'); } catch {} });
+    fs.writeFileSync(path.join(boardHome, 'server.pid'), `${sleeper.pid}\n`, { mode: 0o600 });
+    const badDown = await boardCmd(['down']);
+    assert.equal(badDown.code, 1, badDown.all);
+    assert.match(badDown.err, /does not appear to be an OpenBoard server/);
+    assert.equal(isPidAlive(sleeper.pid), true, 'down must NEVER kill an unrelated process');
+    sleeper.kill('SIGKILL');
+    fs.writeFileSync(path.join(boardHome, 'server.pid'), `${realPid}\n`, { mode: 0o600 });
+
+    // Crash the local server with SIGKILL so recent writes remain uncheckpointed in WAL, then uninstall
+    process.kill(realPid, 'SIGKILL');
+    await new Promise((r) => setTimeout(r, 150));
+    const uninst = await boardCmd(['uninstall']);
+    assert.equal(uninst.code, 0, uninst.all);
+    assert.match(uninst.out, /moved database to Trash:/);
+    assert.match(uninst.out, /Residue: 0/);
+
+    const trashedFiles = fs.readdirSync(trashDir).filter((f) => f.endsWith('.db'));
+    assert.equal(trashedFiles.length, 1, 'expected one trashed .db file');
+    const recoveredDb = new DatabaseSync(path.join(trashDir, trashedFiles[0]), { readOnly: true });
+    t.after(() => recoveredDb.close());
+    registerSqliteFunctions(recoveredDb, () => new Date().toISOString());
+    const cardRow = recoveredDb.prepare("select title, state from cards where key = 'wal-card'").get();
+    assert.equal(cardRow?.title, 'Survives SIGKILL');
+    assert.equal(cardRow?.state, 'doing');
+  });
+
+  test('PG-only regression: lazy PG pool handles idle backend termination without crashing and reconnects', { skip: !process.env.WBCORE_TEST_PG ? 'PostgreSQL-only pool error test' : false }, async (t) => {
+    const board = await startBoard();
+    t.after(() => board.close());
+    const { rows: [pidRow] } = await board.pool.query('select pg_backend_pid() as pid');
+    assert.ok(pidRow?.pid);
+    // Terminate the idle pool client from a separate pg client; process must NOT crash with Unhandled 'error' event.
+    const { default: pg } = await import('pg');
+    const killer = new pg.Client({ connectionString: board.config.databaseUrl });
+    await killer.connect();
+    t.after(() => killer.end().catch(() => {}));
+    await killer.query('select pg_terminate_backend($1)', [pidRow.pid]);
+    await new Promise((r) => setTimeout(r, 100));
+    // Next query auto-reconnects cleanly.
+    const after = await board.pool.query('select 1 as ok');
+    assert.equal(after.rows[0].ok, 1);
   });
 });

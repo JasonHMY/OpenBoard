@@ -1208,6 +1208,7 @@ export async function main(argv, env = process.env) {
       const cleaned = cleanupLocalFiles({ home: s.home, env: s.env });
       if (!cleaned.ok) throw new CliError(1, cleaned.note);
       if (cleaned.trashedTo) out(`   moved database to Trash: ${cleaned.trashedTo}`);
+      else if (cleaned.deletedDbPath) out(`   permanently removed database (Trash unavailable): ${cleaned.deletedDbPath}`);
       return 0;
     }
     case 'init': {
