@@ -184,6 +184,13 @@ function entryLines(s, id, publicUrl) {
   ];
 }
 
+function authoritativeBoardUrl(s, explicitUrl, fallbackPublicUrl) {
+  if (explicitUrl) return String(explicitUrl).replace(/\/+$/, '');
+  if (s.env.BOARD_URL) return String(s.env.BOARD_URL).replace(/\/+$/, '');
+  if (s.localUrl && s.url === s.localUrl) return String(fallbackPublicUrl).replace(/\/+$/, '');
+  return String(s.url || fallbackPublicUrl).replace(/\/+$/, '');
+}
+
 // contract 5.1: each step is written to the manifest before it happens.
 async function installAgent(s, id, opts, register) {
   if (!AGENT_ID.test(id) || id.length < 2 || id.length > 48) {
@@ -202,7 +209,7 @@ async function installAgent(s, id, opts, register) {
     throw e;
   }
   const { token, publicUrl, saveManifest: saveRemote } = registered;
-  manifest.board_url = String(opts.boardUrl || (s.localUrl ? publicUrl : s.url) || publicUrl).replace(/\/+$/, '');
+  manifest.board_url = authoritativeBoardUrl(s, opts.boardUrl, publicUrl);
   finishEntry(s.home, manifest, site);
   try {
     const block = entryBlock(id, entryLines(s, id, publicUrl));
@@ -284,9 +291,7 @@ async function join(s, flags) {
   for (const f of ['code', 'id', 'kind']) {
     if (!flags[f] || flags[f] === true) throw new CliError(2, 'usage: board join --code <invite> --id <id> --kind <kind> [--channel pull] [--url <board url>] [--entry <file>]');
   }
-  const boardUrl = flags.url
-    ? String(flags.url).replace(/\/+$/, '')
-    : (s.localUrl ? s.publicUrl : s.url);
+  const boardUrl = authoritativeBoardUrl(s, flags.url, s.publicUrl);
   if (flags.url) {
     s = { ...s, url: reach(s, boardUrl), publicUrl: boardUrl };
   }

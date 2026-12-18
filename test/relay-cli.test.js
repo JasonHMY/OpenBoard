@@ -326,6 +326,7 @@ describe('Batch 4B: Host relay CLI, shared service lifecycle & P1-3 fail-closed 
     const boardBUrl = `http://127.0.0.1:${boardBSrv.address().port}`;
 
     // Install bot-a on Board A via CLI; join join-a onto Board A WITHOUT --url while BOARD_PUBLIC_URL points at Board B!
+    // Also test join-docker with BOARD_LOCAL_URL set (Docker CLI container env) + BOARD_URL=boardA + BOARD_PUBLIC_URL=boardB!
     assert.equal((await runCliCapture(['agent', 'add', 'bot-a', '--kind', 'codex'], ctx.env)).code, 0);
     const inv = await boardA.admin('POST', '/admin/invites', { minutes: 10 });
     const joinRes = await runCliCapture(
@@ -337,8 +338,18 @@ describe('Batch 4B: Host relay CLI, shared service lifecycle & P1-3 fail-closed 
     assert.equal(joinManifest.board_url, boardA.base);
     assert.equal(joinManifest.local_url, undefined);
 
+    const invDocker = await boardA.admin('POST', '/admin/invites', { minutes: 10 });
+    const joinDockerRes = await runCliCapture(
+      ['join', '--code', invDocker.data.code, '--id', 'join-docker', '--kind', 'codex'],
+      { ...ctx.env, BOARD_LOCAL_URL: 'http://app:8080', BOARD_URL: boardA.base, BOARD_PUBLIC_URL: boardBUrl },
+    );
+    assert.equal(joinDockerRes.code, 0, joinDockerRes.error?.message || joinDockerRes.stdout);
+    const joinDockerManifest = JSON.parse(fs.readFileSync(manifestPath(ctx.home, 'join-docker'), 'utf8'));
+    assert.equal(joinDockerManifest.board_url, boardA.base);
+
     const tokenA = fs.readFileSync(tokenPath(ctx.home, 'bot-a'), 'utf8').trim();
     const tokenJoinA = fs.readFileSync(tokenPath(ctx.home, 'join-a'), 'utf8').trim();
+    const tokenJoinDocker = fs.readFileSync(tokenPath(ctx.home, 'join-docker'), 'utf8').trim();
     const tokenB = `wba_${'B'.repeat(43)}`;
     fs.writeFileSync(tokenPath(ctx.home, 'bot-b'), `${tokenB}\n`, { mode: 0o600 });
     fs.writeFileSync(
@@ -347,19 +358,19 @@ describe('Batch 4B: Host relay CLI, shared service lifecycle & P1-3 fail-closed 
       { mode: 0o600 },
     );
 
-    // Put bot-a, join-a, AND bot-b in relay-targets.json!
+    // Put bot-a, join-a, join-docker, AND bot-b in relay-targets.json!
     assert.equal((await runCliCapture([
-      'relay', 'target', 'add', 'shared-hook', '--type', 'webhook', '--url', hook.url, '--allow-local-http', '--agents', 'bot-a,join-a,bot-b',
+      'relay', 'target', 'add', 'shared-hook', '--type', 'webhook', '--url', hook.url, '--allow-local-http', '--agents', 'bot-a,join-a,join-docker,bot-b',
     ], ctx.env)).code, 0);
 
-    // 1. `relay once --url boardBUrl` MUST ONLY send tokenB to Board B, NEVER tokenA or tokenJoinA!
+    // 1. `relay once --url boardBUrl` MUST ONLY send tokenB to Board B, NEVER any Board A token!
     const rOnce = await runCliCapture(['relay', 'once', '--url', boardBUrl, '--json'], ctx.env);
     assert.equal(rOnce.code, 0, rOnce.error?.message || rOnce.stdout);
     assert.ok(spyAuthHeaders.length >= 1);
-    assert.equal(spyAuthHeaders.some((h) => h.includes(tokenA) || h.includes(tokenJoinA)), false, 'Board B must NEVER receive Board A tokens');
+    assert.equal(spyAuthHeaders.some((h) => h.includes(tokenA) || h.includes(tokenJoinA) || h.includes(tokenJoinDocker)), false, 'Board B must NEVER receive Board A tokens');
     assert.equal(spyAuthHeaders.every((h) => h === `Bearer ${tokenB}`), true);
 
-    // 2. `relay start --url boardBUrl` daemon MUST ALSO never send tokenA or tokenJoinA to Board B!
+    // 2. `relay start --url boardBUrl` daemon MUST ALSO never send any Board A token to Board B!
     const beforeDaemon = spyAuthHeaders.length;
     const rStart = await runCliCapture(['relay', 'start', '--url', boardBUrl, '--interval-ms', '150'], ctx.env);
     assert.equal(rStart.code, 0, rStart.error?.message || rStart.stdout);
@@ -373,7 +384,7 @@ describe('Batch 4B: Host relay CLI, shared service lifecycle & P1-3 fail-closed 
     const rStop = await runCliCapture(['relay', 'stop'], ctx.env);
     assert.equal(rStop.code, 0, rStop.error?.message || rStop.stdout);
     assert.ok(spyAuthHeaders.length > beforeDaemon);
-    assert.equal(spyAuthHeaders.some((h) => h.includes(tokenA) || h.includes(tokenJoinA)), false, 'Daemon must NEVER send Board A tokens to Board B');
+    assert.equal(spyAuthHeaders.some((h) => h.includes(tokenA) || h.includes(tokenJoinA) || h.includes(tokenJoinDocker)), false, 'Daemon must NEVER send Board A tokens to Board B');
   });
 
   test('P1-2 & P2-1 & P2-2 & P2-3: doctor redacts relay-targets.json, leave/ENOENT/host-remove all fail closed', async (t) => {
