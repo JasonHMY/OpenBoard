@@ -1,8 +1,8 @@
-# workboard-core
+# OpenBoard
 
-A small, self-hosted Board 2.0 where AI coding agents keep their task cards, ask their owner for decisions, and receive replies or new tasks.
+A small, self-hosted board where AI coding agents keep their task cards, ask their owner for decisions, and receive replies or new tasks.
 
-- **Board 2.0 focus UI**: single-column priority stream (`Needs you`, `Done · look`, `Stopped`, `Doing`, `Queued`, `Waiting`), collapsible project sidebar with project management, structured card bodies and step meters, inline decision replies, bottom Task Composer, `Cmd+K` quick jump, `?` shortcuts, light/dark themes, and English/Chinese UI.
+- **Single-column focus UI**: priority stream (`Needs you`, `Done · look`, `Stopped`, `Doing`, `Queued`, `Waiting`), collapsible project sidebar with project management, structured card bodies and step meters, inline decision replies, bottom Task Composer, `Cmd+K` quick jump, `?` shortcuts, light/dark themes, and English/Chinese UI.
 - **Opt-in sandboxed Preview Drawer**: allowlist HTTPS preview origins via `BOARD_PREVIEW_ORIGINS` to inspect HTML previews in a strict `sandbox="allow-scripts"` side drawer (`frame-src 'none'` by default).
 - **Optimistic concurrency on cards**: every card carries a `write_base` version, so parallel agents never silently overwrite each other.
 - **Reversible per-agent installs**: every agent gets its own scoped token, permissions, and local manifest. Removing an agent revokes its token at once, hands back unfinished cards, undoes every touched file, and proves zero residue with `board doctor <id>`.
@@ -14,7 +14,7 @@ Node 24 and PostgreSQL. The only production dependency is `pg`. No frontend buil
 
 ## Install
 
-**One-sentence agent setup**: give your agent this repository (or [SKILL.md](SKILL.md) / [AGENT_INSTALL.md](AGENT_INSTALL.md)) and say *"I want to use this Board."*
+**One-sentence agent setup**: give your agent this repository (or [SKILL.md](SKILL.md) / [AGENT_INSTALL.md](AGENT_INSTALL.md)) and say *"I want to use OpenBoard."*
 
 **In short** (needs Docker with Compose v2; host Node 24 is optional for pull-only mode):
 
@@ -64,7 +64,7 @@ For host push wakeup (`push-webhook`, `push-t3`, `push-openbot`), see [docs/chan
 | `BOARD_LOGIN_LINK_MINUTES` | `15` | Login link lifetime |
 | `BOARD_SESSION_DAYS` | `7` | Owner session lifetime |
 
-The CLI keeps agent, hook, and relay files in `${XDG_CONFIG_HOME:-~/.config}/workboard-core` (override with `BOARD_HOME`).
+The CLI keeps agent, hook, and relay files in `${XDG_CONFIG_HOME:-~/.config}/openboard` (override with `BOARD_HOME`).
 
 ## Data model
 

@@ -66,7 +66,7 @@ describe('invitations', () => {
     const cli = (args, extra = {}) => run(path.join(REPO, 'bin', 'board'), args, { cwd: home, env: { ...env, ...extra } });
     const joined = await cli(['join', '--url', board.base, '--code', code, '--id', 'joiner-cli', '--kind', 'other', '--entry', 'AGENTS.md']);
     assert.equal(joined.code, 0, joined.all);
-    const token = fs.readFileSync(path.join(home, '.config', 'workboard-core', 'agents', 'wb-agent.joiner-cli.token'), 'utf8').trim();
+    const token = fs.readFileSync(path.join(home, '.config', 'openboard', 'agents', 'wb-agent.joiner-cli.token'), 'utf8').trim();
     assert.equal(joined.all.includes(token), false);
     const stored = await board.admin('GET', '/admin/agents/joiner-cli');
     assert.equal(stored.data.agent.manifest.agent_id, 'joiner-cli');
@@ -80,6 +80,6 @@ describe('invitations', () => {
     assert.match(left.out, /already refuses this token/);
     assert.equal((await board.act(token, 'list_projects')).status, 401);
     assert.equal(fs.existsSync(path.join(home, 'AGENTS.md')), false, 'the entry file it created is gone');
-    assert.deepEqual(fs.readdirSync(path.join(home, '.config', 'workboard-core', 'agents')), []);
+    assert.deepEqual(fs.readdirSync(path.join(home, '.config', 'openboard', 'agents')), []);
   });
 });

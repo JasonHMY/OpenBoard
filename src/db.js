@@ -15,6 +15,7 @@ export function createPool(databaseUrl) {
 export async function migrate(pool) {
   const sql = fs.readFileSync(SCHEMA, 'utf8');
   await tx(pool, async (c) => {
+    // Keep this advisory lock key stable across upgrades/rollbacks with pre-rename servers.
     await c.query("select pg_advisory_xact_lock(hashtext('workboard-core:schema'))");
     await c.query(sql);
     await c.query(

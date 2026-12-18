@@ -42,7 +42,7 @@ check 'compose up' 0 docker compose up -d --build --wait --wait-timeout 600
 check 'doctor after start' 0 ./bin/board doctor
 check 'init prints a login link' 0 bash -c './bin/board init | grep -q "/login#t=wbl_"'
 check "add $a" 0 ./bin/board agent add "$a" --kind other --entry "$entry"
-check 'token file is 0600' 0 bash -c "ls -l \"\${BOARD_HOME:-\${XDG_CONFIG_HOME:-\$HOME/.config}/workboard-core}/agents/wb-agent.$a.token\" | grep -q '^-rw-------'"
+check 'token file is 0600' 0 bash -c "ls -l \"\${BOARD_HOME:-\${XDG_CONFIG_HOME:-\$HOME/.config}/openboard}/agents/wb-agent.$a.token\" | grep -q '^-rw-------'"
 check 'entry block written' 0 grep -q "wb-agent:$a begin" "$entry"
 check 'first card' 0 ./bin/board --as "$a" card write general drill-first --base new --title 'Drill first card' --state doing
 check 'read it back' 0 bash -c "./bin/board --as $a card read general drill-first | grep -q 'Drill first card'"

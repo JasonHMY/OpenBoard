@@ -1,9 +1,9 @@
 ---
-name: workboard-setup
-description: Set up self-hosted Workboard (Board 2.0) on this machine, register the current AI agent, verify end-to-end card and reply flow, and hand over clean uninstall commands. Use when a user says "I want to use this Board", "set up Workboard", or asks to connect their T3 Code, Claude Code, Codex, or OpenBot workspace to Workboard.
+name: openboard-setup
+description: Set up self-hosted OpenBoard on this machine, register the current AI agent, verify end-to-end card and reply flow, and hand over clean uninstall commands. Use when a user says "I want to use OpenBoard", "I want to use this Board", "set up OpenBoard", or asks to connect their T3 Code, Claude Code, Codex, or OpenBot workspace to OpenBoard.
 ---
 
-# Workboard Setup Skill (for AI Agents)
+# OpenBoard Setup Skill (for AI Agents)
 
 Follow these steps in order from the repository root. Stop and report the exact error if any step exits non-zero.
 
@@ -51,7 +51,7 @@ Pick an agent id (`2-48` lowercase letters, digits, single dashes; ids are never
 ./bin/board agent add <agent-id> --preset <preset>
 ```
 
-- `--preset claude-code` writes instructions into `./CLAUDE.md`; `--preset codex` and `--preset t3` write into `./AGENTS.md`; `--preset openbot` and `--preset generic` write a standalone file under `${BOARD_HOME:-~/.config/workboard-core}/agents/`.
+- `--preset claude-code` writes instructions into `./CLAUDE.md`; `--preset codex` and `--preset t3` write into `./AGENTS.md`; `--preset openbot` and `--preset generic` write a standalone file under `${BOARD_HOME:-~/.config/openboard}/agents/`.
 - When registering an agent for another project directory, pass `--entry /path/to/project/AGENTS.md` (or `CLAUDE.md`) so instructions land in that workspace rather than this checkout; override `--kind <kind>` if needed.
 - Optional reminder hook (only if the user wants turn-end reminders): add `--with-hook` (and `--hook-config <path>` to register in a specific JSON or TOML config file with reversible undo).
 
@@ -59,14 +59,14 @@ Pick an agent id (`2-48` lowercase letters, digits, single dashes; ids are never
 
 ```sh
 ./bin/board --as <agent-id> card write general setup-check --base new \
-  --title "Board setup verified" \
+  --title "OpenBoard setup verified" \
   --state done --look \
-  --body "Initial board check succeeded from <agent-id>." \
+  --body "Initial OpenBoard check succeeded from <agent-id>." \
   --step "Start board:done" --step "Register agent:done"
 ./bin/board --as <agent-id> card read general setup-check
 ```
 
-- Confirm `card write` exits `0` with `"status": "adopted"`, and `card read` exits `0` returning the saved card (`"title": "Board setup verified"`).
+- Confirm `card write` exits `0` with `"status": "adopted"`, and `card read` exits `0` returning the saved card (`"title": "OpenBoard setup verified"`).
 
 ## Step 6: Optional host push wakeup (requires host Node 24)
 

@@ -33,7 +33,7 @@ describe('gate drill through bin/board', () => {
   let env;
   const board_ = (args, extra = {}) => run(path.join(checkout, 'bin', 'board'), args, { cwd: proj, env: { ...env, ...extra } });
   const json = (r) => JSON.parse(r.out);
-  const boardHome = () => path.join(home, '.config', 'workboard-core');
+  const boardHome = () => path.join(home, '.config', 'openboard');
 
   let setup;
   before(async () => {
@@ -231,7 +231,7 @@ describe('gate drill through bin/board', () => {
     assert.deepEqual(grepTree(home, 'wb-agent'), []);
     const calls = fs.readFileSync(dockerLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.ok(calls.some((c) => c.includes('down') && c.includes('--volumes')), 'compose down --volumes ran');
-    assert.ok(calls.some((c) => c[0] === 'image' && c[1] === 'rm' && c[2] === 'workboard-core-app:local'));
+    assert.ok(calls.some((c) => c[0] === 'image' && c[1] === 'rm' && c[2] === 'openboard-app:local'));
     assert.ok(calls.some((c) => c[0] === 'image' && c[1] === 'rm' && c[2] === 'postgres:17-alpine'));
     const check = await board_(['uninstall', '--check']);
     assert.equal(check.code, 0, check.all);
@@ -256,7 +256,7 @@ describe('uninstall keeps what was there before setup', () => {
     const run = (args) => spawnSync(path.join(checkout, 'bin', 'board'), args, { cwd: checkout, env, encoding: 'utf8' });
     const setup = run(['setup']);
     assert.equal(setup.status, 0, setup.stderr);
-    assert.match(fs.readFileSync(path.join(home, '.config', 'workboard-core', 'install.env'), 'utf8'), /PREEXISTING_IMAGES=postgres:17-alpine\nENV_CREATED=no/);
+    assert.match(fs.readFileSync(path.join(home, '.config', 'openboard', 'install.env'), 'utf8'), /PREEXISTING_IMAGES=postgres:17-alpine\nENV_CREATED=no/);
     const un = run(['uninstall']);
     assert.equal(un.status, 0, un.stdout + un.stderr);
     assert.match(un.stdout, /keeping .*\.env: it was there before setup/);

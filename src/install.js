@@ -13,7 +13,7 @@ export const MANIFEST_VERSION = 1;
 export function boardHome(env = process.env) {
   if (env.BOARD_HOME) return path.resolve(env.BOARD_HOME);
   const base = env.XDG_CONFIG_HOME || path.join(env.HOME || os.homedir(), '.config');
-  return path.join(base, 'workboard-core');
+  return path.join(base, 'openboard');
 }
 
 export const agentsDir = (home) => path.join(home, 'agents');
@@ -28,8 +28,8 @@ export const hookEntryId = (id) => `wb-hook:${id}`;
 export const relayServicePath = (home) => path.join(home, 'relay-service.json');
 export const relayPidPath = (home) => path.join(home, 'relay.pid');
 export const relayLogPath = (home) => path.join(home, 'relay.log');
-export const LAUNCHD_PLIST_NAME = 'io.workboard-core.relay.plist';
-export const SYSTEMD_UNIT_NAME = 'workboard-core-relay.service';
+export const LAUNCHD_PLIST_NAME = 'io.openboard.relay.plist';
+export const SYSTEMD_UNIT_NAME = 'openboard-relay.service';
 export const markerBegin = (id) => `<!-- wb-agent:${id} begin -->`;
 export const markerEnd = (id) => `<!-- wb-agent:${id} end -->`;
 export const machineName = (env = process.env) => env.BOARD_MACHINE || os.hostname();

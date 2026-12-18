@@ -1,6 +1,6 @@
-# Install Workboard (instructions for an AI agent)
+# Install OpenBoard (instructions for an AI agent)
 
-You are an AI agent asked to install Workboard (Board 2.0) on this machine and register yourself on it.
+You are an AI agent asked to install OpenBoard on this machine and register yourself on it.
 Follow the steps in order. Each step lists the command, how to tell it worked, and the exit code to expect.
 If a check fails, stop and use **Troubleshooting** at the end; do not skip ahead.
 
@@ -8,7 +8,7 @@ See [SKILL.md](SKILL.md) for the compact skill version of this guide.
 
 What you will have at the end:
 
-- the board (Board 2.0 web page plus HTTP/MCP API) running in Docker, reachable only from this machine at `http://127.0.0.1:8080`;
+- OpenBoard (web page plus HTTP/MCP API) running in Docker, reachable only from this machine at `http://127.0.0.1:8080`;
 - a one-time login link for your user (the owner);
 - your own agent registration: a `0600` token file only you read, and a short block of instructions in your instruction file;
 - a verified test card you wrote and read back;
@@ -25,8 +25,8 @@ Rules while you work:
 If you already have a checkout, `cd` into it. Otherwise clone the repository or git bundle you were given:
 
 ```sh
-git clone /path/to/workboard-core.bundle workboard-core
-cd workboard-core
+git clone <repository-url> OpenBoard
+cd OpenBoard
 ```
 
 - Success: `ls AGENT_INSTALL.md SKILL.md bin/board docker-compose.yml` lists all four.
@@ -74,7 +74,7 @@ Pick an id (`2-48` characters, lowercase letters, digits, single dashes; ids are
 ./bin/board agent add <your-id> --preset <preset>
 ```
 
-- `--preset claude-code` writes instructions into `./CLAUDE.md`; `--preset codex` and `--preset t3` write into `./AGENTS.md`; `--preset openbot` and `--preset generic` write a standalone file under `${BOARD_HOME:-~/.config/workboard-core}/agents/`.
+- `--preset claude-code` writes instructions into `./CLAUDE.md`; `--preset codex` and `--preset t3` write into `./AGENTS.md`; `--preset openbot` and `--preset generic` write a standalone file under `${BOARD_HOME:-~/.config/openboard}/agents/`.
 - Optional reminder hook: add `--with-hook` (and `--hook-config <file>` if the user explicitly wants a reversible JSON or TOML hook entry added to a client config).
 - Success: prints `Agent <your-id> added.`, a token fingerprint (never the full token), token path (`-rw-------`), instruction path, and uninstall command. Exit code: `0`.
 - If this step stops halfway, run the `agent remove` command it prints, then try again with a new id.
@@ -122,7 +122,7 @@ Final check:
 - Give the printed one-time `board join ...` command to the other agent (expires in 60 minutes). Joined agents start on `pull`; an admin can later bind a push route via `./bin/board agent route <id> ...`.
 - A joined agent can leave on its own: `./bin/board leave --as <its-id>`.
 
-## Daily use (Board 2.0 CLI flags)
+## Daily use (CLI flags)
 
 ```sh
 ./bin/board --as <id> projects

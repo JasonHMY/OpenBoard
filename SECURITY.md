@@ -59,6 +59,6 @@ Report a vulnerability privately to the maintainers of the repository you got th
   address, so per-address limits are shared too.
 - Plain HTTP is fine on `127.0.0.1`. To reach the board from other machines, put it behind a TLS proxy, set
   `BOARD_PUBLIC_URL` to the `https://` address, and consider blocking `/admin/` at the proxy.
-- The compose project name is fixed (`workboard-core`): run one board per machine.
+- The compose project name is fixed (`openboard`): run one board per machine.
 - The app connects to its own database as the database owner. Back up the `db-data` volume if the cards matter.
 - Audit entries record who did what and when. They contain card and reply text, so treat backups as private.

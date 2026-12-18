@@ -47,6 +47,7 @@ const STATIC = {
 export async function createApp(config, { pool, log = (line) => process.stderr.write(`${line}\n`) } = {}) {
   pool ??= createPool(config.databaseUrl);
   await migrate(pool);
+  // Keep this HMAC domain salt stable across renames so in-flight write_base tokens stay rollback-compatible.
   const baseKey = crypto.createHmac('sha256', config.adminKey).update('workboard-core write_base v1').digest();
   const files = Object.fromEntries(Object.entries(STATIC).map(([route, [file, type]]) => [
     route, { body: fs.readFileSync(path.join(ROOT, 'public', file)), type },
@@ -985,7 +986,7 @@ async function main() {
   const config = loadConfig();
   const app = await createApp(config);
   app.server.listen(config.port, config.host, () => {
-    process.stderr.write(`workboard-core ${VERSION} listening on ${config.host}:${config.port}; page ${config.publicUrl}\n`);
+    process.stderr.write(`OpenBoard ${VERSION} listening on ${config.host}:${config.port}; page ${config.publicUrl}\n`);
   });
   const stop = () => app.close().finally(() => process.exit(0));
   process.on('SIGTERM', stop);
@@ -994,7 +995,7 @@ async function main() {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   main().catch((err) => {
-    process.stderr.write(`workboard-core failed to start: ${err.message}\n`);
+    process.stderr.write(`OpenBoard failed to start: ${err.message}\n`);
     process.exit(1);
   });
 }

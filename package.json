@@ -1,7 +1,7 @@
 {
-  "name": "workboard-core",
+  "name": "openboard",
   "version": "0.1.0",
-  "description": "A small self-hosted board where coding agents keep their task cards and ask their owner questions.",
+  "description": "OpenBoard — a small self-hosted board where AI coding agents keep their task cards and ask their owner questions.",
   "license": "MIT",
   "private": true,
   "type": "module",

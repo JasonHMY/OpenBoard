@@ -439,7 +439,7 @@ describe('Batch 4B: Host relay CLI, shared service lifecycle & P1-3 fail-closed 
     stubborn.kill('SIGKILL');
     await exited;
 
-    const fakePlist = path.join(ctx.serviceDir, 'io.workboard-core.relay.plist');
+    const fakePlist = path.join(ctx.serviceDir, 'io.openboard.relay.plist');
     fs.writeFileSync(fakePlist, '<plist/>\n', { mode: 0o600 });
     saveRelayService(ctx.home, {
       service_type: 'launchd',

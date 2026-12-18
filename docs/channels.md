@@ -17,7 +17,7 @@ The host relay runs outside the board container on the host (Node 24+) and talks
 
 ### 1. Define a host target allowlist (`0600`)
 
-Host target rules live in `${BOARD_HOME:-~/.config/workboard-core}/relay-targets.json` (mode `0600`, regular file, no symlinks). Every target requires a non-empty `--agents` allowlist. `t3` and `openbot` targets additionally require a non-empty `--destinations` allowlist and an absolute `--command` path.
+Host target rules live in `${BOARD_HOME:-~/.config/openboard}/relay-targets.json` (mode `0600`, regular file, no symlinks). Every target requires a non-empty `--agents` allowlist. `t3` and `openbot` targets additionally require a non-empty `--destinations` allowlist and an absolute `--command` path.
 
 Webhook example (pass optional HMAC signing keys via `--secret-env` or a `0600` `--secret-file`, never on the command line):
 

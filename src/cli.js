@@ -193,9 +193,9 @@ function fingerprint(token) {
 function entryLines(s, id, publicUrl) {
   const cli = `${path.join(s.root, 'bin', 'board')} --as ${id}`;
   return [
-    '## Workboard',
+    '## OpenBoard',
     '',
-    `You are agent \`${id}\` on the Workboard at ${publicUrl}.`,
+    `You are agent \`${id}\` on OpenBoard at ${publicUrl}.`,
     `Your token is in ${tokenPath(s.home, id)} (mode 0600). Never print, paste or commit it.`,
     '',
     'Use the CLI; it reads the token for you and prints JSON:',
@@ -826,7 +826,7 @@ async function relayInstallServiceCmd(s, flags) {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>io.workboard-core.relay</string>
+  <key>Label</key><string>io.openboard.relay</string>
   <key>ProgramArguments</key>
   <array>
     <string>${xmlEsc(process.execPath)}</string>
@@ -860,7 +860,7 @@ async function relayInstallServiceCmd(s, flags) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     servicePath = path.join(dir, SYSTEMD_UNIT_NAME);
     const unit = `[Unit]
-Description=workboard-core host push relay
+Description=OpenBoard host push relay
 After=network.target
 
 [Service]
@@ -986,7 +986,7 @@ async function relayDaemonCmd(s, flags) {
   return 0;
 }
 
-const HELP = `board: the workboard-core command line
+const HELP = `board: the OpenBoard command line
 
 Owner and setup (run in the board checkout):
   board detect [--json]                 read-only check for Docker, Node 24 and local agent clients

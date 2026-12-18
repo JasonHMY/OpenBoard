@@ -1,4 +1,4 @@
--- workboard-core schema (v2 additive migration). Applied at every start inside an advisory-locked transaction.
+-- OpenBoard schema (v2 additive migration). Applied at every start inside an advisory-locked transaction.
 
 create table if not exists board_meta (
   id           smallint primary key check (id = 1),

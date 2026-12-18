@@ -1,5 +1,5 @@
-# workboard-core: the board and its database. Run ./bin/board setup first; it writes .env.
-name: workboard-core
+# OpenBoard: the board and its database. Run ./bin/board setup first; it writes .env.
+name: openboard
 
 services:
   db:
@@ -18,7 +18,7 @@ services:
     restart: unless-stopped
 
   app:
-    image: workboard-core-app:local
+    image: openboard-app:local
     build: .
     depends_on:
       db:
@@ -41,7 +41,7 @@ services:
 
   # One-off container for the board CLI on machines without Node 24 (bin/board starts it with docker compose run).
   cli:
-    image: workboard-core-app:local
+    image: openboard-app:local
     pull_policy: never
     profiles: ["cli"]
     entrypoint: ["node", "/app/src/cli.js"]

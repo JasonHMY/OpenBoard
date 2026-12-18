@@ -310,15 +310,18 @@ describe('Batch 4D: Zero-write bin/board detect, --preset defaults & agent setup
   });
 
   test('SKILL.md, README.md, AGENT_INSTALL.md, and docs/channels.md stay ASCII, never pipe curl|sh, and document honest driver coverage', () => {
-    const docs = ['SKILL.md', 'README.md', 'AGENT_INSTALL.md', path.join('docs', 'channels.md')];
+    const docs = ['SKILL.md', 'README.md', 'AGENT_INSTALL.md', 'SECURITY.md', path.join('docs', 'channels.md')];
     for (const rel of docs) {
       const full = path.join(ROOT, rel);
       assert.equal(fs.existsSync(full), true, `${rel} must exist`);
       const text = fs.readFileSync(full, 'utf8');
       assert.equal(/[\u3400-\u9fff]/.test(text), false, `${rel} must not contain CJK`);
       assert.equal(/(?:curl|wget)[^\n|]*\|\s*(?:ba)?sh\b/i.test(text), false, `${rel} must never pipe download into shell`);
+      assert.equal(/workboard/i.test(text), false, `${rel} must use OpenBoard naming instead of workboard`);
     }
     const skill = fs.readFileSync(path.join(ROOT, 'SKILL.md'), 'utf8');
+    assert.match(skill, /name:\s*openboard-setup/);
+    assert.match(skill, /OpenBoard/);
     assert.match(skill, /\.\/bin\/board detect/);
     assert.match(skill, /--preset/);
     assert.match(skill, /Residue: 0/);

@@ -21,7 +21,7 @@ describe('MCP at /mcp', () => {
     const init = await call('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } });
     assert.equal(init.status, 200);
     assert.equal(init.data.result.protocolVersion, '2025-06-18');
-    assert.equal(init.data.result.serverInfo.name, 'workboard-core');
+    assert.equal(init.data.result.serverInfo.name, 'openboard');
     assert.ok(init.data.result.capabilities.tools);
     const note = await board.mcp(token, { jsonrpc: '2.0', method: 'notifications/initialized' });
     assert.equal(note.status, 202);

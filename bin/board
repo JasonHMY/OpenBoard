@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# board: the workboard-core command line.
+# board: the OpenBoard command line.
 # setup, uninstall and the environment check run here because they drive Docker on this machine.
 # Every other command runs src/cli.js with Node 24 on this machine, or inside the board's app image
 # (docker compose run) when this machine has no Node 24.
@@ -8,11 +8,11 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 board_home=''
 if [[ ${1:-} != detect ]]; then
-  board_home=${BOARD_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/workboard-core}
+  board_home=${BOARD_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/openboard}
 fi
 docker_bin=${BOARD_DOCKER:-docker}
-project=workboard-core
-app_image=workboard-core-app:local
+project=openboard
+app_image=openboard-app:local
 # Images an install may pull. Keep in sync with docker-compose.yml and Dockerfile; test/packaging.test.js checks.
 pulled_images=(postgres:17-alpine node:24-bookworm-slim)
 token_pattern='wba_[A-Za-z0-9_-]{43}'
@@ -32,7 +32,7 @@ env_value() { if [[ -f $root/.env ]]; then sed -n "s/^$1=//p" "$root/.env" | tai
 port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 install_value() { if [[ -f $board_home/install.env ]]; then sed -n "s/^$1=//p" "$board_home/install.env" | tail -n 1; fi; }
 
-# Prints the checkout of an existing workboard-core compose project when it is not this one. The compose project
+# Prints the checkout of an existing openboard compose project when it is not this one. The compose project
 # name is fixed, so a second checkout must not start, stop or delete the first one's containers and volumes.
 other_checkout() {
   have_docker || return 0
@@ -91,7 +91,7 @@ cmd_setup() {
   [[ $url =~ ^https?://[^[:space:]]+$ ]] || die '--public-url must start with http:// or https://'
   local other env_created=no
   other=$(other_checkout)
-  [[ -z $other ]] || die "another checkout ($other) already runs workboard-core on this machine. Uninstall it there first."
+  [[ -z $other ]] || die "another checkout ($other) already runs OpenBoard on this machine. Uninstall it there first."
   if [[ -f $root/.env ]]; then
     say "Kept the existing $root/.env. To start over, run ./bin/board uninstall first."
   else
@@ -102,7 +102,7 @@ cmd_setup() {
     (
       umask 077
       {
-        say '# workboard-core settings for docker compose. Private: keep mode 600, never commit.'
+        say '# OpenBoard settings for docker compose. Private: keep mode 600, never commit.'
         say "POSTGRES_PASSWORD=$(random_secret)"
         say "BOARD_ADMIN_KEY=$(random_secret)"
         say "BOARD_PORT=$port"
@@ -293,8 +293,8 @@ residue_check() {
   if [[ -e $board_home ]]; then say "   $board_home: present"; hits=$((hits + 1)); else say "   $board_home: gone"; fi
   local svc_file
   for svc_file in \
-    "${BOARD_SERVICE_DIR:-$HOME/Library/LaunchAgents}/io.workboard-core.relay.plist" \
-    "${BOARD_SERVICE_DIR:-$HOME/.config/systemd/user}/workboard-core-relay.service"; do
+    "${BOARD_SERVICE_DIR:-$HOME/Library/LaunchAgents}/io.openboard.relay.plist" \
+    "${BOARD_SERVICE_DIR:-$HOME/.config/systemd/user}/openboard-relay.service"; do
     if [[ -e $svc_file ]]; then
       say "   relay service $svc_file: present"
       hits=$((hits + 1))

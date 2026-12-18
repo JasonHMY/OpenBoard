@@ -91,8 +91,8 @@ async function openCdp(chromeBin, userDataDir) {
   return { send, on, evalJs, close };
 }
 
-describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive Board 2.0 E2E', () => {
-  test('headless Chrome: full Board 2.0 E2E across 1280px dark/light and 390px mobile with 0 CSP errors', async (t) => {
+describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive OpenBoard E2E', () => {
+  test('headless Chrome: full OpenBoard E2E across 1280px dark/light and 390px mobile with 0 CSP errors', async (t) => {
     const chromeBin = findChrome();
     if (!chromeBin) {
       t.skip('Chrome binary not available');

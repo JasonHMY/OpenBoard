@@ -20,7 +20,7 @@ export async function handleMcpMessage(ctx, msg, version) {
       return result(id, {
         protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'workboard-core', title: 'Workboard', version },
+        serverInfo: { name: 'openboard', title: 'OpenBoard', version },
         instructions: 'Cards: read_card gives write_base; pass it as base to write_card (null creates). Ask the owner with ask_owner; poll fetch_replies and confirm each with ack_replies.',
       });
     }

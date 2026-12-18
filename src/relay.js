@@ -8,7 +8,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { readManifest, readToken, tokenPath } from './install.js';
 
-// Host-side push wakeup engine for workboard-core.
+// Host-side push wakeup engine for OpenBoard.
 // Talks only to the public agent HTTP API (fetch_replies, delivery_permit, ack_replies),
 // enforces host-side target allowlists, dual-layer SSRF IP checks, snapshot-bound route_version
 // permits, crash-safe 3-phase state persistence, and OS kernel flock exclusion.
