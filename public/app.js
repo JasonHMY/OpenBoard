@@ -1161,41 +1161,60 @@ $('logout-side').addEventListener('click', doLogout);
 $('logout-top').addEventListener('click', doLogout);
 $('manage-projects').addEventListener('click', openProjectsDialog);
 // Task Composer ("New task" / POST /owner/task)
-function syncComposerAgents() {
+let composeSubmitting = false;
+let composeSelectedProject = '';
+
+function setComposerLocked(locked) {
+  $('compose-project').disabled = locked;
+  $('compose-text').readOnly = locked;
+  if (locked) {
+    $('compose-agent').disabled = true;
+    $('compose-send').disabled = true;
+  }
+}
+
+function syncComposerAgents({ resetSelection = false } = {}) {
   const projSel = $('compose-project');
   const agSel = $('compose-agent');
-  const prevAgent = agSel.value;
+  const prevAgent = resetSelection ? '' : agSel.value;
   const eligible = projSel.value ? eligibleAgentsForProject(projSel.value) : [];
   if (eligible.length === 0) {
     agSel.replaceChildren(h('option', { value: '' }, t('taskNoActiveAgent')));
+    agSel.value = '';
     agSel.disabled = true;
     $('compose-send').disabled = true;
     return;
   }
-  agSel.disabled = false;
-  $('compose-send').disabled = false;
-  if (eligible.length === 1) {
+  const prevStillValid = Boolean(prevAgent) && eligible.some((a) => a.id === prevAgent);
+  const prevDisappeared = Boolean(prevAgent) && !prevStillValid;
+  if (eligible.length === 1 && !prevDisappeared) {
     agSel.replaceChildren(h('option', { value: eligible[0].id }, eligible[0].label || eligible[0].id));
     agSel.value = eligible[0].id;
-    return;
+  } else {
+    agSel.replaceChildren(
+      h('option', { value: '' }, t('newTaskPickAgent')),
+      ...eligible.map((a) => h('option', { value: a.id }, a.label || a.id)),
+    );
+    agSel.value = prevStillValid ? prevAgent : '';
+    if (prevDisappeared) $('compose-err').textContent = t('newTaskAgentGoneErr');
   }
-  agSel.replaceChildren(
-    h('option', { value: '' }, t('newTaskPickAgent')),
-    ...eligible.map((a) => h('option', { value: a.id }, a.label || a.id)),
-  );
-  agSel.value = eligible.some((a) => a.id === prevAgent) ? prevAgent : '';
+  agSel.disabled = composeSubmitting;
+  $('compose-send').disabled = composeSubmitting;
 }
 
-function syncComposerControls() {
+function syncComposerControls({ resetSelection = false } = {}) {
   const visible = (ui.data?.projects ?? []).filter((p) => !p.hidden);
   const projSel = $('compose-project');
-  const prevProj = projSel.value;
+  const prevProj = projSel.value || composeSelectedProject;
   projSel.replaceChildren(...visible.map((p) => h('option', { value: p.name }, p.display_name || p.name)));
   const preferred = visible.some((p) => p.name === prevProj)
     ? prevProj
     : (ui.project !== ALL_PROJECT && visible.some((p) => p.name === ui.project) ? ui.project : visible[0]?.name ?? '');
+  const projectChanged = preferred !== prevProj;
   projSel.value = preferred;
-  syncComposerAgents();
+  composeSelectedProject = preferred;
+  syncComposerAgents({ resetSelection: resetSelection || projectChanged });
+  if (composeSubmitting) setComposerLocked(true);
 }
 
 function openComposer() {
@@ -1203,7 +1222,7 @@ function openComposer() {
   const visible = ui.data.projects.filter((p) => !p.hidden);
   if (!visible.length) return;
   $('compose-err').textContent = '';
-  syncComposerControls();
+  syncComposerControls({ resetSelection: $('compose-panel').hidden });
   $('compose-panel').hidden = false;
   $('compose-toggle').hidden = true;
   $('compose-text').focus();
@@ -1216,49 +1235,71 @@ function closeComposer(clearText = false) {
   if (toggle) toggle.hidden = false;
   if ($('compose-err')) $('compose-err').textContent = '';
   if (clearText && $('compose-text')) $('compose-text').value = '';
+  composeSelectedProject = '';
 }
 
 $('compose-toggle').addEventListener('click', openComposer);
-$('compose-cancel').addEventListener('click', () => closeComposer(false));
+$('compose-cancel').addEventListener('click', () => {
+  if (!composeSubmitting) closeComposer(false);
+});
 $('compose-project').addEventListener('change', () => {
+  if (composeSubmitting) return;
   $('compose-err').textContent = '';
-  syncComposerAgents();
+  composeSelectedProject = $('compose-project').value;
+  syncComposerAgents({ resetSelection: true });
+});
+$('compose-agent').addEventListener('change', () => {
+  $('compose-err').textContent = '';
 });
 $('compose-text').addEventListener('keydown', (ev) => {
   if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
     ev.preventDefault();
-    $('compose-form').requestSubmit();
+    if (!composeSubmitting) $('compose-form').requestSubmit();
   }
 });
 $('compose-form').addEventListener('submit', async (ev) => {
   ev.preventDefault();
+  if (composeSubmitting) return;
   $('compose-err').textContent = '';
   const project = $('compose-project').value;
   const agentId = $('compose-agent').value;
   const text = $('compose-text').value.trim();
   if (!project || !text) return;
   const eligible = eligibleAgentsForProject(project);
-  if (eligible.length > 1 && !agentId) {
+  if (eligible.length === 0) {
+    $('compose-err').textContent = t('taskNoActiveAgent');
+    return;
+  }
+  if (!agentId || !eligible.some((a) => a.id === agentId)) {
     $('compose-err').textContent = t('newTaskPickAgentErr');
     return;
   }
-  $('compose-send').disabled = true;
+  composeSubmitting = true;
+  setComposerLocked(true);
   try {
-    const payload = { project, text, ...(agentId ? { agent_id: agentId } : {}) };
-    const r = await api('/owner/task', payload);
+    let r;
+    try {
+      r = await api('/owner/task', { project, text, agent_id: agentId });
+    } catch {
+      $('compose-err').textContent = t('newTaskNetErr');
+      return;
+    }
     if (r.status === 401) {
       handleUnauthorized();
       return;
     }
     if (r.status === 200) {
-      closeComposer(true);
+      const stillSameDraft = $('compose-text').value.trim() === text;
+      closeComposer(stillSameDraft);
       showToast(t('newTaskSent'));
       await load({ forceRender: true });
     } else {
       $('compose-err').textContent = r.data.message || r.data.error || String(r.status);
     }
   } finally {
-    $('compose-send').disabled = false;
+    composeSubmitting = false;
+    setComposerLocked(false);
+    if (ui.data && !$('compose-panel').hidden) syncComposerControls();
   }
 });
 
@@ -1274,6 +1315,7 @@ function buildCmdkItems(query) {
   if (!d) return items;
 
   const visible = d.projects.filter((p) => !p.hidden);
+  const visibleSet = new Set(visible.map((p) => p.name));
   if (matches(t('allFocus'), 'all', 'focus')) {
     items.push({ group: t('cmdkGroupProjects'), title: t('allFocus'), sub: '', run: () => selectProject(ALL_PROJECT) });
   }
@@ -1288,6 +1330,7 @@ function buildCmdkItems(query) {
     }
   }
   for (const c of d.cards) {
+    if (!visibleSet.has(c.project)) continue;
     if (matches(c.title, c.key, c.project, projectLabel(c.project), c.state)) {
       items.push({
         group: t('cmdkGroupCards'),

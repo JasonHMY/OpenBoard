@@ -103,8 +103,13 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     t.after(() => board.close());
     await board.project('backend');
     await board.project('web');
-    const tokA = await board.addAgent('bot-alpha', { label: 'Alpha Coder', permissions: { v: 1, projects: ['backend', 'web'], actions: '*' } });
+    await board.project('empty-proj');
+    await board.project('hidden-proj');
+    const owner = await board.owner();
+    await owner('POST', '/owner/projects', { action: 'update', name: 'hidden-proj', hidden: true });
+    const tokA = await board.addAgent('bot-alpha', { label: 'Alpha Coder', permissions: { v: 1, projects: ['backend', 'web', 'hidden-proj'], actions: '*' } });
     await board.addAgent('bot-beta', { label: 'Beta Reviewer', permissions: { v: 1, projects: ['backend'], actions: '*' } });
+    await board.act(tokA, 'write_card', { project: 'hidden-proj', key: 'secret-card', base: null, title: 'Hidden Secret Card', state: 'doing' });
 
     const richBody = [
       'API migration is ready for sign-off.',
@@ -219,29 +224,61 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       fs.writeFileSync(path.join(capDir, 'board-desktop-dark.png'), Buffer.from(darkShot.data, 'base64'));
     }
 
-    // 2. Test Task Composer: open, pick 'backend' (2 eligible agents -> explicit select required!), dispatch task!
+    // 2. Test Task Composer regressions:
+    // (a) Switching from single-agent 'web' (auto-selected bot-alpha) to 2-agent 'backend' MUST clear recipient to ''!
+    // (b) Submitting on 0-agent 'empty-proj' via Cmd+Enter MUST be refused with 0 tasks dispatched!
+    // (c) Double Cmd+Enter during slow in-flight POST /owner/task MUST send ONLY 1 request!
     await cdp.evalJs(`document.getElementById('compose-toggle').click()`);
-    const composerCheck = await cdp.evalJs(`(() => {
-      const panel = document.getElementById('compose-panel');
+    const switchCheck = await cdp.evalJs(`(() => {
       const proj = document.getElementById('compose-project');
+      const ag = document.getElementById('compose-agent');
+      proj.value = 'web';
+      proj.dispatchEvent(new Event('change'));
+      const webAuto = ag.value;
       proj.value = 'backend';
       proj.dispatchEvent(new Event('change'));
-      const ag = document.getElementById('compose-agent');
+      const backendAfterSwitch = ag.value;
       const optVals = [...ag.options].map((o) => o.value);
-      return { open: !panel.hidden, optVals, initialAgent: ag.value };
+      // Try submitting without picking a recipient -> must stay open and show error.
+      const txt = document.getElementById('compose-text');
+      txt.value = 'Must not auto-send to alpha';
+      document.getElementById('compose-form').requestSubmit();
+      const errMulti = document.getElementById('compose-err').textContent;
+      // Switch to 0-agent 'empty-proj' and hit Cmd+Enter -> must stay open and show error.
+      proj.value = 'empty-proj';
+      proj.dispatchEvent(new Event('change'));
+      txt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
+      const errZero = document.getElementById('compose-err').textContent;
+      // Switch back to 'backend' for real dispatch test.
+      proj.value = 'backend';
+      proj.dispatchEvent(new Event('change'));
+      return { webAuto, backendAfterSwitch, optVals, errMulti, errZero };
     })()`);
-    assert.equal(composerCheck.open, true);
-    assert.equal(composerCheck.initialAgent, '');
-    assert.deepEqual(composerCheck.optVals, ['', 'bot-alpha', 'bot-beta']);
+    assert.equal(switchCheck.webAuto, 'bot-alpha');
+    assert.equal(switchCheck.backendAfterSwitch, '');
+    assert.deepEqual(switchCheck.optVals, ['', 'bot-alpha', 'bot-beta']);
+    assert.ok(switchCheck.errMulti.length > 0);
+    assert.ok(switchCheck.errZero.length > 0);
 
+    // Slow down POST /owner/task and fire two rapid Cmd+Enter submissions -> only 1 fetch must fire!
     await cdp.evalJs(`(() => {
+      window.__taskPostCount = 0;
+      const origFetch = window.fetch.bind(window);
+      window.fetch = async (url, init) => {
+        if (String(url) === '/owner/task') {
+          window.__taskPostCount += 1;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        return origFetch(url, init);
+      };
       const ag = document.getElementById('compose-agent');
       ag.value = 'bot-beta';
       ag.dispatchEvent(new Event('change'));
       const txt = document.getElementById('compose-text');
       txt.value = 'Please double check migration timings';
       txt.dispatchEvent(new Event('input'));
-      document.getElementById('compose-form').requestSubmit();
+      txt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
+      txt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
     })()`);
 
     for (let i = 0; i < 40; i += 1) {
@@ -249,11 +286,21 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       if (done) break;
       await new Promise((r) => setTimeout(r, 100));
     }
+    assert.equal(await cdp.evalJs(`window.__taskPostCount`), 1);
     assert.equal(await cdp.evalJs(`document.body.textContent.includes('Please double check migration timings')`), true);
+    const stAfterTask = await owner('GET', '/owner/state');
+    assert.equal(stAfterTask.data.open_tasks.length, 1);
+    assert.equal(stAfterTask.data.open_tasks[0].agent_id, 'bot-beta');
 
-    // 3. Test Cmd+K palette & ? shortcuts sheet.
+    // 3. Test Cmd+K palette (excludes hidden project cards!) & ? shortcuts sheet.
     await cdp.evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true }))`);
     assert.equal(await cdp.evalJs(`document.getElementById('cmdk-dialog').open`), true);
+    await cdp.evalJs(`(() => {
+      const inp = document.getElementById('cmdk-input');
+      inp.value = 'Hidden Secret';
+      inp.dispatchEvent(new Event('input'));
+    })()`);
+    assert.equal(await cdp.evalJs(`document.querySelectorAll('#cmdk-list button').length`), 0);
     await cdp.evalJs(`(() => {
       const inp = document.getElementById('cmdk-input');
       inp.value = 'dark-mode';
