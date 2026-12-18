@@ -290,14 +290,16 @@ describe('uninstall keeps what was there before setup', () => {
     assert.equal(fs.readFileSync(path.join(noRecord.checkout, '.env'), 'utf8'), 'BOARD_PORT=18124\nPOSTGRES_PASSWORD=keepme\n');
     assert.match(unUnknown.stdout, /no matching install record showing setup created it/);
 
-    // 1b. Docker query failure (daemon unreachable) must fail closed on setup, doctor, and uninstall --force
-    const dockerDown = mkEnv({ FAKE_DOCKER_FAIL_QUERIES: '1' });
-    assert.equal(dockerDown.run(['setup']).status, 2);
-    assert.equal(fs.existsSync(path.join(dockerDown.checkout, '.env')), false, 'setup must not write .env when Docker query fails');
-    assert.equal(dockerDown.run(['doctor']).status, 1);
-    fs.writeFileSync(path.join(dockerDown.checkout, '.env'), 'BOARD_PORT=18129\n', { mode: 0o600 });
-    assert.equal(dockerDown.run(['uninstall', '--force']).status, 2);
-    assert.equal(fs.readFileSync(path.join(dockerDown.checkout, '.env'), 'utf8'), 'BOARD_PORT=18129\n');
+    // 1b. Docker query failure OR missing Docker CLI must fail closed on setup, doctor, and uninstall --force
+    for (const badDockerEnv of [{ FAKE_DOCKER_FAIL_QUERIES: '1' }, { BOARD_DOCKER: 'nonexistent-docker-bin-for-test' }]) {
+      const dockerDown = mkEnv(badDockerEnv);
+      assert.equal(dockerDown.run(['setup']).status, 2);
+      assert.equal(fs.existsSync(path.join(dockerDown.checkout, '.env')), false, 'setup must not write .env when Docker cannot be verified');
+      assert.equal(dockerDown.run(['doctor']).status, 1);
+      fs.writeFileSync(path.join(dockerDown.checkout, '.env'), 'BOARD_PORT=18129\n', { mode: 0o600 });
+      assert.equal(dockerDown.run(['uninstall', '--force']).status, 2);
+      assert.equal(fs.readFileSync(path.join(dockerDown.checkout, '.env'), 'utf8'), 'BOARD_PORT=18129\n');
+    }
 
     // 1c. Shared BOARD_HOME between checkout A and checkout B: B must never use A's install.env to delete B's .env
     const checkoutA = mkEnv();

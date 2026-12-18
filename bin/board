@@ -58,7 +58,11 @@ legacy_install_check() {
       fi
     done
   fi
-  if have_docker && [[ $project != "$legacy_project" ]]; then
+  if [[ $project != "$legacy_project" ]]; then
+    if ! have_docker; then
+      say "Docker CLI ($docker_bin) is not available; cannot verify whether legacy $legacy_project containers or volume $legacy_volume exist"
+      return 2
+    fi
     if ! found=$("$docker_bin" ps -aq --filter "label=com.docker.compose.project=$legacy_project" 2>/dev/null); then
       say "Docker daemon query failed while checking legacy $legacy_project containers"
       return 2

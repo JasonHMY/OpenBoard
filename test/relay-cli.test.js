@@ -259,14 +259,14 @@ describe('Batch 4B: Host relay CLI, shared service lifecycle & P1-3 fail-closed 
     // Inject stop failure via real stubborn lock holder
     const stubborn = await spawnStubbornLockHolder(t, ctx.home);
 
-    // Run `bin/board uninstall --force` with BOARD_DOCKER=missing-docker so it tests host uninstall path cleanly
+    // Run `bin/board uninstall --force` with fake-docker so it tests host uninstall path cleanly
     const runUninstall = (extraArgs = []) => spawnSync(
       path.join(ROOT, 'bin', 'board'),
       ['uninstall', ...extraArgs],
       {
         env: {
           ...ctx.env,
-          BOARD_DOCKER: 'nonexistent-docker-bin-for-test',
+          BOARD_DOCKER: path.join(ROOT, 'test', 'fake-docker.js'),
           BOARD_SCAN_DIRS: ctx.work,
         },
         encoding: 'utf8',
