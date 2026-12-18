@@ -1,0 +1,97 @@
+---
+name: workboard-setup
+description: Set up self-hosted Workboard (Board 2.0) on this machine, register the current AI agent, verify end-to-end card and reply flow, and hand over clean uninstall commands. Use when a user says "I want to use this Board", "set up Workboard", or asks to connect their T3 Code, Claude Code, Codex, or OpenBot workspace to Workboard.
+---
+
+# Workboard Setup Skill (for AI Agents)
+
+Follow these steps in order from the repository root. Stop and report the exact error if any step exits non-zero.
+
+## Safety rules
+
+- Never print, paste, or commit any token (`wba_*`, `wbl_*`, `wbs_*`, `wbi_*`) or `.env` secret.
+- Never pipe downloads into a shell. Every script runs from this checked-out repository.
+- Never open the owner's one-time login link yourself (opening it consumes it).
+- Never modify global client config files (`~/.claude/settings.json`, `~/.codex/config.toml`) unless the user explicitly asks to enable the optional reminder hook.
+
+## Step 1: Detect environment (read-only, zero writes)
+
+```sh
+./bin/board detect --json
+./bin/board doctor
+```
+
+- `detect --json` creates zero files and works with or without Node 24. Note `docker`, `compose`, `node24`, `clients`, and `recommended_preset`.
+- `doctor` confirms Docker, Compose v2, and whether port `8080` is free. If port `8080` is busy, pick a free port such as `18080`.
+
+## Step 2: Configure and start the board
+
+```sh
+./bin/board setup
+docker compose up -d --build --wait --wait-timeout 600
+./bin/board doctor
+```
+
+- Pass `--port <free-port>` to `setup` if port `8080` was busy.
+- Confirm `./bin/board doctor` prints `ok    the board is running and healthy on 127.0.0.1:<port>`.
+
+## Step 3: Initialize the first project and hand over the owner login link
+
+```sh
+./bin/board init
+```
+
+- Send the printed one-time login link (`http://127.0.0.1:<port>/login#t=wbl_...`) directly to the user. Remind them it expires in 15 minutes and can be regenerated with `./bin/board login-link`.
+
+## Step 4: Register this agent with a preset
+
+Pick an agent id (`2-48` lowercase letters, digits, single dashes; ids are never reused). Use the preset suggested by `./bin/board detect --json` (`t3`, `claude-code`, `codex`, `openbot`, or `generic`):
+
+```sh
+./bin/board agent add <agent-id> --preset <preset>
+```
+
+- `--preset claude-code` writes instructions into `./CLAUDE.md`; `--preset codex` and `--preset t3` write into `./AGENTS.md`; `--preset openbot` and `--preset generic` write a standalone file under `${BOARD_HOME:-~/.config/workboard-core}/agents/`.
+- When registering an agent for another project directory, pass `--entry /path/to/project/AGENTS.md` (or `CLAUDE.md`) so instructions land in that workspace rather than this checkout; override `--kind <kind>` if needed.
+- Optional reminder hook (only if the user wants turn-end reminders): add `--with-hook` (and `--hook-config <path>` to register in a specific JSON or TOML config file with reversible undo).
+
+## Step 5: Verify end-to-end card write and readback
+
+```sh
+./bin/board --as <agent-id> card write general setup-check --base new \
+  --title "Board setup verified" \
+  --state done --look \
+  --body "Initial board check succeeded from <agent-id>." \
+  --step "Start board:done" --step "Register agent:done"
+./bin/board --as <agent-id> card read general setup-check
+```
+
+- Confirm both commands exit `0` and `"status": "adopted"`.
+
+## Step 6: Optional host push wakeup (requires host Node 24)
+
+`pull` is the default and works everywhere (including Docker-only machines). Only configure host push wakeup if the user asks for automatic wakeup and `./bin/board detect --json` reported `"host_relay_supported": true`:
+
+- **`pull` and `push-webhook`** are automatically verified end-to-end by the test suite.
+- **`push-t3` and `push-openbot`** require a local host delivery helper command and an explicit non-empty `--destinations` allowlist configured by the machine owner.
+
+Example for a local webhook target:
+
+```sh
+./bin/board relay target add local-hook --type webhook \
+  --url http://127.0.0.1:9000/hook --allow-local-http --agents <agent-id>
+./bin/board agent route <agent-id> --channel push-webhook --route '{"target":"local-hook"}'
+./bin/board relay once
+./bin/board relay start
+```
+
+See [docs/channels.md](docs/channels.md) for `push-t3`, `push-openbot`, HMAC signing (`--secret-env` / `--secret-file`), and `launchd` / `systemd` service commands.
+
+## Step 7: Hand over daily commands and zero-residue uninstall
+
+Tell the user:
+
+- Open the board with the login link from Step 3 (supports light/dark themes, English/Chinese, inline `Needs you` replies, bottom Task Composer, `Cmd+K` jump, and `?` shortcuts).
+- Add more agents locally with `./bin/board agent add <id> --preset <preset>`, or invite remote agents with `./bin/board invite`.
+- Remove one agent cleanly: `./bin/board agent remove <id>` (ends with `doctor <id>: 0 hits`).
+- Remove everything from this machine: `./bin/board uninstall` (stops any shared relay first and ends with `Residue: 0`), then delete the checkout folder.

@@ -130,6 +130,95 @@ app_healthy() {
   [[ -n $id ]] && [[ $("$docker_bin" inspect --format '{{.State.Health.Status}}' "$id" 2>/dev/null) == healthy ]]
 }
 
+json_str() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\r'/\\r}
+  s=${s//$'\t'/\\t}
+  printf '"%s"' "$s"
+}
+
+# Pure-host, strictly read-only environment detection. Runs before any mkdir or Docker fallback.
+cmd_detect() {
+  local want_json=0
+  case $# in
+    0) ;;
+    1) [[ $1 == --json ]] && want_json=1 || die 'usage: board detect [--json]' ;;
+    *) die 'usage: board detect [--json]' ;;
+  esac
+  local has_docker=false has_compose=false has_node24=false node_ver=''
+  if have_docker && "$docker_bin" version --format '{{.Server.Version}}' >/dev/null 2>&1; then
+    has_docker=true
+  fi
+  if have_docker && compose version --short >/dev/null 2>&1; then
+    has_compose=true
+  fi
+  if command -v node >/dev/null 2>&1; then
+    node_ver=$(node --version 2>/dev/null | tr -d '\r\n' || true)
+    if have_node24; then has_node24=true; fi
+  fi
+
+  local apps_dir=${BOARD_DETECT_APPS_DIR:-/Applications}
+  local clients_list='' clients_json='' preset=generic
+  if [[ -n ${HOME:-} && -d "$HOME/.t3" ]] || command -v t3 >/dev/null 2>&1 || \
+     [[ -d "$apps_dir/T3 Code.app" || -d "$apps_dir/T3 Code (Nightly).app" ]]; then
+    clients_list="${clients_list:+$clients_list }t3"
+    clients_json="${clients_json:+$clients_json,}\"t3\""
+    if [[ $preset == generic ]]; then preset=t3; fi
+  fi
+  if [[ -n ${HOME:-} && ( -d "$HOME/.claude" || -f "$HOME/.claude.json" ) ]] || command -v claude >/dev/null 2>&1; then
+    clients_list="${clients_list:+$clients_list }claude-code"
+    clients_json="${clients_json:+$clients_json,}\"claude-code\""
+    if [[ $preset == generic ]]; then preset=claude-code; fi
+  fi
+  if [[ -n ${HOME:-} && -d "$HOME/.codex" ]] || command -v codex >/dev/null 2>&1; then
+    clients_list="${clients_list:+$clients_list }codex"
+    clients_json="${clients_json:+$clients_json,}\"codex\""
+    if [[ $preset == generic ]]; then preset=codex; fi
+  fi
+  if [[ -n ${HOME:-} && -d "$HOME/.openbot" ]] || command -v openbot >/dev/null 2>&1; then
+    clients_list="${clients_list:+$clients_list }openbot"
+    clients_json="${clients_json:+$clients_json,}\"openbot\""
+    if [[ $preset == generic ]]; then preset=openbot; fi
+  fi
+
+  local channel=pull
+  local os_name
+  os_name=$(uname -s 2>/dev/null | tr -d '\r\n' || printf unknown)
+
+  if ((want_json == 1)); then
+    local node_ver_json=null
+    if [[ -n $node_ver ]]; then node_ver_json=$(json_str "$node_ver"); fi
+    printf '{\n'
+    printf '  "os": %s,\n' "$(json_str "$os_name")"
+    printf '  "docker": %s,\n' "$has_docker"
+    printf '  "compose": %s,\n' "$has_compose"
+    printf '  "node24": %s,\n' "$has_node24"
+    printf '  "node_version": %s,\n' "$node_ver_json"
+    printf '  "host_relay_supported": %s,\n' "$has_node24"
+    printf '  "clients": [%s],\n' "$clients_json"
+    printf '  "recommended_preset": %s,\n' "$(json_str "$preset")"
+    printf '  "recommended_channel": %s\n' "$(json_str "$channel")"
+    printf '}\n'
+    return 0
+  fi
+
+  say "os: $os_name"
+  say "docker: $has_docker"
+  say "compose: $has_compose"
+  say "node24: $has_node24${node_ver:+ ($node_ver)}"
+  say "host push relay: $(if [[ $has_node24 == true ]]; then printf available; else printf 'needs host Node 24 (pull works via Docker)'; fi)"
+  if [[ -n $clients_list ]]; then
+    say "clients: $clients_list"
+  else
+    say 'clients: none detected'
+  fi
+  say "recommended preset: $preset"
+  say "recommended channel: $channel"
+}
+
 cmd_doctor_env() {
   local bad=0 port version
   if have_docker && version=$("$docker_bin" version --format '{{.Server.Version}}' 2>/dev/null); then
@@ -278,6 +367,7 @@ has_relay_artifacts() {
 }
 
 case ${1:-} in
+  detect) shift; cmd_detect "$@" ;;
   setup) shift; cmd_setup "$@" ;;
   uninstall) shift; cmd_uninstall "$@" ;;
   relay|_relay-daemon|_stop-relay|_clean-relay-files) run_cli_host "$@" ;;

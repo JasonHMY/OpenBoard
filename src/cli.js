@@ -22,6 +22,32 @@ import { isAllowedUrlIp, loadRelayState, loadRelayTargets, relayLockPath, relayS
 const AGENT_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const TARGET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const BOARD_SECRET = /wb[alsi]_[A-Za-z0-9_-]{43}/;
+const PRESETS = Object.freeze({
+  t3: Object.freeze({ kind: 't3', entry: './AGENTS.md', hookFormat: 'json' }),
+  'claude-code': Object.freeze({ kind: 'claude-code', entry: './CLAUDE.md', hookFormat: 'json' }),
+  codex: Object.freeze({ kind: 'codex', entry: './AGENTS.md', hookFormat: 'toml' }),
+  openbot: Object.freeze({ kind: 'openbot', entry: null, hookFormat: 'json' }),
+  generic: Object.freeze({ kind: 'other', entry: null, hookFormat: 'json' }),
+});
+
+function applyPreset(flags) {
+  if (flags.preset === undefined) return flags;
+  const name = String(flags.preset);
+  if (!Object.prototype.hasOwnProperty.call(PRESETS, name)) {
+    throw new CliError(2, `--preset must be one of: ${Object.keys(PRESETS).join(', ')}`);
+  }
+  const p = PRESETS[name];
+  const merged = { ...flags };
+  if (merged.kind === undefined) merged.kind = p.kind;
+  if (merged.entry === undefined && p.entry !== null) merged.entry = p.entry;
+  if (merged['hook-format'] === undefined && merged['with-hook'] && typeof merged['hook-config'] === 'string') {
+    const ext = path.extname(merged['hook-config']).toLowerCase();
+    if (ext !== '.json' && ext !== '.toml') {
+      merged['hook-format'] = p.hookFormat;
+    }
+  }
+  return merged;
+}
 const DEEP_FILES = ['.claude.json', '.claude/settings.json', '.claude/settings.local.json', '.claude/CLAUDE.md',
   '.codex/config.toml', '.codex/AGENTS.md', '.gemini/settings.json', '.cursor/mcp.json'];
 
@@ -293,8 +319,11 @@ function routeFrom(flags) {
   }
 }
 
-async function agentAdd(s, id, flags) {
-  if (!flags.kind || flags.kind === true) throw new CliError(2, 'usage: board agent add <id> --kind <kind> [--channel pull] [--entry <file>]');
+async function agentAdd(s, id, rawFlags) {
+  const flags = applyPreset(rawFlags);
+  if (!flags.kind || flags.kind === true) {
+    throw new CliError(2, 'usage: board agent add <id> (--kind <kind> | --preset <t3|claude-code|codex|openbot|generic>) [--channel pull] [--entry <file>]');
+  }
   const info = must(await admin(s, 'GET', '/admin/info'), 'Reading the board settings');
   return installAgent(s, id, flags, async () => {
     const r = await admin(s, 'POST', '/admin/agents', {
@@ -310,9 +339,12 @@ async function agentAdd(s, id, flags) {
   });
 }
 
-async function join(s, flags) {
+async function join(s, rawFlags) {
+  const flags = applyPreset(rawFlags);
   for (const f of ['code', 'id', 'kind']) {
-    if (!flags[f] || flags[f] === true) throw new CliError(2, 'usage: board join --code <invite> --id <id> --kind <kind> [--channel pull] [--url <board url>] [--entry <file>]');
+    if (!flags[f] || flags[f] === true) {
+      throw new CliError(2, 'usage: board join --code <invite> --id <id> (--kind <kind> | --preset <name>) [--channel pull] [--url <board url>] [--entry <file>]');
+    }
   }
   const boardUrl = authoritativeBoardUrl(s, flags.url, s.publicUrl);
   if (flags.url) {
@@ -957,13 +989,15 @@ async function relayDaemonCmd(s, flags) {
 const HELP = `board: the workboard-core command line
 
 Owner and setup (run in the board checkout):
+  board detect [--json]                 read-only check for Docker, Node 24 and local agent clients
   board setup [--port 8080] [--public-url URL] [--tz UTC]   write .env for docker compose
   board doctor                          check Docker, Compose, the port and the running board
   board init [--project NAME]           create the first project and print the owner login link
   board login-link                      print a fresh one-time owner login link
   board project add <name> | list
-  board agent add <id> --kind <kind> [--channel pull|push-<name> --route JSON] [--label L]
-                  [--entry FILE] [--projects a,b] [--actions x,y]
+  board agent add <id> (--kind <kind> | --preset t3|claude-code|codex|openbot|generic)
+                  [--channel pull|push-<name> --route JSON] [--label L] [--entry FILE]
+                  [--projects a,b] [--actions x,y]
                   [--with-hook [--hook-config FILE] [--hook-format json|toml]]
   board agent remove <id> [--force] [--local]
   board agent route <id> --channel pull|push-<name> [--route JSON]
@@ -979,7 +1013,8 @@ Owner and setup (run in the board checkout):
   board uninstall [--check]             remove agents, containers, volumes, images and files
 
 Agents (--as <id>, or BOARD_AGENT):
-  board join --code <invite> --id <id> --kind <kind> [--url URL] [--entry FILE] [--with-hook [--hook-config FILE]]
+  board join --code <invite> --id <id> (--kind <kind> | --preset NAME) [--url URL] [--entry FILE]
+             [--with-hook [--hook-config FILE] [--hook-format json|toml]]
   board whoami | projects | cards [PROJECT] [--state S]
   board card read PROJECT KEY
   board card write PROJECT KEY --base <write_base|new> [--title T] [--state S] [--body B | --body-file F]
