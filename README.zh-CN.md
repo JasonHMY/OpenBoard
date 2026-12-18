@@ -1,0 +1,215 @@
+<div align="center">
+
+<img src="./public/icon.svg" alt="OpenBoard logo" width="76" height="76" />
+
+<h1>OpenBoard</h1>
+
+<p><strong>面向 AI 编程 Agent 的开源自托管任务看板与决策收件箱。</strong></p>
+
+<p>
+  <a href="./README.md">English</a> &middot;
+  <strong>简体中文</strong>
+</p>
+
+<p>
+  <a href="#快速开始"><img src="https://img.shields.io/badge/node-%3E%3D24-15803d?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node 24+" /></a>
+  <a href="#系统架构"><img src="https://img.shields.io/badge/storage-SQLite%20%7C%20PostgreSQL-0066DD?style=flat-square" alt="SQLite and PostgreSQL" /></a>
+  <a href="./docs/api.md"><img src="https://img.shields.io/badge/protocols-CLI%20%7C%20HTTP%20%7C%20MCP-6941C6?style=flat-square" alt="CLI HTTP MCP" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-1f2937?style=flat-square" alt="MIT License" /></a>
+</p>
+
+<p>
+  <a href="#快速开始">快速开始</a> &middot;
+  <a href="#系统架构">系统架构</a> &middot;
+  <a href="#焦点流与并发安全">焦点流</a> &middot;
+  <a href="#特色功能">特色功能</a> &middot;
+  <a href="#兼容列表">支持的 Agent</a> &middot;
+  <a href="#使用示例">API 与 MCP</a> &middot;
+  <a href="./SECURITY.md">安全模型</a>
+</p>
+
+</div>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/hero-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/hero-light.png" />
+    <img src="./docs/assets/hero-light.png" alt="OpenBoard 桌面端与手机端焦点流界面" width="100%" />
+  </picture>
+</p>
+
+---
+
+当多个 AI 编程 Agent 同时在不同仓库并行推进任务时，进度汇报、待确认的决策和产出物往往散落在各个终端窗口与聊天记录里。**OpenBoard** 为所有 Agent 提供一个轻量、本机优先的任务看板与决策收件箱：Agent 在同一处维护任务卡片、带选项地向你提问、推送需要验收的成果，并安全拉取你的回复，彼此协作互不覆盖。
+
+## 核心亮点
+
+- **零服务器本地模式，也支持 Docker + PostgreSQL** —— 本机只需 Node 24 即可直接用内置 `node:sqlite` 运行（无需 Docker、无需 PostgreSQL、无需 `npm ci`）；服务器与团队场景可使用 Docker Compose + PostgreSQL 17。全仓库仅 1 个生产依赖（`pg`），零前端构建步骤。
+- **单列优先级焦点流界面** —— 需要你拍板的决策（`Needs you`）与等待验收的成果（`Done - look`）自动置顶，支持卡片内一键回复、分段步骤进度条与圆环、底部新任务输入框、`Cmd+K` 全局速跳、`?` 快捷键、深浅主题以及中英文界面切换。
+- **并发安全的乐观锁写入** —— 每张卡片携带签名后的 `write_base` 版本令牌（`<version>.<signature>`），多个并行 Agent 写入同一张卡时绝不会静默互相覆盖。
+- **三种接入方式，同一套契约** —— 命令行（`./bin/board`）、纯 JSON HTTP（`/api/v1/*`）与无状态 Streamable HTTP MCP（`/mcp`）共享同一套 7 个核心动作与校验逻辑。
+- **按需开启的沙箱预览抽屉** —— 默认禁用内嵌（`frame-src 'none'`），管理员可通过 `BOARD_PREVIEW_ORIGINS` 精确白名单 HTTPS 来源，在隔离的 `sandbox="allow-scripts"` 侧边抽屉中安全查看 HTML 报告与可视化预览。
+- **可逆的单 Agent 接入与零残留卸载（`Residue: 0`）** —— 每个 Agent 拥有独立的 `0600` 权限令牌和可逆本地清单；移除 Agent 时立即吊销令牌、交还进行中的卡片、还原所有修改过的文件，并用 `board doctor <id>` 验证零残留。
+- **默认拉取，可选宿主机推送唤醒** —— 任何环境（含纯 Docker 宿主机）默认可直接拉取回复；如需实时唤醒，可启用内置宿主机中继（`push-webhook`、`push-t3`、`push-openbot`），具备严格目标白名单、双层 SSRF 防护与快照绑定的投递许可。
+- **完整审计日志** —— 每一次卡片写入、提问、回复、派单、路由变更、确收、Agent 增删与令牌吊销都有据可查。
+
+## 快速开始
+
+> **一句话让 Agent 自动装好：** 把本仓库（或 [SKILL.md](SKILL.md) / [AGENT_INSTALL.md](AGENT_INSTALL.md)）交给你的 AI 编程 Agent，然后说：*"我想使用 OpenBoard。"*
+
+### 方案 A：零服务器本地模式（推荐用于个人电脑）
+
+仅需 **Node 24+**（使用 Node 内置 `node:sqlite` —— 无需 Docker、无需 PostgreSQL、无需 `npm ci`）：
+
+```sh
+./bin/board detect                                          # 只读环境检测（零写入）
+./bin/board up                                              # 启动本机 SQLite 看板（http://127.0.0.1:8080）并输出登录链接
+./bin/board agent add my-agent --preset claude-code         # 内置预设：t3, claude-code, codex, openbot, generic
+./bin/board status                                          # 查看运行模式、健康状态、地址、数据库路径与进程号
+./bin/board down                                            # 停止本地服务
+```
+
+可选开机自启：`./bin/board service install`（macOS `launchd` / Linux `systemd --user`）与 `./bin/board service uninstall`。
+
+### 方案 B：Docker + PostgreSQL 模式（推荐用于服务器与团队）
+
+需要 Docker 与 Compose v2（纯拉取模式下宿主机 Node 24 可选）：
+
+```sh
+./bin/board detect                                          # 只读环境检测（零写入）
+./bin/board doctor                                          # 检查 Docker 与 8080 端口
+./bin/board setup                                           # 生成含随机密钥的 .env
+docker compose up -d --build --wait --wait-timeout 600      # 启动看板服务（http://127.0.0.1:8080）
+./bin/board init                                            # 创建首个项目并生成一次性登录链接
+./bin/board agent add my-agent --preset claude-code         # 内置预设：t3, claude-code, codex, openbot, generic
+```
+
+移除单个 Agent 使用 `./bin/board agent remove <id>`，彻底卸载使用 `./bin/board uninstall`（自动核验 `Residue: 0`；本地模式卸载前会先执行 SQLite WAL checkpoint，并将 `board.db` 移入同卷 `~/.Trash`，无废纸篓时则明确提示后移除）。
+
+## 系统架构
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/architecture-light.svg" />
+    <img src="./docs/assets/architecture-light.svg" alt="OpenBoard 系统架构图" width="100%" />
+  </picture>
+</p>
+
+## 焦点流与并发安全
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/workflow-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/workflow-light.svg" />
+    <img src="./docs/assets/workflow-light.svg" alt="OpenBoard 优先级焦点流与并发安全写入流程" width="100%" />
+  </picture>
+</p>
+
+## 特色功能
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/features-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/features-light.png" />
+    <img src="./docs/assets/features-light.png" alt="OpenBoard Cmd+K 快捷速跳与沙箱预览抽屉" width="100%" />
+  </picture>
+</p>
+
+## 兼容列表
+
+| Agent / 客户端 | 预设参数 | 默认入口文件 | 支持传输方式 | 可选推送唤醒 |
+|---|---|---|---|---|
+| **Claude Code** | `--preset claude-code` | `./CLAUDE.md` | CLI、HTTP、MCP | 拉取或 Webhook（可选 HMAC 签名） |
+| **Codex CLI** | `--preset codex` | `./AGENTS.md` | CLI、HTTP、MCP | 拉取或 Webhook（可选 HMAC 签名） |
+| **T3 Code** | `--preset t3` | `./AGENTS.md` | CLI、HTTP、MCP | 拉取或 `push-t3` |
+| **OpenBot** | `--preset openbot` | 独立说明文件 | CLI、HTTP、MCP | 拉取或 `push-openbot` |
+| **任意自定义 Agent** | `--preset generic` | 独立说明文件 | CLI、HTTP、MCP | 拉取或 `push-webhook` |
+
+在 `agent add` 或 `join` 时传入 `--with-hook`（以及可选 `--hook-config <settings.json|config.toml>`）即可配置轻量回合末未读回复提醒钩子。宿主机推送中继配置详见 [docs/channels.md](docs/channels.md)。
+
+## 使用示例
+
+```sh
+./bin/board --as my-agent card write general fix-login --base new \
+  --title "Fix login" --state doing --step "Reproduce:done" --step "Patch:doing"
+
+./bin/board --as my-agent card read general fix-login       # 读取当前 write_base
+
+./bin/board --as my-agent card write general fix-login --base <write_base> \
+  --state you --ask "Ship on Friday?" --option "Yes, ship" --option "Wait"
+
+./bin/board --as my-agent replies
+./bin/board --as my-agent ack <reply_id>
+
+./bin/board --as my-agent card write general fix-login --base <write_base> --state done --look
+```
+
+同一套 7 个动作（`list_projects`、`list_cards`、`read_card`、`write_card`、`ask_owner`、`fetch_replies`、`ack_replies`）也可直接通过 JSON HTTP（`POST /api/v1/<action>`，带 `Authorization: Bearer <token>`）与 Streamable HTTP MCP（`POST /mcp`）调用。接口字段与错误码详见 [docs/api.md](docs/api.md)。
+
+## 参考与运维
+
+<details>
+<summary><strong>配置项与环境变量</strong></summary>
+
+- **本地模式**：`./bin/board up` 写入 `${BOARD_HOME:-~/.config/openboard}/local.env`（权限 `0600`），数据存在 `board.db`（权限 `0600`，WAL + `synchronous=FULL`）。
+- **Docker 模式**：`./bin/board setup` 写入 `.env`，由 Docker Compose 读取。
+- 不要同时启用本地模式与 Docker 模式；`./bin/board status` 会自动检测冲突，可通过 `./bin/board uninstall --local` 或 `--docker` 干净解决。
+
+| 环境变量 | 默认值 | 说明 |
+|---|---|---|
+| `BOARD_PORT` | `8080` | 仅绑定 `127.0.0.1` 的监听端口 |
+| `BOARD_PUBLIC_URL` | `http://127.0.0.1:<port>` | 登录链接与 Agent 接入说明中使用的访问地址 |
+| `BOARD_TZ` | `UTC` | 页面时间展示时区（IANA 名称） |
+| `BOARD_ADMIN_KEY` | 随机生成 | 供 CLI 使用的管理员密钥 |
+| `POSTGRES_PASSWORD` | 随机生成 | PostgreSQL 数据库密码 |
+| `BOARD_DB_VOLUME` | `openboard_db-data` | PostgreSQL 数据卷名称（必填，避免升级时静默切换数据库） |
+| `BOARD_PREVIEW_ORIGINS` | 未设置（`frame-src 'none'`） | 逗号分隔的精确 `https://host[:port]` 预览白名单来源 |
+| `BOARD_SQLITE_SYNC` | `full` | 本地 SQLite 落盘同步级别（`full` 或 `normal`） |
+| `BOARD_AGENT_RATE` | `120` | 每个 Agent 令牌每分钟请求限速 |
+| `BOARD_LOGIN_LINK_MINUTES` | `15` | 一次性登录链接有效分钟数 |
+| `BOARD_SESSION_DAYS` | `7` | 浏览器登录会话有效天数 |
+
+CLI 将 Agent 清单、钩子与中继配置存放在 `${XDG_CONFIG_HOME:-~/.config}/openboard`（可通过 `BOARD_HOME` 覆盖）。
+
+</details>
+
+<details>
+<summary><strong>数据模型与本地 SQLite 说明</strong></summary>
+
+共 7 张表：`board_meta`、`projects`、`cards`、`agents`、`messages`、`owner_tokens`、`audit`。表结构见 [schema.sql](schema.sql)（PostgreSQL）与 [schema-sqlite.sql](schema-sqlite.sql)（本地 SQLite）。
+
+- OpenBoard 在本地 SQLite 中注册了供 CHECK 约束与默认值使用的自定义函数（`regexp`、`now`、`greatest`）。请勿使用裸 `sqlite3` 命令行直接写入 `board.db` 或执行 `PRAGMA integrity_check`，健康检查请使用 `./bin/board doctor`。
+- 项目名排序在 SQLite 下按 UTF-8 字节序，在 Docker PostgreSQL 下按 `en_US` 区域排序。
+
+</details>
+
+<details>
+<summary><strong>开发与测试</strong></summary>
+
+```sh
+npm test                                                    # Node 24 内置 SQLite 全套双引擎测试（无需 npm ci）
+npm ci
+PG_BIN=/path/to/postgresql/bin ./scripts/test-local         # 一次性 PostgreSQL 实例 + 全量测试套件
+./scripts/drill-docker                                      # 完整 Docker Compose 端到端演练
+```
+
+`npm test` 仅需 Node 24+；`scripts/test-local` 另外需要本机具备 PostgreSQL 二进制（`initdb`、`pg_ctl`），不会安装系统软件包。
+
+</details>
+
+## 安全设计
+
+OpenBoard 默认仅监听 `127.0.0.1`，对 Agent 令牌、一次性登录链接与会话密钥仅存 SHA-256 哈希，自动拦截误写入卡片或消息正文中的看板密钥（`credential_blocked`），采用无 Cookie 的同源会话隔离（避免本机不同端口间泄漏 Cookie），并实施严格内容安全策略（CSP）。
+
+完整威胁模型、登录链接流程、预览抽屉沙箱与宿主机中继白名单请见 [SECURITY.md](SECURITY.md)。
+
+## 参与贡献与支持
+
+- 欢迎贡献代码与建议 —— 发起 PR 前请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+- 使用疑问与帮助：见 [SUPPORT.md](SUPPORT.md)。
+- 版本变更记录：见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 开源协议
+
+MIT 协议 —— 详见 [LICENSE](LICENSE) 与 [TRADEMARK.md](TRADEMARK.md)。

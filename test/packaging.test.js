@@ -63,7 +63,10 @@ describe('packaging', () => {
         offenders.push(`${f}: invalid UTF-8`);
         continue;
       }
-      if (f !== 'public/i18n.js' && cjk.test(text)) offenders.push(`${f}: CJK text`);
+      const cjkCheckText = f === 'README.md'
+        ? text.replace(/<a href="\.\/README\.zh-CN\.md">\u7b80\u4f53\u4e2d\u6587<\/a>/g, '')
+        : text;
+      if (f !== 'public/i18n.js' && f !== 'README.zh-CN.md' && cjk.test(cjkCheckText)) offenders.push(`${f}: CJK text`);
     }
     assert.deepEqual(offenders, []);
     assert.deepEqual([...pngSeen].sort(), [...ALLOW_PNG.keys()].sort());
@@ -161,28 +164,31 @@ describe('packaging', () => {
   });
 
   test('install docs never pipe a download into a shell', () => {
-    for (const f of ['AGENT_INSTALL.md', 'README.md', 'SKILL.md', 'docs/channels.md']) {
+    for (const f of ['AGENT_INSTALL.md', 'README.md', 'README.zh-CN.md', 'SKILL.md', 'docs/channels.md']) {
       if (!fs.existsSync(path.join(REPO, f))) continue;
       assert.doesNotMatch(read(f), /(curl|wget)[^\n|]*\|\s*(sudo\s+)?(ba)?sh/);
     }
   });
 
   test('README local visual assets and links exist and showcase SVGs stay pure ASCII and script-free', () => {
-    const readme = read('README.md');
-    const relRefs = new Set();
-    for (const m of readme.matchAll(/(?:src|srcset|href)=["']([^"']+)["']/g)) {
-      const ref = m[1].trim().split('#')[0];
-      if (ref && !/^[a-z]+:/i.test(ref)) relRefs.add(ref);
-    }
-    for (const m of readme.matchAll(/!?\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g)) {
-      const ref = m[1].trim().split('#')[0];
-      if (ref && !/^[a-z]+:/i.test(ref)) relRefs.add(ref);
-    }
-    assert.ok(relRefs.size >= 12, `expected README to reference showcase assets and local docs, found ${relRefs.size}`);
-    for (const ref of relRefs) {
-      const resolved = path.resolve(REPO, ref);
-      assert.ok(resolved.startsWith(`${REPO}${path.sep}`), `README link escapes repo: ${ref}`);
-      assert.equal(fs.existsSync(resolved), true, `README references missing local path: ${ref}`);
+    for (const docFile of ['README.md', 'README.zh-CN.md']) {
+      const text = read(docFile);
+      assert.doesNotMatch(text, /workboard/i, `${docFile} must not contain legacy workboard naming`);
+      const relRefs = new Set();
+      for (const m of text.matchAll(/(?:src|srcset|href)=["']([^"']+)["']/g)) {
+        const ref = m[1].trim().split('#')[0];
+        if (ref && !/^[a-z]+:/i.test(ref)) relRefs.add(ref);
+      }
+      for (const m of text.matchAll(/!?\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g)) {
+        const ref = m[1].trim().split('#')[0];
+        if (ref && !/^[a-z]+:/i.test(ref)) relRefs.add(ref);
+      }
+      assert.ok(relRefs.size >= 12, `expected ${docFile} to reference showcase assets and local docs, found ${relRefs.size}`);
+      for (const ref of relRefs) {
+        const resolved = path.resolve(REPO, ref);
+        assert.ok(resolved.startsWith(`${REPO}${path.sep}`), `${docFile} link escapes repo: ${ref}`);
+        assert.equal(fs.existsSync(resolved), true, `${docFile} references missing local path: ${ref}`);
+      }
     }
 
     const svgDir = path.join(REPO, 'docs', 'assets');

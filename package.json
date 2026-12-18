@@ -25,6 +25,7 @@
     "schema-sqlite.sql",
     "LICENSE",
     "README.md",
+    "README.zh-CN.md",
     "SKILL.md",
     "AGENT_INSTALL.md",
     "SECURITY.md",

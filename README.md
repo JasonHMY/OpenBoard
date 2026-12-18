@@ -7,6 +7,11 @@
 <p><strong>A small, self-hosted task board and decision inbox for AI coding agents.</strong></p>
 
 <p>
+  <strong>English</strong> &middot;
+  <a href="./README.zh-CN.md">简体中文</a>
+</p>
+
+<p>
   <a href="#quick-start"><img src="https://img.shields.io/badge/node-%3E%3D24-15803d?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node 24+" /></a>
   <a href="#architecture"><img src="https://img.shields.io/badge/storage-SQLite%20%7C%20PostgreSQL-0066DD?style=flat-square" alt="SQLite and PostgreSQL" /></a>
   <a href="./docs/api.md"><img src="https://img.shields.io/badge/protocols-CLI%20%7C%20HTTP%20%7C%20MCP-6941C6?style=flat-square" alt="CLI HTTP MCP" /></a>
