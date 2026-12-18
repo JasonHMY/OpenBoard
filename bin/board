@@ -272,10 +272,18 @@ cmd_uninstall() {
   residue_check "$before" "$env_created"
 }
 
+has_relay_artifacts() {
+  [[ -e $board_home/relay-service.json || -e $board_home/relay.pid || -e $board_home/relay.lock ]]
+}
+
 case ${1:-} in
   setup) shift; cmd_setup "$@" ;;
   uninstall) shift; cmd_uninstall "$@" ;;
   relay|_relay-daemon|_stop-relay|_clean-relay-files) run_cli_host "$@" ;;
+  agent)
+    if [[ ${2:-} == remove ]] && has_relay_artifacts; then run_cli_host "$@"; else run_cli "$@"; fi ;;
+  leave)
+    if has_relay_artifacts; then run_cli_host "$@"; else run_cli "$@"; fi ;;
   doctor)
     if (($# == 1)); then cmd_doctor_env; else run_cli "$@"; fi ;;
   *) run_cli "$@" ;;

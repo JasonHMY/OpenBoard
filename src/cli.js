@@ -201,8 +201,10 @@ async function installAgent(s, id, opts, register) {
     fs.unlinkSync(manifestPath(s.home, id));
     throw e;
   }
-  finishEntry(s.home, manifest, site);
   const { token, publicUrl, saveManifest: saveRemote } = registered;
+  if (!manifest.board_url && publicUrl) manifest.board_url = String(publicUrl).replace(/\/+$/, '');
+  if (!s.localUrl && s.url && s.url !== manifest.board_url) manifest.local_url = s.url;
+  finishEntry(s.home, manifest, site);
   try {
     const block = entryBlock(id, entryLines(s, id, publicUrl));
     if (opts.entry) {
@@ -307,10 +309,7 @@ function checkId(id, usage) {
   return id;
 }
 
-async function agentRemove(s, id, flags) {
-  checkId(id, 'usage: board agent remove <id> [--force] [--local]');
-  // P1-3 Step 0: Check shared relay ownership BEFORE touching server row, manifest, token, or relay files.
-  // If this agent is the last bound user of the shared relay, stopping it MUST succeed (even with --force).
+async function ensureSharedRelayStoppedIfLast(s, id) {
   const svcBefore = readRelayService(s.home);
   const wasBound = Boolean(svcBefore && Array.isArray(svcBefore.bound_agents) && svcBefore.bound_agents.includes(id));
   const isLastRelayUser = wasBound && svcBefore.bound_agents.filter((x) => x !== id).length === 0;
@@ -321,6 +320,13 @@ async function agentRemove(s, id, flags) {
     }
     out(`0. Shared relay stopped (last bound agent ${id}).`);
   }
+}
+
+async function agentRemove(s, id, flags) {
+  checkId(id, 'usage: board agent remove <id> [--force] [--local]');
+  // P1-3 Step 0: Check shared relay ownership BEFORE touching server row, manifest, token, or relay files.
+  // If this agent is the last bound user of the shared relay, stopping it MUST succeed (even with --force).
+  await ensureSharedRelayStoppedIfLast(s, id);
   let serverManifest = null;
   let tokenState;
   if (flags.local && fs.existsSync(tokenPath(s.home, id))) {
@@ -384,6 +390,8 @@ async function agentRemove(s, id, flags) {
 
 async function leave(s, id, flags) {
   checkId(id, 'usage: board leave --as <id>');
+  // P1-3 / P2-1: Stop shared relay BEFORE revoking on server if this is the last bound agent.
+  await ensureSharedRelayStoppedIfLast(s, id);
   const token = agentToken(s, id);
   const r = await call(forAgent(s, id), 'POST', '/api/v1/me/leave', { token, body: {} });
   if (r.status === 200) out(`Left the board: token revoked, ${r.data.cards_handed_back} unfinished cards handed back.`);

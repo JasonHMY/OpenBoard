@@ -267,8 +267,8 @@ export async function stopSharedRelay(home, { env = process.env, stopTimeoutMs }
 
   if (svc?.service_type === 'launchd' && svc.service_path && svc.loaded) {
     const uid = typeof process.getuid === 'function' ? process.getuid() : '';
-    const r = spawnSync('launchctl', ['bootout', `gui/${uid}`, svc.service_path], { encoding: 'utf8' });
-    if (r.error && r.error.code !== 'ENOENT') {
+    const r = spawnSync('launchctl', ['bootout', `gui/${uid}`, svc.service_path], { encoding: 'utf8', env });
+    if (r.error) {
       return { ok: false, note: `launchctl bootout failed: ${r.error.message}` };
     }
     // Exit 3 / 113 means the service was already unloaded; any other non-zero exit fails closed.
@@ -277,8 +277,8 @@ export async function stopSharedRelay(home, { env = process.env, stopTimeoutMs }
     }
   } else if (svc?.service_type === 'systemd' && svc.service_path && svc.loaded) {
     const unit = path.basename(svc.service_path);
-    const r = spawnSync('systemctl', ['--user', 'disable', '--now', unit], { encoding: 'utf8' });
-    if (r.error && r.error.code !== 'ENOENT') {
+    const r = spawnSync('systemctl', ['--user', 'disable', '--now', unit], { encoding: 'utf8', env });
+    if (r.error) {
       return { ok: false, note: `systemctl stop failed: ${r.error.message}` };
     }
     if (typeof r.status === 'number' && r.status !== 0 && r.status !== 5) {
@@ -474,7 +474,7 @@ export function idPattern(id) {
   return new RegExp(`(^|[^A-Za-z0-9-])${escaped}(?=$|[^A-Za-z0-9-])`);
 }
 
-const SECRETISH = /(\.token$|\.env$|secret|credential|token)/i;
+const SECRETISH = /(?:^relay-targets\.json(?:\.tmp\..*)?$|\.token$|\.env$|secret|credential|token)/i;
 
 // Find every mention of the id under the given paths. Excerpts never show secrets.
 export function scanForId(paths, id, { maxBytes = 5 * 1024 * 1024, filesOnly = false } = {}) {

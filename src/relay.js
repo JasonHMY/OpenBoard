@@ -6,7 +6,7 @@ import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { readToken, tokenPath } from './install.js';
+import { readManifest, readToken, tokenPath } from './install.js';
 
 // Host-side push wakeup engine for workboard-core.
 // Talks only to the public agent HTTP API (fetch_replies, delivery_permit, ack_replies),
@@ -679,7 +679,18 @@ async function completePendingAck({ home, state, item, baseUrl, token, hooks }) 
   return { outcome: 'ack_deferred' };
 }
 
-export function discoverRelayAgents(home, targetsMap) {
+function normalizeBoardUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const u = new URL(raw.trim());
+    const pathname = u.pathname.replace(/\/+$/, '');
+    return `${u.protocol}//${u.host}${pathname}`;
+  } catch {
+    return raw.trim().replace(/\/+$/, '');
+  }
+}
+
+export function discoverRelayAgents(home, targetsMap, { baseUrl = null } = {}) {
   const ids = new Set();
   for (const t of Object.values(targetsMap || {})) {
     if (Array.isArray(t?.allowed_agent_ids)) {
@@ -688,10 +699,24 @@ export function discoverRelayAgents(home, targetsMap) {
       }
     }
   }
+  const expectedUrl = baseUrl ? normalizeBoardUrl(baseUrl) : null;
   const agents = [];
   for (const id of [...ids].sort()) {
     const file = tokenPath(home, id);
     if (!fs.existsSync(file)) continue;
+    if (expectedUrl) {
+      let manifest = null;
+      try {
+        manifest = readManifest(home, id);
+      } catch {
+        continue;
+      }
+      const agentUrl = normalizeBoardUrl(manifest?.board_url);
+      const agentLocalUrl = normalizeBoardUrl(manifest?.local_url);
+      if (!manifest || (agentUrl !== expectedUrl && agentLocalUrl !== expectedUrl)) {
+        continue;
+      }
+    }
     try {
       const token = readToken(home, id);
       if (token) agents.push({ id, token });
@@ -715,7 +740,7 @@ export async function runRelayOnce({
   try {
     const targetsDoc = loadRelayTargets(home);
     const state = loadRelayState(home);
-    const activeAgents = agents ?? discoverRelayAgents(home, targetsDoc.targets);
+    const activeAgents = agents ?? discoverRelayAgents(home, targetsDoc.targets, { baseUrl });
 
     const recordCount = (outcome) => {
       if (outcome === 'delivered') summary.delivered += 1;

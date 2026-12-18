@@ -7,7 +7,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { describe, test } from 'node:test';
 import { startBoard } from './helpers.js';
 import { main as cli } from '../src/cli.js';
-import { defaultEntryPath, manifestPath, relayPidPath, relayServicePath, tokenPath } from '../src/install.js';
+import { defaultEntryPath, manifestPath, relayPidPath, relayServicePath, saveRelayService, tokenPath } from '../src/install.js';
 import { relayLockPath, relayStatePath, relayTargetsPath } from '../src/relay.js';
 
 const ROOT = path.resolve(new URL('..', import.meta.url).pathname);
@@ -297,5 +297,151 @@ describe('Batch 4B: Host relay CLI, shared service lifecycle & P1-3 fail-closed 
     assert.match(okOut.stdout, /Residue: 0/);
     assert.equal(fs.existsSync(svcMeta.service_path), false);
     assert.equal(fs.existsSync(ctx.home), false);
+  });
+
+  test('P1-1: relay once and relay start NEVER send an agent token to a different board URL', async (t) => {
+    const boardA = await startBoard();
+    t.after(() => boardA.close());
+    await boardA.project('app');
+    const hook = await startWebhook(t);
+    const ctx = mkEnv(t, boardA);
+
+    // Spy Board B server: records every Authorization header it ever receives.
+    const spyAuthHeaders = [];
+    const boardBSrv = http.createServer((req, res) => {
+      spyAuthHeaders.push(req.headers.authorization || '');
+      res.writeHead(200, { 'content-type': 'application/json' });
+      if (req.url === '/api/v1/me') {
+        res.end(JSON.stringify({ agent: { id: 'bot-b' } }));
+        return;
+      }
+      if (req.url === '/api/v1/fetch_replies') {
+        res.end(JSON.stringify({ board_instance_id: 'inst-b', route_version: 1, route_bound_by: 'admin', replies: [] }));
+        return;
+      }
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise((r) => boardBSrv.listen(0, '127.0.0.1', r));
+    t.after(() => new Promise((r) => boardBSrv.close(r)));
+    const boardBUrl = `http://127.0.0.1:${boardBSrv.address().port}`;
+
+    // Install bot-a on Board A via CLI; install bot-b belonging to Board B in the same BOARD_HOME.
+    assert.equal((await runCliCapture(['agent', 'add', 'bot-a', '--kind', 'codex'], ctx.env)).code, 0);
+    const tokenA = fs.readFileSync(tokenPath(ctx.home, 'bot-a'), 'utf8').trim();
+    const tokenB = `wba_${'B'.repeat(43)}`;
+    fs.writeFileSync(tokenPath(ctx.home, 'bot-b'), `${tokenB}\n`, { mode: 0o600 });
+    fs.writeFileSync(
+      manifestPath(ctx.home, 'bot-b'),
+      `${JSON.stringify({ manifest_version: 1, agent_id: 'bot-b', board_url: boardBUrl, entries: [] }, null, 2)}\n`,
+      { mode: 0o600 },
+    );
+
+    // Put BOTH bot-a and bot-b in relay-targets.json!
+    assert.equal((await runCliCapture([
+      'relay', 'target', 'add', 'shared-hook', '--type', 'webhook', '--url', hook.url, '--allow-local-http', '--agents', 'bot-a,bot-b',
+    ], ctx.env)).code, 0);
+
+    // 1. `relay once --url boardBUrl` MUST ONLY send tokenB to Board B, NEVER tokenA!
+    const rOnce = await runCliCapture(['relay', 'once', '--url', boardBUrl, '--json'], ctx.env);
+    assert.equal(rOnce.code, 0, rOnce.error?.message || rOnce.stdout);
+    assert.ok(spyAuthHeaders.length >= 1);
+    assert.equal(spyAuthHeaders.some((h) => h.includes(tokenA)), false, 'Board B must NEVER receive bot-a token');
+    assert.equal(spyAuthHeaders.every((h) => h === `Bearer ${tokenB}`), true);
+
+    // 2. `relay start --url boardBUrl` daemon MUST ALSO never send tokenA to Board B!
+    const beforeDaemon = spyAuthHeaders.length;
+    const rStart = await runCliCapture(['relay', 'start', '--url', boardBUrl, '--interval-ms', '150'], ctx.env);
+    assert.equal(rStart.code, 0, rStart.error?.message || rStart.stdout);
+    t.after(() => {
+      try {
+        const pid = Number(fs.readFileSync(relayPidPath(ctx.home), 'utf8').trim());
+        if (pid > 1) process.kill(pid, 'SIGKILL');
+      } catch {}
+    });
+    await new Promise((r) => setTimeout(r, 300));
+    const rStop = await runCliCapture(['relay', 'stop'], ctx.env);
+    assert.equal(rStop.code, 0, rStop.error?.message || rStop.stdout);
+    assert.ok(spyAuthHeaders.length > beforeDaemon);
+    assert.equal(spyAuthHeaders.some((h) => h.includes(tokenA)), false, 'Daemon must NEVER send bot-a token to Board B');
+  });
+
+  test('P1-2 & P2-1 & P2-2 & P2-3: doctor redacts relay-targets.json, leave/ENOENT/host-remove all fail closed', async (t) => {
+    const board = await startBoard();
+    t.after(() => board.close());
+    await board.project('app');
+    const hook = await startWebhook(t);
+    const fakeHmac = ['hook', 'hmac', 'plaintext', '999'].join('-');
+    const ctx = mkEnv(t, board, { TEST_REDACT_HMAC: fakeHmac });
+
+    assert.equal((await runCliCapture(['agent', 'add', 'sec-bot', '--kind', 'codex'], ctx.env)).code, 0);
+    assert.equal((await runCliCapture([
+      'relay', 'target', 'add', 'h1', '--type', 'webhook', '--url', hook.url, '--allow-local-http',
+      '--secret-env', 'TEST_REDACT_HMAC', '--agents', 'sec-bot',
+    ], ctx.env)).code, 0);
+    assert.equal((await runCliCapture([
+      'agent', 'route', 'sec-bot', '--channel', 'push-webhook', '--route', '{"target":"h1"}',
+    ], ctx.env)).code, 0);
+
+    // P1-2: `doctor secret` and `doctor secret --deep` MUST NEVER print the webhook HMAC plaintext!
+    const docNormal = await runCliCapture(['doctor', 'secret'], ctx.env);
+    assert.equal(docNormal.stdout.includes('relay-targets.json'), true);
+    assert.equal(docNormal.stdout.includes(fakeHmac), false, 'doctor must never print relay-targets.json secret');
+
+    const docDeep = await runCliCapture(['doctor', 'secret', '--deep'], ctx.env);
+    assert.equal(docDeep.stdout.includes('relay-targets.json'), true);
+    assert.equal(docDeep.stdout.includes(fakeHmac), false, 'doctor --deep must never print relay-targets.json secret');
+
+    // P2-1: `board leave` as last bound agent MUST fail BEFORE revoking token on server when relay refuses to stop!
+    const stubborn = await spawnStubbornLockHolder(t, ctx.home);
+    const leaveFail = await runCliCapture(['leave', '--as', 'sec-bot'], ctx.env);
+    assert.notEqual(leaveFail.code, 0);
+    const agAfterLeaveFail = await board.admin('GET', '/admin/agents/sec-bot');
+    assert.equal(agAfterLeaveFail.data.agent.revoked_at, null, 'leave must not revoke server token when relay stop fails');
+    assert.equal(fs.existsSync(tokenPath(ctx.home, 'sec-bot')), true);
+
+    // P2-3: `bin/board agent remove` with BOARD_USE_DOCKER=1 still runs on host when relay artifacts exist and fails closed!
+    const hostRemoveFail = spawnSync(
+      path.join(ROOT, 'bin', 'board'),
+      ['agent', 'remove', 'sec-bot', '--force'],
+      {
+        env: { ...ctx.env, BOARD_USE_DOCKER: '1', BOARD_DOCKER: 'nonexistent-docker-bin' },
+        encoding: 'utf8',
+      },
+    );
+    assert.notEqual(hostRemoveFail.status, 0);
+    assert.match(hostRemoveFail.stderr + hostRemoveFail.stdout, /Cannot stop shared relay/);
+    assert.equal(fs.existsSync(tokenPath(ctx.home, 'sec-bot')), true);
+
+    // Kill stubborn process so lock is free, then test P2-2: missing launchctl (ENOENT) on a loaded service MUST fail closed!
+    const exited = new Promise((r) => stubborn.once('exit', r));
+    stubborn.kill('SIGKILL');
+    await exited;
+
+    const fakePlist = path.join(ctx.serviceDir, 'io.workboard-core.relay.plist');
+    fs.writeFileSync(fakePlist, '<plist/>\n', { mode: 0o600 });
+    saveRelayService(ctx.home, {
+      service_type: 'launchd',
+      service_path: fakePlist,
+      loaded: true,
+      bound_agents: ['sec-bot'],
+    });
+    const enoentFail = await runCliCapture(
+      ['agent', 'remove', 'sec-bot', '--force'],
+      { ...ctx.env, PATH: '/nonexistent-bin-dir' },
+    );
+    assert.notEqual(enoentFail.code, 0);
+    assert.equal(fs.existsSync(manifestPath(ctx.home, 'sec-bot')), true);
+    assert.equal(fs.existsSync(fakePlist), true);
+
+    // Mark unloaded and remove cleanly -> automatic post-remove doctor runs and MUST NOT leak secret!
+    saveRelayService(ctx.home, {
+      service_type: 'launchd',
+      service_path: fakePlist,
+      loaded: false,
+      bound_agents: ['sec-bot'],
+    });
+    const remOk = await runCliCapture(['agent', 'remove', 'sec-bot'], ctx.env);
+    assert.equal(remOk.code, 0, remOk.error?.message || remOk.stdout);
+    assert.equal(remOk.stdout.includes(fakeHmac), false);
   });
 });
