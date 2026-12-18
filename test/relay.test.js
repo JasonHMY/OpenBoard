@@ -316,7 +316,7 @@ fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ payload: JSON.par
     });
     assert.equal(res2.failed, 1);
     assert.equal(okHook.hits.length, 2);
-    const rebRow = (await board.pool.query('select receipt, refusal from messages where id = $1::bigint', [mRebind2.data.task_id_str])).rows[0];
+    const rebRow = (await board.pool.query('select receipt, refusal from messages where id = cast($1 as bigint)', [mRebind2.data.task_id_str])).rows[0];
     assert.equal(rebRow.receipt, 'failed');
     assert.equal(rebRow.refusal, 'webhook_ip_blocked');
 
@@ -371,7 +371,7 @@ fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ payload: JSON.par
     assert.equal(r1.checking, 1);
     assert.equal(hookA.hits.length, 0);
     assert.equal(hookB.hits.length, 0);
-    const row1 = (await board.pool.query('select receipt, refusal from messages where id = $1::bigint', [m1.data.task_id_str])).rows[0];
+    const row1 = (await board.pool.query('select receipt, refusal from messages where id = cast($1 as bigint)', [m1.data.task_id_str])).rows[0];
     assert.equal(row1.receipt, 'checking');
     assert.equal(row1.refusal, 'route_changed_before_send');
 
@@ -398,7 +398,7 @@ fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ payload: JSON.par
     assert.equal(r2.checking, 1);
     assert.equal(hookB.hits.length, 0);
     assert.equal(hookC.hits.length, 0);
-    const row2 = (await board.pool.query('select receipt, refusal from messages where id = $1::bigint', [m2.data.task_id_str])).rows[0];
+    const row2 = (await board.pool.query('select receipt, refusal from messages where id = cast($1 as bigint)', [m2.data.task_id_str])).rows[0];
     assert.equal(row2.receipt, 'checking');
     assert.equal(row2.refusal, 'route_changed_before_send');
 
@@ -457,14 +457,14 @@ fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ payload: JSON.par
     const r1 = await runRelayOnce({ home, baseUrl: board.base, agents: [{ id: 'crash-bot', token: tok }] });
     assert.equal(r1.delivered, 1);
     assert.equal(hook.hits.length, 1);
-    assert.equal((await board.pool.query('select receipt from messages where id = $1::bigint', [m1.data.task_id_str])).rows[0].receipt, 'delivered');
+    assert.equal((await board.pool.query('select receipt from messages where id = cast($1 as bigint)', [m1.data.task_id_str])).rows[0].receipt, 'delivered');
 
     // 2. HTTP 503 -> checking
     mode = '503';
     const m2 = await owner('POST', '/owner/task', { project: 'app', agent_id: 'crash-bot', text: 'Gets 503' });
     const r2 = await runRelayOnce({ home, baseUrl: board.base, agents: [{ id: 'crash-bot', token: tok }] });
     assert.equal(r2.checking, 1);
-    const row2 = (await board.pool.query('select receipt, refusal from messages where id = $1::bigint', [m2.data.task_id_str])).rows[0];
+    const row2 = (await board.pool.query('select receipt, refusal from messages where id = cast($1 as bigint)', [m2.data.task_id_str])).rows[0];
     assert.equal(row2.receipt, 'checking');
     assert.match(row2.refusal, /webhook_http_5xx/);
 
@@ -473,7 +473,7 @@ fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ payload: JSON.par
     const m3 = await owner('POST', '/owner/task', { project: 'app', agent_id: 'crash-bot', text: 'Gets disconnect' });
     const r3 = await runRelayOnce({ home, baseUrl: board.base, agents: [{ id: 'crash-bot', token: tok }] });
     assert.equal(r3.checking, 1);
-    const row3 = (await board.pool.query('select receipt, refusal from messages where id = $1::bigint', [m3.data.task_id_str])).rows[0];
+    const row3 = (await board.pool.query('select receipt, refusal from messages where id = cast($1 as bigint)', [m3.data.task_id_str])).rows[0];
     assert.equal(row3.receipt, 'checking');
     assert.match(row3.refusal, /delivery_disconnect/);
 
@@ -482,7 +482,7 @@ fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ payload: JSON.par
     const m4 = await owner('POST', '/owner/task', { project: 'app', agent_id: 'crash-bot', text: 'Gets timeout' });
     const r4 = await runRelayOnce({ home, baseUrl: board.base, agents: [{ id: 'crash-bot', token: tok }] });
     assert.equal(r4.checking, 1);
-    const row4 = (await board.pool.query('select receipt, refusal from messages where id = $1::bigint', [m4.data.task_id_str])).rows[0];
+    const row4 = (await board.pool.query('select receipt, refusal from messages where id = cast($1 as bigint)', [m4.data.task_id_str])).rows[0];
     assert.equal(row4.receipt, 'checking');
     assert.match(row4.refusal, /delivery_timeout/);
 
@@ -502,7 +502,7 @@ fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ payload: JSON.par
     const r5 = await runRelayOnce({ home, baseUrl: board.base, agents: [{ id: 'crash-bot', token: tok }] });
     assert.equal(r5.checking, 1);
     assert.equal(hook.hits.length, hitsBefore);
-    const row5 = (await board.pool.query('select receipt, refusal from messages where id = $1::bigint', [m5.data.task_id_str])).rows[0];
+    const row5 = (await board.pool.query('select receipt, refusal from messages where id = cast($1 as bigint)', [m5.data.task_id_str])).rows[0];
     assert.equal(row5.receipt, 'checking');
     assert.equal(row5.refusal, 'interrupted_during_delivery');
   });
@@ -620,7 +620,7 @@ setInterval(() => {}, 60000);`,
     assert.equal(fs.existsSync(cmdLog), false);
 
     for (const id of [mWh.data.task_id_str, mCmd.data.task_id_str, mArgs.data.task_id_str]) {
-      const row = (await board.pool.query('select receipt, refusal from messages where id = $1::bigint', [id])).rows[0];
+      const row = (await board.pool.query('select receipt, refusal from messages where id = cast($1 as bigint)', [id])).rows[0];
       assert.equal(row.receipt, 'checking');
       assert.equal(row.refusal, 'target_binding_changed');
     }
@@ -656,7 +656,7 @@ setInterval(() => {}, 60000);`,
     assert.equal(misRes.delivered, 0);
     assert.equal(misRes.errors, 1);
     assert.equal(hook.hits.length, 0);
-    const rowB = (await board.pool.query('select acked_at, receipt from messages where id = $1::bigint', [mB.data.task_id_str])).rows[0];
+    const rowB = (await board.pool.query('select acked_at, receipt from messages where id = cast($1 as bigint)', [mB.data.task_id_str])).rows[0];
     assert.equal(rowB.acked_at, null);
     assert.equal(rowB.receipt, null);
 

@@ -2,18 +2,31 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
-import pg from 'pg';
 import { loadConfig } from '../src/config.js';
+import { isSqlite } from '../src/db.js';
 import { createApp } from '../src/server.js';
 
-// Each call gets its own database in the throwaway cluster started by scripts/test-local.
+// PostgreSQL cluster URL provided by scripts/test-local; when unset, tests run against built-in SQLite.
 const CLUSTER = process.env.WBCORE_TEST_PG;
-export const TMP = process.env.WBCORE_TEST_TMP;
+let autoTmpDir = null;
+function resolveTmpRoot() {
+  if (process.env.WBCORE_TEST_TMP) return process.env.WBCORE_TEST_TMP;
+  if (!autoTmpDir) {
+    autoTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openboard-test-'));
+    fs.chmodSync(autoTmpDir, 0o700);
+    process.once('exit', () => {
+      try { fs.rmSync(autoTmpDir, { recursive: true, force: true }); } catch {}
+    });
+  }
+  return autoTmpDir;
+}
+export const TMP = resolveTmpRoot();
 export const REPO = path.join(path.dirname(new URL(import.meta.url).pathname), '..');
 
 export function requireCluster() {
-  if (!CLUSTER || !TMP) throw new Error('Run the tests with scripts/test-local');
+  if (!CLUSTER) throw new Error('Run PostgreSQL-only tests with scripts/test-local');
 }
 
 export function freePort() {
@@ -28,23 +41,62 @@ export function freePort() {
 }
 
 export function tempDir(name) {
-  requireCluster();
-  return fs.mkdtempSync(path.join(TMP, `${name}-`));
+  const dir = fs.mkdtempSync(path.join(resolveTmpRoot(), `${name}-`));
+  fs.chmodSync(dir, 0o700);
+  return dir;
+}
+
+export async function expireTokens(pool, kind) {
+  if (isSqlite(pool)) {
+    await pool.query(
+      "update owner_tokens set expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', now(), '-1 second') where kind = $1 and used_at is null",
+      [kind],
+    );
+  } else {
+    await pool.query(
+      "update owner_tokens set expires_at = now() - interval '1 second' where kind = $1 and used_at is null",
+      [kind],
+    );
+  }
+}
+
+export async function setNextSeq(pool, table, nextId) {
+  const idStr = String(nextId);
+  if (isSqlite(pool)) {
+    const prev = BigInt(idStr) - 1n;
+    const upd = await pool.query('update sqlite_sequence set seq = $2 where name = $1', [table, prev]);
+    if (upd.rowCount === 0) {
+      await pool.query('insert into sqlite_sequence (name, seq) values ($1, $2)', [table, prev]);
+    }
+  } else {
+    await pool.query(`select setval('${table}_id_seq', cast($1 as bigint), false)`, [idStr]);
+  }
 }
 
 export async function startBoard(env = {}) {
-  requireCluster();
-  const dbName = `t_${crypto.randomBytes(6).toString('hex')}`;
-  const root = new pg.Client({ connectionString: CLUSTER });
-  await root.connect();
-  await root.query(`create database ${dbName}`);
-  await root.end();
-  const url = new URL(CLUSTER);
-  url.pathname = `/${dbName}`;
+  let databaseUrl = env.DATABASE_URL;
+  let sqliteDir = null;
+  if (!databaseUrl) {
+    if (CLUSTER) {
+      const { default: pg } = await import('pg');
+      const dbName = `t_${crypto.randomBytes(6).toString('hex')}`;
+      const root = new pg.Client({ connectionString: CLUSTER });
+      await root.connect();
+      await root.query(`create database ${dbName}`);
+      await root.end();
+      const url = new URL(CLUSTER);
+      url.pathname = `/${dbName}`;
+      databaseUrl = url.toString();
+    } else {
+      sqliteDir = tempDir('sqlite-db');
+      databaseUrl = `sqlite:${path.join(sqliteDir, 'board.db')}`;
+    }
+  }
   const port = Number(env.BOARD_PORT ?? await freePort());
   const adminKey = env.BOARD_ADMIN_KEY ?? crypto.randomBytes(32).toString('base64url');
   const config = loadConfig({
-    DATABASE_URL: url.toString(),
+    DATABASE_URL: databaseUrl,
+    ...(databaseUrl.startsWith('sqlite:') ? { BOARD_SQLITE_SYNC: 'normal' } : {}),
     ...env,
     BOARD_ADMIN_KEY: adminKey,
     BOARD_PORT: String(port),
@@ -59,6 +111,9 @@ export async function startBoard(env = {}) {
     pool: app.pool,
     async close() {
       await app.close();
+      if (sqliteDir) {
+        try { fs.rmSync(sqliteDir, { recursive: true, force: true }); } catch {}
+      }
     },
     async admin(method, p, body) {
       const res = await fetch(base + p, {

@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import { describe, test } from 'node:test';
-import pg from 'pg';
 import { createPool, getBoardInstanceId, migrate } from '../src/db.js';
 import { REPO, requireCluster } from './helpers.js';
 
@@ -11,6 +10,7 @@ const V1_COMMIT = 'cb999ac';
 
 async function freshDatabase(t, { icuLocale = null } = {}) {
   requireCluster();
+  const { default: pg } = await import('pg');
   const dbName = `s2_${crypto.randomBytes(6).toString('hex')}`;
   const root = new pg.Client({ connectionString: CLUSTER });
   await root.connect();
@@ -29,7 +29,7 @@ async function freshDatabase(t, { icuLocale = null } = {}) {
   return pool;
 }
 
-describe('schema v2 idempotent migration', () => {
+describe('schema v2 idempotent migration', { skip: !CLUSTER ? 'PostgreSQL-only migration test' : false }, () => {
   test('fresh database initializes board_meta UUID, v2 columns, named validated constraints and partial unique index', async (t) => {
     const pool = await freshDatabase(t);
     await migrate(pool);

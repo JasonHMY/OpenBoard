@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { promisify } from 'node:util';
-import { REPO, startBoard, tempDir } from './helpers.js';
+import { REPO, setNextSeq, startBoard, tempDir } from './helpers.js';
 
 const execFileP = promisify(execFile);
 
@@ -182,25 +182,25 @@ describe('Batch 2D: POST /owner/projects, CLI v2 flags & bigint-safe CLI IDs', (
     const BIG_R2 = '9007199254740999';
     const BIG_A1 = '9007199254740993';
     const BIG_A2 = '9007199254740995';
-    await board.pool.query("select setval('messages_id_seq', $1::bigint, false)", [BIG_Q1]);
-    await board.pool.query("select setval('audit_id_seq', $1::bigint, false)", [BIG_A1]);
+    await setNextSeq(board.pool, 'messages', BIG_Q1);
+    await setNextSeq(board.pool, 'audit', BIG_A1);
 
     const asked1 = await runCli(['--as', 'bot-cli', 'ask', 'app', 'Bigint q1?'], env);
     assert.equal(asked1.code, 0, asked1.stderr + asked1.stdout);
     assert.equal(JSON.parse(asked1.stdout).question.id_str, BIG_Q1);
 
-    await board.pool.query("select setval('messages_id_seq', $1::bigint, false)", [BIG_Q2]);
-    await board.pool.query("select setval('audit_id_seq', $1::bigint, false)", [BIG_A2]);
+    await setNextSeq(board.pool, 'messages', BIG_Q2);
+    await setNextSeq(board.pool, 'audit', BIG_A2);
     const asked2 = await runCli(['--as', 'bot-cli', 'ask', 'app', 'Bigint q2?'], env);
     assert.equal(asked2.code, 0, asked2.stderr + asked2.stdout);
     assert.equal(JSON.parse(asked2.stdout).question.id_str, BIG_Q2);
 
-    await board.pool.query("select setval('messages_id_seq', $1::bigint, false)", [BIG_R1]);
+    await setNextSeq(board.pool, 'messages', BIG_R1);
     const replied1 = await runCli(['reply', BIG_Q1, 'Reply 1'], env);
     assert.equal(replied1.code, 0, replied1.stderr + replied1.stdout);
     assert.match(replied1.stdout, new RegExp(BIG_R1));
 
-    await board.pool.query("select setval('messages_id_seq', $1::bigint, false)", [BIG_R2]);
+    await setNextSeq(board.pool, 'messages', BIG_R2);
     const replied2 = await runCli(['reply', BIG_Q2, 'Reply 2'], env);
     assert.equal(replied2.code, 0, replied2.stderr + replied2.stdout);
     assert.match(replied2.stdout, new RegExp(BIG_R2));

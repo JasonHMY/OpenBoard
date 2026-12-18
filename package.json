@@ -13,7 +13,7 @@
   },
   "scripts": {
     "start": "node src/server.js",
-    "test": "node --test --test-concurrency=4 test/"
+    "test": "node --test --test-concurrency=4 test/*.test.js"
   },
   "dependencies": {
     "pg": "8.23.1"

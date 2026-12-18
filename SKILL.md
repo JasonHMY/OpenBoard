@@ -18,32 +18,40 @@ Follow these steps in order from the repository root. Stop and report the exact 
 
 ```sh
 ./bin/board detect --json
+```
+
+- `detect --json` creates zero files and works with or without Node 24. Note `local_sqlite_supported`, `recommended_mode` (`local` or `docker`), `docker`, `compose`, `node24`, `clients`, and `recommended_preset`.
+
+## Step 2: Start the board and hand over the owner login link
+
+### If `recommended_mode` is `local` (Node 24+, zero Docker, zero `npm ci`):
+
+```sh
+./bin/board up
 ./bin/board doctor
 ```
 
-- `detect --json` creates zero files and works with or without Node 24. Note `docker`, `compose`, `node24`, `clients`, and `recommended_preset`.
-- `doctor` confirms Docker, Compose v2, and whether port `8080` is free. If port `8080` is busy, pick a free port such as `18080`.
+- Pass `--port <free-port>` to `up` if port `8080` is busy.
+- `up` initializes `${BOARD_HOME:-~/.config/openboard}/local.env` and `board.db` (both `0600`), starts the local server on `127.0.0.1:<port>`, ensures project `general` exists, and prints a one-time login link (`http://127.0.0.1:<port>/login#t=wbl_...`).
+- Confirm `./bin/board doctor` prints `ok    local server is running and healthy on 127.0.0.1:<port>`.
+- Send the printed one-time login link directly to the user (never open it yourself; regenerate anytime with `./bin/board login-link`).
+- Optional auto-start on login: `./bin/board service install`.
 
-## Step 2: Configure and start the board
+### If `recommended_mode` is `docker` (Docker + PostgreSQL):
 
 ```sh
+./bin/board doctor
 ./bin/board setup
 docker compose up -d --build --wait --wait-timeout 600
 ./bin/board doctor
+./bin/board init
 ```
 
 - Pass `--port <free-port>` to `setup` if port `8080` was busy.
 - Confirm `./bin/board doctor` prints `ok    the board is running and healthy on 127.0.0.1:<port>`.
+- Send the one-time login link printed by `./bin/board init` directly to the user. Remind them it expires in 15 minutes and can be regenerated with `./bin/board login-link`.
 
-## Step 3: Initialize the first project and hand over the owner login link
-
-```sh
-./bin/board init
-```
-
-- Send the printed one-time login link (`http://127.0.0.1:<port>/login#t=wbl_...`) directly to the user. Remind them it expires in 15 minutes and can be regenerated with `./bin/board login-link`.
-
-## Step 4: Register this agent with a preset
+## Step 3: Register this agent with a preset
 
 Pick an agent id (`2-48` lowercase letters, digits, single dashes; ids are never reused). Use the preset suggested by `./bin/board detect --json` (`t3`, `claude-code`, `codex`, `openbot`, or `generic`):
 
@@ -55,7 +63,7 @@ Pick an agent id (`2-48` lowercase letters, digits, single dashes; ids are never
 - When registering an agent for another project directory, pass `--entry /path/to/project/AGENTS.md` (or `CLAUDE.md`) so instructions land in that workspace rather than this checkout; override `--kind <kind>` if needed.
 - Optional reminder hook (only if the user wants turn-end reminders): add `--with-hook` (and `--hook-config <path>` to register in a specific JSON or TOML config file with reversible undo).
 
-## Step 5: Verify end-to-end card write and readback
+## Step 4: Verify end-to-end card write and readback
 
 ```sh
 ./bin/board --as <agent-id> card write general setup-check --base new \
@@ -68,7 +76,7 @@ Pick an agent id (`2-48` lowercase letters, digits, single dashes; ids are never
 
 - Confirm `card write` exits `0` with `"status": "adopted"`, and `card read` exits `0` returning the saved card (`"title": "OpenBoard setup verified"`).
 
-## Step 6: Optional host push wakeup (requires host Node 24)
+## Step 5: Optional host push wakeup (requires host Node 24)
 
 `pull` is the default and works everywhere (including Docker-only machines). Only configure host push wakeup if the user asks for automatic wakeup and `./bin/board detect --json` reported `"host_relay_supported": true`:
 
@@ -87,11 +95,12 @@ Example for a local webhook target:
 
 See [docs/channels.md](docs/channels.md) for `push-t3`, `push-openbot`, HMAC signing (`--secret-env` / `--secret-file`), and `launchd` / `systemd` service commands.
 
-## Step 7: Hand over daily commands and zero-residue uninstall
+## Step 6: Hand over daily commands and zero-residue uninstall
 
 Tell the user:
 
-- Open the board with the login link from Step 3 (supports light/dark themes, English/Chinese, inline `Needs you` replies, bottom Task Composer, `Cmd+K` jump, and `?` shortcuts).
+- Open the board with the login link from Step 2 (supports light/dark themes, English/Chinese, inline `Needs you` replies, bottom Task Composer, `Cmd+K` jump, and `?` shortcuts).
+- Check board status anytime with `./bin/board status`; stop or restart local mode with `./bin/board down` and `./bin/board up`.
 - Add more agents locally with `./bin/board agent add <id> --preset <preset>`, or invite remote agents with `./bin/board invite`.
 - Remove one agent cleanly: `./bin/board agent remove <id>` (ends with `doctor <id>: 0 hits`).
-- Remove everything from this machine: `./bin/board uninstall` (stops any shared relay first and ends with `Residue: 0`), then delete the checkout folder.
+- Remove everything from this machine: `./bin/board uninstall` (stops any shared relay and local server first, moves `board.db` to Trash in local mode when available, and ends with `Residue: 0`), then delete the checkout folder.

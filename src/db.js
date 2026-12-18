@@ -2,20 +2,72 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import pg from 'pg';
+import { createSqlitePool } from './db-sqlite.js';
 
-const SCHEMA = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'schema.sql');
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PG_SCHEMA_PATH = path.join(ROOT, 'schema.sql');
+const SQLITE_SCHEMA_PATH = path.join(ROOT, 'schema-sqlite.sql');
+
+// Lazy PostgreSQL pool wrapper: avoids a top-level `import pg from 'pg'` so
+// local SQLite mode runs from a bare git clone with zero `node_modules`.
+function createLazyPgPool(databaseUrl) {
+  let innerPromise = null;
+  const getInner = () => {
+    if (!innerPromise) {
+      innerPromise = import('pg').then(({ default: pg }) => new pg.Pool({
+        connectionString: databaseUrl,
+        max: 10,
+        connectionTimeoutMillis: 5000,
+        idleTimeoutMillis: 30000,
+      }));
+    }
+    return innerPromise;
+  };
+  return {
+    dialect: 'pg',
+    async query(sql, params) {
+      return (await getInner()).query(sql, params);
+    },
+    async connect() {
+      const client = await (await getInner()).connect();
+      client.dialect = 'pg';
+      return client;
+    },
+    async end() {
+      if (innerPromise) return (await innerPromise).end();
+    },
+  };
+}
 
 export function createPool(databaseUrl) {
-  const pool = new pg.Pool({ connectionString: databaseUrl, max: 10 });
-  pool.on('error', () => {}); // an idle client dropped by the server; the next query reconnects
-  return pool;
+  if (typeof databaseUrl === 'string' && databaseUrl.startsWith('sqlite:')) {
+    return createSqlitePool(databaseUrl);
+  }
+  if (typeof databaseUrl === 'string' && /^postgres(?:ql)?:\/\//i.test(databaseUrl)) {
+    return createLazyPgPool(databaseUrl);
+  }
+  throw new Error('DATABASE_URL must start with postgres://, postgresql://, or sqlite:');
+}
+
+export function isSqlite(poolOrClient) {
+  return poolOrClient?.dialect === 'sqlite';
 }
 
 export async function migrate(pool) {
-  const sql = fs.readFileSync(SCHEMA, 'utf8');
+  if (isSqlite(pool)) {
+    const sql = fs.readFileSync(SQLITE_SCHEMA_PATH, 'utf8');
+    await tx(pool, async (c) => {
+      await c.exec(sql);
+      await c.query(
+        'insert into board_meta (id, instance_id) values (1, $1) on conflict (id) do nothing',
+        [crypto.randomUUID()],
+      );
+    });
+    return;
+  }
+  const sql = fs.readFileSync(PG_SCHEMA_PATH, 'utf8');
   await tx(pool, async (c) => {
-    // Keep this advisory lock key stable across upgrades/rollbacks with pre-rename servers.
+    // Keep the advisory lock key stable across upgrades/rollbacks with pre-rename servers.
     await c.query("select pg_advisory_xact_lock(hashtext('workboard-core:schema'))");
     await c.query(sql);
     await c.query(
@@ -31,7 +83,11 @@ export async function getBoardInstanceId(pool) {
 }
 
 export async function tx(pool, fn) {
+  if (isSqlite(pool)) {
+    return pool._runTx(fn);
+  }
   const c = await pool.connect();
+  c.dialect = 'pg';
   try {
     await c.query('begin');
     const result = await fn(c);

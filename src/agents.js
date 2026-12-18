@@ -145,13 +145,13 @@ export async function getAgent(pool, id) {
   const { rows } = await pool.query(
     `select a.id, a.label, a.kind, a.channel, a.route, a.route_version, a.route_bound_by, a.permissions, a.manifest, a.created_by, a.created_at,
             a.revoked_at, a.revoked_by, a.last_seen_at, a.token_sha256,
-            (select count(*)::int from messages m where m.agent_id = a.id and m.kind = 'question'
+            (select cast(count(*) as integer) from messages m where m.agent_id = a.id and m.kind = 'question'
                and m.answered_at is null and m.withdrawn_at is null) as open_questions,
-            (select count(*)::int from messages m where m.agent_id = a.id and m.kind = 'reply'
+            (select cast(count(*) as integer) from messages m where m.agent_id = a.id and m.kind = 'reply'
                and m.acked_at is null and m.withdrawn_at is null) as undelivered_replies,
-            (select count(*)::int from messages m where m.agent_id = a.id and m.kind = 'task'
+            (select cast(count(*) as integer) from messages m where m.agent_id = a.id and m.kind = 'task'
                and m.acked_at is null and m.withdrawn_at is null and m.cancelled_at is null and m.superseded_by is null) as undelivered_tasks,
-            (select count(*)::int from cards c where c.holder = a.id and c.state <> 'done') as unfinished_cards
+            (select cast(count(*) as integer) from cards c where c.holder = a.id and c.state <> 'done') as unfinished_cards
      from agents a where a.id = $1`,
     [id],
   );
@@ -196,17 +196,23 @@ async function releaseIn(c, id, actor) {
   if (!agent.rows.length) throw new AgentError(404, 'no_agent', `No agent ${id}`);
   if (!agent.rows[0].revoked_at) throw new AgentError(409, 'not_revoked', 'Revoke the token first');
   const cards = await c.query(
-    `update cards c
+    `update cards
      set holder = null,
-         state = case when c.state = 'you' then 'waiting' else c.state end,
+         state = case when state = 'you' then 'waiting' else state end,
          version = version + 1,
          updated_at = now(),
          updated_by = 'system'
-     from projects p
-     where c.project_id = p.id and c.holder = $1 and c.state <> 'done'
-     returning p.name as project, c.key, c.version, c.state, c.title`,
+     where holder = $1 and state <> 'done'
+     returning project_id, key, version, state, title`,
     [id],
   );
+  const projectNames = new Map();
+  if (cards.rows.length) {
+    const pids = [...new Set(cards.rows.map((r) => r.project_id))];
+    const placeholders = pids.map((_, i) => `cast($${i + 1} as bigint)`).join(', ');
+    const projRes = await c.query(`select id, name from projects where id in (${placeholders})`, pids);
+    for (const p of projRes.rows) projectNames.set(String(p.id), p.name);
+  }
   const questions = await c.query(
     `update messages set withdrawn_at = now() where agent_id = $1 and kind = 'question'
        and answered_at is null and withdrawn_at is null returning id`,
@@ -228,7 +234,7 @@ async function releaseIn(c, id, actor) {
     await audit(c, {
       actor: 'system',
       action: 'card.handback',
-      project: card.project,
+      project: projectNames.get(String(card.project_id)) ?? null,
       target: card.key,
       detail: { version: card.version, state: card.state, note: `agent ${id} was removed; card returned to the project owner` },
     });

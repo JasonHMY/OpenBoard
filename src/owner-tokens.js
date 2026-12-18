@@ -1,13 +1,25 @@
-import { audit, tx } from './db.js';
+import { audit, isSqlite, tx } from './db.js';
 import { isSecretShape, newSecret, sha256 } from './secrets.js';
 
 // One-time login links, owner sessions and agent invitations. Each secret is shown once; only sha256 is kept.
+
+function futureMinutesExpr(c, paramIdx) {
+  return isSqlite(c)
+    ? `strftime('%Y-%m-%dT%H:%M:%fZ', now(), '+' || $${paramIdx} || ' minutes')`
+    : `now() + make_interval(mins => $${paramIdx})`;
+}
+
+function futureDaysExpr(c, paramIdx) {
+  return isSqlite(c)
+    ? `strftime('%Y-%m-%dT%H:%M:%fZ', now(), '+' || $${paramIdx} || ' days')`
+    : `now() + make_interval(days => $${paramIdx})`;
+}
 
 export async function mintLoginLink(pool, config, actor = 'admin') {
   const token = newSecret('wbl');
   await tx(pool, async (c) => {
     await c.query(
-      `insert into owner_tokens (sha256, kind, expires_at) values ($1, 'login', now() + make_interval(mins => $2))`,
+      `insert into owner_tokens (sha256, kind, expires_at) values ($1, 'login', ${futureMinutesExpr(c, 2)})`,
       [sha256(token), config.loginLinkMinutes],
     );
     await audit(c, { actor, action: 'owner.login_link', detail: { minutes: config.loginLinkMinutes } });
@@ -32,7 +44,7 @@ export async function consumeLoginLink(pool, config, token) {
     }
     const session = newSecret('wbs');
     await c.query(
-      `insert into owner_tokens (sha256, kind, expires_at) values ($1, 'session', now() + make_interval(days => $2))`,
+      `insert into owner_tokens (sha256, kind, expires_at) values ($1, 'session', ${futureDaysExpr(c, 2)})`,
       [sha256(session), config.sessionDays],
     );
     await audit(c, { actor: 'owner', action: 'owner.login' });
@@ -66,7 +78,7 @@ export async function createInvite(pool, { permissions, minutes }, actor = 'admi
   const code = newSecret('wbi');
   await tx(pool, async (c) => {
     await c.query(
-      `insert into owner_tokens (sha256, kind, payload, expires_at) values ($1, 'invite', $2, now() + make_interval(mins => $3))`,
+      `insert into owner_tokens (sha256, kind, payload, expires_at) values ($1, 'invite', $2, ${futureMinutesExpr(c, 3)})`,
       [sha256(code), { permissions }, minutes],
     );
     await audit(c, { actor, action: 'invite.create', detail: { minutes, projects: permissions.projects } });

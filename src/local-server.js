@@ -1,0 +1,796 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { openSqliteDbForHealthCheck, parseSqliteUrl } from './db-sqlite.js';
+import { agentsDir, isPidAlive } from './install.js';
+import { probeLocalServerLock } from './local-lock.js';
+
+export const SERVER_LAUNCHD_PLIST_NAME = 'io.openboard.server.plist';
+export const SERVER_SYSTEMD_UNIT_NAME = 'openboard-server.service';
+export const MAX_LOG_BYTES = 5 * 1024 * 1024;
+
+export const localEnvPath = (home) => path.join(home, 'local.env');
+export const localDbPath = (home) => path.join(home, 'board.db');
+export const localLockPath = (home) => path.join(home, 'server.lock.db');
+export const serverPidPath = (home) => path.join(home, 'server.pid');
+export const serverLogPath = (home) => path.join(home, 'server.log');
+export const serverServicePath = (home) => path.join(home, 'server-service.json');
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function xmlEsc(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+export function isNpxRoot(root) {
+  const s = String(root || '');
+  return s.includes('/_npx/') || s.includes('\\_npx\\');
+}
+
+export function assertNotNpxRoot(root, commandLabel) {
+  if (isNpxRoot(root)) {
+    throw new Error(
+      `Refusing "${commandLabel}" from a temporary npx cache (${root}). Install permanently first: npm install -g openboard-ai`,
+    );
+  }
+}
+
+export function parseEnvFile(filePath) {
+  let text;
+  try {
+    const st = fs.lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`${filePath} must be a regular file (not a symlink)`);
+    }
+    text = fs.readFileSync(filePath, 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT') return null;
+    throw e;
+  }
+  const env = {};
+  for (const line of text.split('\n')) {
+    const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
+    if (m) env[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2');
+  }
+  return env;
+}
+
+export function readLocalEnv(home) {
+  return parseEnvFile(localEnvPath(home));
+}
+
+export function readServerPid(home) {
+  try {
+    const raw = fs.readFileSync(serverPidPath(home), 'utf8').trim();
+    const pid = Number(raw);
+    return Number.isInteger(pid) && pid > 1 ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readServerService(home) {
+  try {
+    const raw = fs.readFileSync(serverServicePath(home), 'utf8');
+    const doc = JSON.parse(raw);
+    return doc && typeof doc === 'object' ? doc : null;
+  } catch (e) {
+    if (e.code === 'ENOENT') return null;
+    throw e;
+  }
+}
+
+export function saveServerService(home, doc) {
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  fs.chmodSync(home, 0o700);
+  const file = serverServicePath(home);
+  const tmp = `${file}.tmp.${process.pid}`;
+  fs.writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
+  fs.chmodSync(tmp, 0o600);
+  fs.renameSync(tmp, file);
+}
+
+export function isKnownServerServicePath(servicePath) {
+  if (typeof servicePath !== 'string' || !path.isAbsolute(servicePath)) return false;
+  const base = path.basename(servicePath);
+  return base === SERVER_LAUNCHD_PLIST_NAME || base === SERVER_SYSTEMD_UNIT_NAME;
+}
+
+export function hasAgentManifests(home) {
+  try {
+    const names = fs.readdirSync(agentsDir(home));
+    return names.some((n) => /^wb-agent\..+\.manifest\.json$/.test(n));
+  } catch (e) {
+    if (e.code === 'ENOENT') return false;
+    throw e;
+  }
+}
+
+export function isPortBusy(port) {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ host: '127.0.0.1', port: Number(port) });
+    const done = (busy) => {
+      socket.destroy();
+      resolve(busy);
+    };
+    socket.setTimeout(500);
+    socket.once('connect', () => done(true));
+    socket.once('timeout', () => done(false));
+    socket.once('error', () => done(false));
+  });
+}
+
+export async function probeHealth(port, timeoutMs = 1500) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) return { ok: false, status: res.status };
+    const data = await res.json().catch(() => ({}));
+    return { ok: data?.ok === true, status: res.status, version: data?.version ?? null };
+  } catch {
+    return { ok: false, status: 0 };
+  }
+}
+
+async function waitForHealth(port, timeoutMs = 10000, isDead = () => false) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (isDead()) return { ok: false, dead: true };
+    const h = await probeHealth(port, 800);
+    if (h.ok) return h;
+    await sleep(100);
+  }
+  return { ok: false, dead: isDead() };
+}
+
+function formatLocalEnv(cfg) {
+  return [
+    '# OpenBoard local SQLite settings. Private: keep mode 600, never share.',
+    'MODE=local-sqlite',
+    `DATABASE_URL=${cfg.DATABASE_URL}`,
+    `BOARD_ADMIN_KEY=${cfg.BOARD_ADMIN_KEY}`,
+    `BOARD_PORT=${cfg.BOARD_PORT}`,
+    `BOARD_PUBLIC_URL=${cfg.BOARD_PUBLIC_URL}`,
+    `BOARD_TZ=${cfg.BOARD_TZ}`,
+    '',
+  ].join('\n');
+}
+
+function ensurePrivateHome(home) {
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  const st = fs.lstatSync(home);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error(`BOARD_HOME must be a real directory (not a symlink): ${home}`);
+  }
+  fs.chmodSync(home, 0o700);
+}
+
+function createLocalEnvAtomic(home, cfg) {
+  ensurePrivateHome(home);
+  const file = localEnvPath(home);
+  const tmp = `${file}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+  const nofollow = fs.constants.O_NOFOLLOW || 0;
+  const fd = fs.openSync(tmp, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | nofollow, 0o600);
+  try {
+    fs.fchmodSync(fd, 0o600);
+    fs.writeFileSync(fd, formatLocalEnv(cfg), 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+  try {
+    // Hard-link atomically publishes the fully-written file or fails with EEXIST (zero partial-read race).
+    fs.linkSync(tmp, file);
+    return { created: true, env: cfg };
+  } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+    const existing = readLocalEnv(home);
+    if (!existing || !existing.BOARD_ADMIN_KEY) {
+      throw new Error(`${file} exists but is incomplete or unreadable`);
+    }
+    return { created: false, env: existing };
+  } finally {
+    try { fs.unlinkSync(tmp); } catch {}
+  }
+}
+
+function overwriteLocalEnvAtomic(home, cfg) {
+  ensurePrivateHome(home);
+  const file = localEnvPath(home);
+  const tmp = `${file}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+  const nofollow = fs.constants.O_NOFOLLOW || 0;
+  const fd = fs.openSync(tmp, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | nofollow, 0o600);
+  try {
+    fs.fchmodSync(fd, 0o600);
+    fs.writeFileSync(fd, formatLocalEnv(cfg), 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmp, file);
+}
+
+function rotateLogIfNeeded(logPath) {
+  try {
+    const st = fs.lstatSync(logPath);
+    if (st.isSymbolicLink()) throw new Error(`Refusing to write log to symlink: ${logPath}`);
+    if (st.isFile() && st.size > MAX_LOG_BYTES) {
+      fs.renameSync(logPath, `${logPath}.1`);
+    }
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+}
+
+async function ensureGeneralAndLoginLink(localBaseUrl, adminKey) {
+  const headers = {
+    authorization: `Bearer ${adminKey}`,
+    'content-type': 'application/json',
+  };
+  await fetch(`${localBaseUrl}/admin/projects`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ name: 'general' }),
+    signal: AbortSignal.timeout(3000),
+  }).catch(() => {});
+
+  const res = await fetch(`${localBaseUrl}/admin/login-links`, {
+    method: 'POST',
+    headers,
+    body: '{}',
+    signal: AbortSignal.timeout(3000),
+  });
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => null);
+  return data?.url ?? null;
+}
+
+export function detectModeConflict(root, home) {
+  const hasLocal = fs.existsSync(localEnvPath(home));
+  const hasInstallEnv = fs.existsSync(path.join(home, 'install.env'));
+  const hasDotenv = fs.existsSync(path.join(root, '.env'));
+  const hasDocker = hasInstallEnv || hasDotenv;
+  return {
+    hasLocal,
+    hasDocker,
+    hasInstallEnv,
+    hasDotenv,
+    conflict: hasLocal && hasDocker,
+  };
+}
+
+function isLikelyOpenBoardServerPid(pid) {
+  if (!pid || !isPidAlive(pid)) return false;
+  const r = spawnSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' });
+  if (r.status !== 0) return false;
+  const cmd = (r.stdout || '').trim();
+  return cmd.includes('src/server.js') || cmd.includes('src\\server.js');
+}
+
+export async function localUp({ root, home, env = process.env, port, publicUrl, tz, foreground = false } = {}) {
+  const conflict = detectModeConflict(root, home);
+  if (conflict.hasDocker) {
+    throw new Error(
+      `Docker mode settings already exist (${conflict.hasDotenv ? path.join(root, '.env') : path.join(home, 'install.env')}). Run "./bin/board uninstall" first, or keep using Docker mode.`,
+    );
+  }
+  if (!foreground) {
+    assertNotNpxRoot(root, 'board up');
+  }
+
+  const portProvided = port !== undefined;
+  const urlProvided = publicUrl !== undefined;
+  const tzProvided = tz !== undefined;
+
+  const effPort = portProvided ? Number(port) : 8080;
+  if (!Number.isInteger(effPort) || effPort < 1024 || effPort > 65535) {
+    throw new Error('--port must be a number from 1024 to 65535');
+  }
+  const effTz = tzProvided ? String(tz) : 'UTC';
+  if (!/^[A-Za-z0-9_+/-]+$/.test(effTz)) {
+    throw new Error('--tz must be an IANA time zone such as UTC or Europe/Berlin');
+  }
+  const effUrl = (urlProvided ? String(publicUrl) : `http://127.0.0.1:${effPort}`).replace(/\/+$/, '');
+  if (!/^https?:\/\/\S+$/.test(effUrl)) {
+    throw new Error('--public-url must start with http:// or https://');
+  }
+
+  let cfg = readLocalEnv(home);
+  if (cfg) {
+    const existingPort = Number(cfg.BOARD_PORT || 8080);
+    const existingUrl = String(cfg.BOARD_PUBLIC_URL || `http://127.0.0.1:${existingPort}`).replace(/\/+$/, '');
+    const existingTz = String(cfg.BOARD_TZ || 'UTC');
+    const desiredPort = portProvided ? effPort : existingPort;
+    const desiredUrl = urlProvided
+      ? effUrl
+      : (portProvided && existingUrl === `http://127.0.0.1:${existingPort}` ? `http://127.0.0.1:${desiredPort}` : existingUrl);
+    const desiredTz = tzProvided ? effTz : existingTz;
+
+    if (desiredPort !== existingPort || desiredUrl !== existingUrl || desiredTz !== existingTz) {
+      const lockState = probeLocalServerLock(localLockPath(home));
+      if (lockState.held) {
+        throw new Error(
+          `OpenBoard local server is running on port ${existingPort}. Stop it with "./bin/board down" before changing --port, --public-url, or --tz.`,
+        );
+      }
+      if (hasAgentManifests(home)) {
+        throw new Error(
+          `Refusing to change local port/URL (${existingUrl} -> ${desiredUrl}) while agents are installed in ${agentsDir(home)}. Remove agents or uninstall first so existing manifests do not break.`,
+        );
+      }
+      if (desiredPort !== existingPort && await isPortBusy(desiredPort)) {
+        throw new Error(`port ${desiredPort} on 127.0.0.1 is in use. Pick a free one: ./bin/board up --port 18080`);
+      }
+      cfg = {
+        ...cfg,
+        DATABASE_URL: cfg.DATABASE_URL || `sqlite:${localDbPath(home)}`,
+        BOARD_PORT: String(desiredPort),
+        BOARD_PUBLIC_URL: desiredUrl,
+        BOARD_TZ: desiredTz,
+      };
+      overwriteLocalEnvAtomic(home, cfg);
+    }
+  } else {
+    if (await isPortBusy(effPort)) {
+      throw new Error(`port ${effPort} on 127.0.0.1 is in use. Pick a free one: ./bin/board up --port 18080`);
+    }
+    const freshCfg = {
+      DATABASE_URL: `sqlite:${localDbPath(home)}`,
+      BOARD_ADMIN_KEY: crypto.randomBytes(32).toString('base64url'),
+      BOARD_PORT: String(effPort),
+      BOARD_PUBLIC_URL: effUrl,
+      BOARD_TZ: effTz,
+    };
+    const res = createLocalEnvAtomic(home, freshCfg);
+    cfg = res.env;
+  }
+
+  const cfgPort = Number(cfg.BOARD_PORT || 8080);
+  const cfgUrl = String(cfg.BOARD_PUBLIC_URL || `http://127.0.0.1:${cfgPort}`).replace(/\/+$/, '');
+  const dbPath = parseSqliteUrl(cfg.DATABASE_URL);
+  const lockPath = localLockPath(home);
+
+  // Check whether an instance already holds the kernel lock (or is mid-startup from a concurrent `up`).
+  if (probeLocalServerLock(lockPath).held) {
+    if (foreground) {
+      throw new Error(`OpenBoard local server is already running (lock held at ${lockPath}).`);
+    }
+    const healthy = await waitForHealth(cfgPort, 5000);
+    if (!healthy.ok) {
+      throw new Error(`OpenBoard local lock is held, but http://127.0.0.1:${cfgPort}/healthz did not respond. Check ${serverLogPath(home)}.`);
+    }
+    const loginUrl = await ensureGeneralAndLoginLink(`http://127.0.0.1:${cfgPort}`, cfg.BOARD_ADMIN_KEY);
+    return {
+      alreadyRunning: true,
+      url: cfgUrl,
+      port: cfgPort,
+      pid: readServerPid(home),
+      loginUrl,
+      dbPath,
+    };
+  }
+
+  if (await isPortBusy(cfgPort)) {
+    if (probeLocalServerLock(lockPath).held && !foreground) {
+      const healthy = await waitForHealth(cfgPort, 5000);
+      if (healthy.ok) {
+        const loginUrl = await ensureGeneralAndLoginLink(`http://127.0.0.1:${cfgPort}`, cfg.BOARD_ADMIN_KEY);
+        return {
+          alreadyRunning: true,
+          url: cfgUrl,
+          port: cfgPort,
+          pid: readServerPid(home),
+          loginUrl,
+          dbPath,
+        };
+      }
+    }
+    throw new Error(`port ${cfgPort} on 127.0.0.1 is in use by another program. Pick a free one: ./bin/board up --port 18080`);
+  }
+
+  const serverEnv = {
+    ...env,
+    BOARD_ROOT: root,
+    BOARD_HOME: home,
+    BOARD_LOCAL_ENV: localEnvPath(home),
+    BOARD_LOCAL_LOCK: lockPath,
+    BOARD_LOCAL_PID: serverPidPath(home),
+  };
+
+  if (foreground) {
+    const code = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [path.join(root, 'src', 'server.js')], {
+        stdio: 'inherit',
+        env: serverEnv,
+      });
+      const forward = (sig) => {
+        try { child.kill(sig); } catch {}
+      };
+      process.on('SIGINT', forward);
+      process.on('SIGTERM', forward);
+      child.on('error', reject);
+      child.on('exit', (c, sig) => {
+        process.off('SIGINT', forward);
+        process.off('SIGTERM', forward);
+        resolve(c ?? (sig ? 1 : 0));
+      });
+    });
+    return { foreground: true, exitCode: code, url: cfgUrl, port: cfgPort, dbPath };
+  }
+
+  ensurePrivateHome(home);
+  const logFile = serverLogPath(home);
+  rotateLogIfNeeded(logFile);
+  const logFd = fs.openSync(logFile, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW || 0), 0o600);
+  fs.fchmodSync(logFd, 0o600);
+  const child = spawn(process.execPath, [path.join(root, 'src', 'server.js')], {
+    detached: true,
+    stdio: ['ignore', logFd, logFd],
+    env: serverEnv,
+  });
+  let childExited = false;
+  child.once('exit', () => { childExited = true; });
+  child.unref();
+  fs.closeSync(logFd);
+
+  const health = await waitForHealth(cfgPort, 10000, () => childExited && !probeLocalServerLock(lockPath).held);
+  if (!health.ok) {
+    throw new Error(`OpenBoard local server failed to become healthy on 127.0.0.1:${cfgPort}; check ${logFile}.`);
+  }
+  const loginUrl = await ensureGeneralAndLoginLink(`http://127.0.0.1:${cfgPort}`, cfg.BOARD_ADMIN_KEY);
+  return {
+    alreadyRunning: false,
+    url: cfgUrl,
+    port: cfgPort,
+    pid: readServerPid(home) ?? child.pid,
+    loginUrl,
+    dbPath,
+  };
+}
+
+export async function stopLocalServer({ home, env = process.env, force = false, timeoutMs = 5000 } = {}) {
+  const svc = readServerService(home);
+  if (svc?.service_type === 'launchd' && svc.service_path && svc.loaded) {
+    const uid = typeof process.getuid === 'function' ? process.getuid() : '';
+    const r = spawnSync('launchctl', ['bootout', `gui/${uid}`, svc.service_path], { encoding: 'utf8', env });
+    if (r.error) return { ok: false, note: `launchctl bootout failed: ${r.error.message}` };
+    if (typeof r.status === 'number' && r.status !== 0 && r.status !== 3 && r.status !== 113) {
+      return { ok: false, note: `launchctl bootout failed (exit ${r.status}): ${(r.stderr || r.stdout || '').trim()}` };
+    }
+    saveServerService(home, { ...svc, loaded: false });
+  } else if (svc?.service_type === 'systemd' && svc.service_path && svc.loaded) {
+    const unit = path.basename(svc.service_path);
+    const r = spawnSync('systemctl', ['--user', 'disable', '--now', unit], { encoding: 'utf8', env });
+    if (r.error) return { ok: false, note: `systemctl stop failed: ${r.error.message}` };
+    if (typeof r.status === 'number' && r.status !== 0 && r.status !== 5) {
+      return { ok: false, note: `systemctl disable --now failed (exit ${r.status}): ${(r.stderr || r.stdout || '').trim()}` };
+    }
+    saveServerService(home, { ...svc, loaded: false });
+  }
+
+  const lockPath = localLockPath(home);
+  const lockInitiallyHeld = probeLocalServerLock(lockPath).held;
+  const pid = readServerPid(home);
+  if (!lockInitiallyHeld) {
+    try { fs.unlinkSync(serverPidPath(home)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    return { ok: true, wasRunning: false, note: 'local server is not running' };
+  }
+
+  if (pid && isPidAlive(pid)) {
+    try {
+      process.kill(pid, 'SIGTERM');
+    } catch (e) {
+      if (e.code !== 'ESRCH') return { ok: false, note: `failed to signal local server pid ${pid}: ${e.message}` };
+    }
+  }
+
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const pidRunning = Boolean(pid && isPidAlive(pid));
+    const lockHeld = probeLocalServerLock(lockPath).held;
+    if (!pidRunning && !lockHeld) {
+      try { fs.unlinkSync(serverPidPath(home)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+      return { ok: true, wasRunning: true, note: 'local server stopped' };
+    }
+    await sleep(50);
+  }
+
+  if (force && pid && isLikelyOpenBoardServerPid(pid)) {
+    try { process.kill(pid, 'SIGKILL'); } catch {}
+    const killDeadline = Date.now() + 2000;
+    while (Date.now() < killDeadline) {
+      if (!isPidAlive(pid) && !probeLocalServerLock(lockPath).held) {
+        try { fs.unlinkSync(serverPidPath(home)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+        return { ok: true, wasRunning: true, note: 'local server stopped with SIGKILL' };
+      }
+      await sleep(50);
+    }
+  }
+
+  return {
+    ok: false,
+    wasRunning: true,
+    note: pid
+      ? `local server (pid ${pid}) did not stop within ${timeoutMs}ms (retry with --force to send SIGKILL)`
+      : `local server lock (${lockPath}) is still held after ${timeoutMs}ms`,
+  };
+}
+
+export async function localServiceInstall({ root, home, env = process.env, type = 'auto', noLoad = false } = {}) {
+  assertNotNpxRoot(root, 'board service install');
+  const cfg = readLocalEnv(home);
+  if (!cfg) {
+    throw new Error(`No local mode settings at ${localEnvPath(home)}. Run "./bin/board up" first.`);
+  }
+  let svcType = String(type || 'auto');
+  if (svcType === 'auto') {
+    svcType = process.platform === 'darwin' ? 'launchd' : process.platform === 'linux' ? 'systemd' : 'unsupported';
+  }
+  if (!['launchd', 'systemd'].includes(svcType)) {
+    throw new Error('--type must be auto, launchd, or systemd');
+  }
+  const homeDir = env.HOME || os.homedir();
+  const serverScript = path.join(root, 'src', 'server.js');
+  const logFile = serverLogPath(home);
+  let servicePath = null;
+  let loaded = false;
+
+  if (svcType === 'launchd') {
+    const dir = env.BOARD_SERVICE_DIR || path.join(homeDir, 'Library', 'LaunchAgents');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    servicePath = path.join(dir, SERVER_LAUNCHD_PLIST_NAME);
+    const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>io.openboard.server</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${xmlEsc(process.execPath)}</string>
+    <string>${xmlEsc(serverScript)}</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>BOARD_ROOT</key><string>${xmlEsc(root)}</string>
+    <key>BOARD_HOME</key><string>${xmlEsc(home)}</string>
+    <key>BOARD_LOCAL_ENV</key><string>${xmlEsc(localEnvPath(home))}</string>
+    <key>BOARD_LOCAL_LOCK</key><string>${xmlEsc(localLockPath(home))}</string>
+    <key>BOARD_LOCAL_PID</key><string>${xmlEsc(serverPidPath(home))}</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>${xmlEsc(logFile)}</string>
+  <key>StandardErrorPath</key><string>${xmlEsc(logFile)}</string>
+</dict>
+</plist>
+`;
+    fs.writeFileSync(servicePath, plist, { mode: 0o600 });
+    if (!noLoad) {
+      await stopLocalServer({ home, env });
+      const uid = typeof process.getuid === 'function' ? process.getuid() : '';
+      const r = spawnSync('launchctl', ['bootstrap', `gui/${uid}`, servicePath], { encoding: 'utf8', env });
+      if (r.status !== 0) throw new Error(`launchctl bootstrap failed: ${(r.stderr || r.stdout || '').trim()}`);
+      loaded = true;
+    }
+  } else {
+    const dir = env.BOARD_SERVICE_DIR || path.join(homeDir, '.config', 'systemd', 'user');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    servicePath = path.join(dir, SERVER_SYSTEMD_UNIT_NAME);
+    const unit = `[Unit]
+Description=OpenBoard local server
+After=network.target
+
+[Service]
+Type=simple
+Environment=BOARD_ROOT=${root}
+Environment=BOARD_HOME=${home}
+Environment=BOARD_LOCAL_ENV=${localEnvPath(home)}
+Environment=BOARD_LOCAL_LOCK=${localLockPath(home)}
+Environment=BOARD_LOCAL_PID=${serverPidPath(home)}
+ExecStart=${process.execPath} ${serverScript}
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+`;
+    fs.writeFileSync(servicePath, unit, { mode: 0o600 });
+    if (!noLoad) {
+      await stopLocalServer({ home, env });
+      spawnSync('systemctl', ['--user', 'daemon-reload'], { encoding: 'utf8', env });
+      const r = spawnSync('systemctl', ['--user', 'enable', '--now', SERVER_SYSTEMD_UNIT_NAME], { encoding: 'utf8', env });
+      if (r.status !== 0) throw new Error(`systemctl enable failed: ${(r.stderr || r.stdout || '').trim()}`);
+      loaded = true;
+    }
+  }
+
+  saveServerService(home, {
+    service_type: svcType,
+    service_path: servicePath,
+    loaded,
+  });
+  return { service_type: svcType, service_path: servicePath, loaded };
+}
+
+export async function localServiceUninstall({ home, env = process.env } = {}) {
+  const stopped = await stopLocalServer({ home, env });
+  if (!stopped.ok) {
+    throw new Error(`Cannot uninstall local server service while still running: ${stopped.note}`);
+  }
+  const svc = readServerService(home);
+  if (svc?.service_path && isKnownServerServicePath(svc.service_path)) {
+    try { fs.unlinkSync(svc.service_path); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  }
+  try { fs.unlinkSync(serverServicePath(home)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  return { removed: true, service_path: svc?.service_path ?? null };
+}
+
+export async function getBoardStatus({ root, home, env = process.env } = {}) {
+  const modes = detectModeConflict(root, home);
+  if (modes.conflict) {
+    return {
+      mode: 'conflict',
+      conflict: true,
+      running: false,
+      healthy: false,
+      local_env: localEnvPath(home),
+      docker_env: modes.hasDotenv ? path.join(root, '.env') : path.join(home, 'install.env'),
+      recovery: 'Run "./bin/board uninstall --local" or "./bin/board uninstall --docker" to resolve the conflict.',
+    };
+  }
+  if (modes.hasLocal) {
+    const cfg = readLocalEnv(home) || {};
+    const port = Number(cfg.BOARD_PORT || 8080);
+    const url = String(cfg.BOARD_PUBLIC_URL || `http://127.0.0.1:${port}`).replace(/\/+$/, '');
+    const lockHeld = probeLocalServerLock(localLockPath(home)).held;
+    const pid = readServerPid(home);
+    const health = await probeHealth(port, 1200);
+    const svc = readServerService(home);
+    return {
+      mode: 'local-sqlite',
+      running: lockHeld,
+      healthy: health.ok,
+      url,
+      port,
+      db_path: cfg.DATABASE_URL ? parseSqliteUrl(cfg.DATABASE_URL) : localDbPath(home),
+      pid: lockHeld ? pid : null,
+      service_type: svc?.service_type || 'none',
+      service_path: svc?.service_path ?? null,
+      service_loaded: Boolean(svc?.loaded),
+    };
+  }
+  if (modes.hasDocker) {
+    const dotenv = parseEnvFile(path.join(root, '.env')) || {};
+    const port = Number(dotenv.BOARD_PORT || 8080);
+    const url = String(dotenv.BOARD_PUBLIC_URL || `http://127.0.0.1:${port}`).replace(/\/+$/, '');
+    const health = await probeHealth(port, 1200);
+    return {
+      mode: 'docker-postgres',
+      running: health.ok,
+      healthy: health.ok,
+      url,
+      port,
+    };
+  }
+  return {
+    mode: 'none',
+    running: false,
+    healthy: false,
+    url: null,
+    port: null,
+  };
+}
+
+export async function localDoctorCheck({ home } = {}) {
+  const lines = [];
+  let bad = 0;
+  const envFile = localEnvPath(home);
+  if (!fs.existsSync(envFile)) {
+    lines.push({ level: 'FAIL', text: `${envFile} does not exist` });
+    return { ok: false, lines };
+  }
+  const st = fs.lstatSync(envFile);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    lines.push({ level: 'FAIL', text: `${envFile} must be a regular file` });
+    bad += 1;
+  } else if ((st.mode & 0o077) !== 0) {
+    lines.push({ level: 'FAIL', text: `${envFile} permissions are too open (run: chmod 600 ${envFile})` });
+    bad += 1;
+  } else {
+    lines.push({ level: 'ok', text: `${envFile} exists (mode 0600)` });
+  }
+
+  const cfg = readLocalEnv(home) || {};
+  const required = ['DATABASE_URL', 'BOARD_ADMIN_KEY', 'BOARD_PORT', 'BOARD_PUBLIC_URL'];
+  const missing = required.filter((k) => !cfg[k]);
+  if (missing.length) {
+    lines.push({ level: 'FAIL', text: `local.env missing required keys: ${missing.join(', ')}` });
+    bad += 1;
+  }
+
+  const dbPath = cfg.DATABASE_URL ? parseSqliteUrl(cfg.DATABASE_URL) : localDbPath(home);
+  if (fs.existsSync(dbPath)) {
+    try {
+      const check = openSqliteDbForHealthCheck(dbPath);
+      if (check.ok) {
+        lines.push({ level: 'ok', text: `SQLite database healthy (${dbPath}, schema v${check.userVersion})` });
+      } else {
+        lines.push({ level: 'FAIL', text: `SQLite quick_check failed for ${dbPath}` });
+        bad += 1;
+      }
+    } catch (e) {
+      lines.push({ level: 'FAIL', text: `SQLite health check failed: ${e.message}` });
+      bad += 1;
+    }
+  } else {
+    lines.push({ level: 'info', text: `SQLite database not created yet (${dbPath}): ./bin/board up` });
+  }
+
+  const port = Number(cfg.BOARD_PORT || 8080);
+  const lockHeld = probeLocalServerLock(localLockPath(home)).held;
+  const health = await probeHealth(port, 1200);
+  if (health.ok) {
+    lines.push({ level: 'ok', text: `local server is running and healthy on 127.0.0.1:${port}` });
+  } else if (lockHeld) {
+    lines.push({ level: 'FAIL', text: `local server lock is held but 127.0.0.1:${port}/healthz is not healthy` });
+    bad += 1;
+  } else if (await isPortBusy(port)) {
+    lines.push({ level: 'FAIL', text: `port ${port} on 127.0.0.1 is taken by another program` });
+    bad += 1;
+  } else {
+    lines.push({ level: 'info', text: `local server is stopped (port ${port} is free; start with ./bin/board up)` });
+  }
+
+  return { ok: bad === 0, lines };
+}
+
+export function cleanupLocalFiles({ home, env = process.env } = {}) {
+  const lockPath = localLockPath(home);
+  if (probeLocalServerLock(lockPath).held) {
+    return { ok: false, note: `local server lock (${lockPath}) is still held; refusing to delete local files` };
+  }
+  const svc = readServerService(home);
+  if (svc?.service_path && isKnownServerServicePath(svc.service_path)) {
+    try { fs.unlinkSync(svc.service_path); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  }
+
+  const cfg = readLocalEnv(home);
+  const dbPath = cfg?.DATABASE_URL ? parseSqliteUrl(cfg.DATABASE_URL) : localDbPath(home);
+  let trashedTo = null;
+  if (fs.existsSync(dbPath)) {
+    const homeDir = env.HOME || os.homedir();
+    const trashDir = path.join(homeDir, '.Trash');
+    let moved = false;
+    try {
+      if (fs.existsSync(trashDir) && fs.lstatSync(trashDir).isDirectory()) {
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const dest = path.join(trashDir, `openboard-board-${stamp}-${crypto.randomBytes(3).toString('hex')}.db`);
+        fs.renameSync(dbPath, dest);
+        trashedTo = dest;
+        moved = true;
+      }
+    } catch {
+      moved = false;
+    }
+    if (!moved) {
+      fs.unlinkSync(dbPath);
+    }
+  }
+
+  const files = [
+    `${dbPath}-wal`,
+    `${dbPath}-shm`,
+    lockPath,
+    `${lockPath}-wal`,
+    `${lockPath}-shm`,
+    serverPidPath(home),
+    serverLogPath(home),
+    `${serverLogPath(home)}.1`,
+    serverServicePath(home),
+    localEnvPath(home),
+  ];
+  for (const f of files) {
+    try { fs.unlinkSync(f); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  }
+  return { ok: true, trashedTo };
+}

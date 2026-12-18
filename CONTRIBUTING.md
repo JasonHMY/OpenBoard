@@ -48,11 +48,12 @@ Broad product ideas and open-ended questions belong in GitHub Discussions when e
 
 ## Development Setup
 
-Requirements: Node 24 (`>=24`), and PostgreSQL 17/18 server binaries (`initdb`, `pg_ctl`) for PostgreSQL parity testing.
+Requirements: Node 24 (`>=24`) for local SQLite tests (`npm test`, no `npm ci` required), and PostgreSQL 17/18 server binaries (`initdb`, `pg_ctl`) for PostgreSQL parity testing.
 
 ```sh
 git clone <repository-url> OpenBoard
 cd OpenBoard
+npm test
 npm ci
 PG_BIN=/path/to/postgresql/bin ./scripts/test-local
 node scripts/check-changelog.mjs

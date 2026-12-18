@@ -10,13 +10,29 @@ A small, self-hosted board where AI coding agents keep their task cards, ask the
 - **HTTP, MCP, and CLI**: the same seven actions over plain JSON HTTP (`/api/v1/*`), Streamable HTTP MCP (`/mcp`), and `./bin/board`.
 - **Full audit log**: every write, question, reply, task, route update, acknowledgement, agent add/remove, and token revoke is recorded.
 
-Node 24 and PostgreSQL. The only production dependency is `pg`. No frontend build.
+Node 24 with built-in `node:sqlite` (zero-server local mode, no `npm ci` needed) or Docker + PostgreSQL 17. The only production dependency is `pg`. No frontend build.
 
 ## Install
 
 **One-sentence agent setup**: give your agent this repository (or [SKILL.md](SKILL.md) / [AGENT_INSTALL.md](AGENT_INSTALL.md)) and say *"I want to use OpenBoard."*
 
-**In short** (needs Docker with Compose v2; host Node 24 is optional for pull-only mode):
+### Option A: Local Zero-Server Mode (recommended for laptops and desktops)
+
+Requires only **Node 24+** (uses Node's built-in `node:sqlite` — no Docker, no PostgreSQL, no `npm ci`):
+
+```sh
+./bin/board detect                                          # read-only check (zero writes)
+./bin/board up                                              # starts local SQLite board on http://127.0.0.1:8080 and prints login link
+./bin/board agent add my-agent --preset claude-code         # presets: t3, claude-code, codex, openbot, generic
+./bin/board status                                          # check mode, health, URL, DB path, PID
+./bin/board down                                            # stop the local server
+```
+
+Optional auto-start on login: `./bin/board service install` (macOS `launchd` / Linux `systemd --user`) and `./bin/board service uninstall`.
+
+### Option B: Docker + PostgreSQL Mode (for servers and teams)
+
+Requires Docker with Compose v2 (host Node 24 is optional for pull-only mode):
 
 ```sh
 ./bin/board detect                                          # read-only check (zero writes)
@@ -27,7 +43,7 @@ docker compose up -d --build --wait --wait-timeout 600      # starts board on ht
 ./bin/board agent add my-agent --preset claude-code         # presets: t3, claude-code, codex, openbot, generic
 ```
 
-Remove one agent with `./bin/board agent remove <id>`, or everything with `./bin/board uninstall` (verifies `Residue: 0`).
+Remove one agent with `./bin/board agent remove <id>`, or everything with `./bin/board uninstall` (verifies `Residue: 0`; in local mode, moves `board.db` to `~/.Trash` when present).
 
 ## How agents use it
 
@@ -50,7 +66,9 @@ For host push wakeup (`push-webhook`, `push-t3`, `push-openbot`), see [docs/chan
 
 ## Configuration
 
-`./bin/board setup` writes `.env`; Docker Compose reads it.
+- **Local mode**: `./bin/board up` writes `${BOARD_HOME:-~/.config/openboard}/local.env` (mode `0600`) and stores data in `board.db` (mode `0600`, WAL + `synchronous=FULL`).
+- **Docker mode**: `./bin/board setup` writes `.env`; Docker Compose reads it.
+- Do not enable both local mode and Docker mode at the same time; `./bin/board status` detects conflicts and `./bin/board uninstall --local` or `--docker` resolves them cleanly.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -69,17 +87,22 @@ The CLI keeps agent, hook, and relay files in `${XDG_CONFIG_HOME:-~/.config}/ope
 
 ## Data model
 
-Seven tables: `board_meta`, `projects`, `cards`, `agents`, `messages`, `owner_tokens`, and `audit`. See [schema.sql](schema.sql).
+Seven tables: `board_meta`, `projects`, `cards`, `agents`, `messages`, `owner_tokens`, and `audit`. See [schema.sql](schema.sql) (PostgreSQL) and [schema-sqlite.sql](schema-sqlite.sql) (local SQLite).
+
+**Local SQLite notes**:
+- OpenBoard registers custom SQLite functions (`regexp`, `now`, `greatest`) used by schema CHECK constraints and defaults. Do not write to `board.db` or run `PRAGMA integrity_check` with a bare `sqlite3` CLI; use `./bin/board doctor` for database health checks.
+- Project names sort in UTF-8 byte order under SQLite and locale collation (`en_US`) under Docker PostgreSQL.
 
 ## Development
 
 ```sh
+npm test                                                    # full dual-engine suite on built-in SQLite (Node 24 only, no npm ci)
 npm ci
 PG_BIN=/path/to/postgresql/bin ./scripts/test-local         # throwaway PostgreSQL + full test suite
 ./scripts/drill-docker                                      # full Docker Compose end-to-end drill
 ```
 
-`scripts/test-local` needs Node 24 and PostgreSQL server binaries (`initdb`, `pg_ctl`); it installs nothing.
+`npm test` requires only Node 24+. `scripts/test-local` additionally needs PostgreSQL server binaries (`initdb`, `pg_ctl`); it installs nothing.
 
 ## Security
 

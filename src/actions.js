@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { audit, tx } from './db.js';
+import { audit, isSqlite, tx } from './db.js';
 import { formatWireId, formatWireIdStr, parsePgBigInt } from './ids.js';
 
 // The seven agent actions. HTTP (src/agent-http.js) and MCP (src/mcp.js) both go through runAction().
@@ -251,11 +251,14 @@ async function listCards({ pool, agent, baseKey }, input) {
   }
   if (!projects.length) return { cards: [] };
   const names = new Map(projects.map((p) => [String(p.id), p.name]));
+  const ids = projects.map((p) => p.id);
+  const inPlaceholders = ids.map((_, i) => `cast($${i + 1} as bigint)`).join(', ');
+  const stateParam = ids.length + 1;
   const { rows } = await pool.query(
     `select project_id, key, title, state, holder, version, created_at, updated_at, updated_by from cards
-     where project_id = any($1::bigint[]) and ($2::text is null or state = $2)
+     where project_id in (${inPlaceholders}) and (cast($${stateParam} as text) is null or state = $${stateParam})
      order by updated_at desc, id desc limit 500`,
-    [projects.map((p) => p.id), state ?? null],
+    [...ids, state ?? null],
   );
   return { cards: rows.map((r) => cardOut(baseKey, names.get(String(r.project_id)), r)) };
 }
@@ -599,27 +602,59 @@ async function fetchReplies({ pool, agent }, input) {
     );
     if (!agRes.rows.length) throw new Revoked('agent revoked');
     const meta = await c.query('select instance_id from board_meta where id = 1');
-    const res = await c.query(
-      `with picked as (
-         select id from messages
+    let res;
+    if (isSqlite(c)) {
+      const picked = await c.query(
+        `select id from messages
          where agent_id = $1 and kind in ('reply', 'task')
            and acked_at is null and withdrawn_at is null and cancelled_at is null and superseded_by is null
-           and id > $2::bigint
-         order by id limit $3
-         for update
-       ), marked as (
-         update messages m set fetched_at = coalesce(m.fetched_at, now())
-         from picked
-         where m.id = picked.id
-           and m.acked_at is null and m.withdrawn_at is null and m.cancelled_at is null and m.superseded_by is null
-         returning m.*
-       )
-       select r.id, r.kind, r.question_id, q.body as question, p.name as project, r.card_key, r.reply_kind, r.body,
-              r.created_at, r.fetched_at
-       from marked r left join messages q on q.id = r.question_id join projects p on p.id = r.project_id
-       order by r.id`,
-      [agent.id, after, limit],
-    );
+           and id > cast($2 as bigint)
+         order by id limit $3`,
+        [agent.id, after, limit],
+      );
+      if (!picked.rows.length) {
+        res = { rows: [] };
+      } else {
+        const pickedIds = picked.rows.map((r) => r.id);
+        const ph = pickedIds.map((_, i) => `cast($${i + 1} as bigint)`).join(', ');
+        await c.query(
+          `update messages set fetched_at = coalesce(fetched_at, now())
+           where id in (${ph})
+             and acked_at is null and withdrawn_at is null and cancelled_at is null and superseded_by is null`,
+          pickedIds,
+        );
+        res = await c.query(
+          `select r.id, r.kind, r.question_id, q.body as question, p.name as project, r.card_key, r.reply_kind, r.body,
+                  r.created_at, r.fetched_at
+           from messages r left join messages q on q.id = r.question_id join projects p on p.id = r.project_id
+           where r.id in (${ph})
+           order by r.id`,
+          pickedIds,
+        );
+      }
+    } else {
+      res = await c.query(
+        `with picked as (
+           select id from messages
+           where agent_id = $1 and kind in ('reply', 'task')
+             and acked_at is null and withdrawn_at is null and cancelled_at is null and superseded_by is null
+             and id > cast($2 as bigint)
+           order by id limit $3
+           for update
+         ), marked as (
+           update messages m set fetched_at = coalesce(m.fetched_at, now())
+           from picked
+           where m.id = picked.id
+             and m.acked_at is null and m.withdrawn_at is null and m.cancelled_at is null and m.superseded_by is null
+           returning m.*
+         )
+         select r.id, r.kind, r.question_id, q.body as question, p.name as project, r.card_key, r.reply_kind, r.body,
+                r.created_at, r.fetched_at
+         from marked r left join messages q on q.id = r.question_id join projects p on p.id = r.project_id
+         order by r.id`,
+        [agent.id, after, limit],
+      );
+    }
     return {
       rows: res.rows,
       instanceId: meta.rows[0]?.instance_id ?? null,
@@ -689,7 +724,7 @@ async function ackReplies({ pool, agent }, input) {
     for (const r of ordered) {
       const updated = await c.query(
         `update messages set acked_at = now(), fetched_at = coalesce(fetched_at, now()), receipt = $3, refusal = $4
-         where id = $1::bigint and agent_id = $2 and kind in ('reply', 'task')
+         where id = cast($1 as bigint) and agent_id = $2 and kind in ('reply', 'task')
            and acked_at is null and withdrawn_at is null and cancelled_at is null and superseded_by is null
          returning id, receipt`,
         [r.idStr, agent.id, r.status, r.refusal],
@@ -706,7 +741,7 @@ async function ackReplies({ pool, agent }, input) {
       }
       const known = await c.query(
         `select receipt, withdrawn_at, cancelled_at, superseded_by from messages
-         where id = $1::bigint and agent_id = $2 and kind in ('reply', 'task')`,
+         where id = cast($1 as bigint) and agent_id = $2 and kind in ('reply', 'task')`,
         [r.idStr, agent.id],
       );
       const row = known.rows[0];

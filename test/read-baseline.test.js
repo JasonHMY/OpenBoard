@@ -14,15 +14,15 @@ describe('Batch 2A-2: v2-read-baseline compatible read & rollback safety', () =>
     const { rows: [proj] } = await board.pool.query("select id from projects where name = 'app'");
     const { rows: [card] } = await board.pool.query(
       `insert into cards (project_id, key, title, state, body, holder, version, ask, suggest, options, updated_by)
-       values ($1, 'c-you', 'Need sign-off', 'you', 'Details', 'agent-a', 1, 'Deploy now?', 'Yes', '["Approve","Wait"]'::jsonb, 'agent:agent-a')
+       values ($1, 'c-you', 'Need sign-off', 'you', 'Details', 'agent-a', 1, 'Deploy now?', 'Yes', $2, 'agent:agent-a')
        returning id`,
-      [proj.id],
+      [proj.id, JSON.stringify(['Approve', 'Wait'])],
     );
     const { rows: [q] } = await board.pool.query(
       `insert into messages (kind, source, card_id, agent_id, project_id, card_key, body, suggest, options)
-       values ('question', 'card_you', $1, 'agent-a', $2, 'c-you', 'Deploy now?', 'Yes', '["Approve","Wait"]'::jsonb)
+       values ('question', 'card_you', $1, 'agent-a', $2, 'c-you', 'Deploy now?', 'Yes', $3)
        returning id`,
-      [card.id, proj.id],
+      [card.id, proj.id, JSON.stringify(['Approve', 'Wait'])],
     );
 
     const read1 = await board.act(tokA, 'read_card', { project: 'app', key: 'c-you' });

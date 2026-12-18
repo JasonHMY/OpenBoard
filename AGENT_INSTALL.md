@@ -8,7 +8,7 @@ See [SKILL.md](SKILL.md) for the compact skill version of this guide.
 
 What you will have at the end:
 
-- OpenBoard (web page plus HTTP/MCP API) running in Docker, reachable only from this machine at `http://127.0.0.1:8080`;
+- OpenBoard (web page plus HTTP/MCP API) running either locally via Node 24 built-in SQLite (no Docker needed) or in Docker + PostgreSQL, reachable only from this machine at `http://127.0.0.1:8080`;
 - a one-time login link for your user (the owner);
 - your own agent registration: a `0600` token file only you read, and a short block of instructions in your instruction file;
 - a verified test card you wrote and read back;
@@ -32,41 +32,48 @@ cd OpenBoard
 - Success: `ls AGENT_INSTALL.md SKILL.md bin/board docker-compose.yml` lists all four.
 - Exit code: `0`.
 
-## 1. Detect the environment and check prerequisites
+## 1. Detect the environment
 
 ```sh
 ./bin/board detect --json
+```
+
+- `detect --json` is strictly read-only (creates zero files/directories) and works with or without Node 24. Note `recommended_mode` (`local` or `docker`), `local_sqlite_supported`, `recommended_preset` (`t3`, `claude-code`, `codex`, `openbot`, or `generic`), and `host_relay_supported`.
+
+## 2. Start the board and get the owner's login link
+
+### Path A: Local Zero-Server Mode (`recommended_mode: "local"`, Node 24+, no Docker, no `npm ci`)
+
+```sh
+./bin/board up
 ./bin/board doctor
 ```
 
-- `detect --json` is strictly read-only (creates zero files/directories) and works with or without Node 24. Note `recommended_preset` (`t3`, `claude-code`, `codex`, `openbot`, or `generic`) and `host_relay_supported`.
-- `doctor` checks Docker, Compose v2, and whether port `8080` is free. Lines starting `info` are not problems.
-- Exit code: `0`. Any `FAIL` line from `doctor` gives `1`.
-- If port `8080` is taken, pick a free port (for example `18080`) and pass `--port 18080` in step 2.
+Use `./bin/board up --port 18080` if port `8080` is taken.
 
-## 2. Configure and start the board
+- `up` writes `${BOARD_HOME:-~/.config/openboard}/local.env` and `board.db` (mode `0600`), starts the local server on `127.0.0.1:<port>`, ensures project `general` exists, and prints a one-time login link like `http://127.0.0.1:8080/login#t=wbl_...`. Exit code: `0`.
+- `doctor` confirms `ok    local server is running and healthy on 127.0.0.1:<port>` and checks SQLite health via OpenBoard's own opener (do not write to `board.db` directly with a bare `sqlite3` CLI). Exit code: `0`.
+- Give that login link to your user. It works once and expires after 15 minutes. Do not open it yourself. Regenerate anytime with `./bin/board login-link`.
+- Optional auto-start on login: `./bin/board service install`.
+
+### Path B: Docker + PostgreSQL Mode (`recommended_mode: "docker"`)
 
 ```sh
+./bin/board doctor
 ./bin/board setup
 docker compose up -d --build --wait --wait-timeout 600
+./bin/board doctor
+./bin/board init
 ```
 
-Use `./bin/board setup --port 18080` instead if step 1 said port `8080` is taken.
+Use `./bin/board setup --port 18080` instead if `doctor` said port `8080` is taken.
 
 - `setup` writes `.env` (mode `600`) with a random database password and admin key. Success: prints `Wrote .../.env` (or `Kept the existing .../.env` on rerun). Exit code: `0`.
 - `docker compose up` builds the app image and starts `app` and `db`. Success: `docker compose ps` shows both as `running (healthy)`. Exit code: `0`.
 - Run `./bin/board doctor` again. Success: `ok    the board is running and healthy on 127.0.0.1:<port>`. Exit code: `0`.
+- `./bin/board init` prints `Project general created.` and the one-time owner login link. Give that link to your user without opening it yourself.
 
-## 3. Create the owner's login link
-
-```sh
-./bin/board init
-```
-
-- Success: prints `Project general created.` and a one-time link like `http://127.0.0.1:8080/login#t=wbl_...`. Exit code: `0`.
-- Give that link to your user. It works once and expires after 15 minutes. Do not open it yourself. Regenerate anytime with `./bin/board login-link`.
-
-## 4. Register yourself
+## 3. Register yourself
 
 Pick an id (`2-48` characters, lowercase letters, digits, single dashes; ids are never reused). Use `--preset` from step 1 (`t3`, `claude-code`, `codex`, `openbot`, or `generic`), or pass `--kind` and `--entry` explicitly:
 
@@ -79,7 +86,7 @@ Pick an id (`2-48` characters, lowercase letters, digits, single dashes; ids are
 - Success: prints `Agent <your-id> added.`, a token fingerprint (never the full token), token path (`-rw-------`), instruction path, and uninstall command. Exit code: `0`.
 - If this step stops halfway, run the `agent remove` command it prints, then try again with a new id.
 
-## 5. Write a test card and read it back
+## 4. Write a test card and read it back
 
 ```sh
 ./bin/board --as <your-id> card write general install-check --base new \
@@ -90,14 +97,14 @@ Pick an id (`2-48` characters, lowercase letters, digits, single dashes; ids are
 - Success: the first prints JSON with `"status": "adopted"` and `"version": 1`; the second prints the card with `"title": "Install check"`. Exit code: `0` for both.
 - To update a card later, pass the `write_base` you read as `--base`. A refusal with `"why": "stale-base"` (exit code `1`) means someone changed it first: read again, merge, retry.
 
-## 6. Optional host push wakeup
+## 5. Optional host push wakeup
 
 `pull` is the default and needs no extra setup. If your machine has host Node 24 (`"host_relay_supported": true` from `detect --json`) and your user wants automatic wakeup, follow [docs/channels.md](docs/channels.md).
 
 - `pull` and `push-webhook` are automatically verified end-to-end by the test suite.
 - `push-t3` and `push-openbot` require local host helper commands and an explicit non-empty `--destinations` allowlist.
 
-## 7. Hand over the uninstall commands
+## 6. Hand over the uninstall commands
 
 Tell your user these commands:
 
@@ -142,8 +149,9 @@ The same actions are available over HTTP (`POST /api/v1/<action>`) and MCP (`/mc
 
 ## Troubleshooting
 
-- `docker: permission denied` or `Cannot connect to the Docker daemon`: Docker is not usable by this user. Ask your user.
-- `port ... is in use`: run `./bin/board setup --port <free port>` before the first `docker compose up`.
-- `Cannot reach the board at ...` (exit `2`): check `docker compose ps` and `docker compose logs app --tail 50`.
+- `docker: permission denied` or `Cannot connect to the Docker daemon`: Docker is not usable by this user (if Node 24+ is installed, you can use `./bin/board up` local mode instead without Docker).
+- `port ... is in use`: run `./bin/board up --port <free port>` (local mode) or `./bin/board setup --port <free port>` (Docker mode).
+- `Cannot reach the board at ...` (exit `2`): check `./bin/board status`, `${BOARD_HOME:-~/.config/openboard}/server.log` (local mode), or `docker compose ps` and `docker compose logs app --tail 50` (Docker mode).
+- `Mode conflict`: both `local.env` and Docker `.env`/`install.env` exist; run `./bin/board uninstall --local` or `./bin/board uninstall --docker`.
 - `... changed since install; not removed (use --force)`: someone edited a managed block or hook entry. Inspect the file, then rerun with `--force` if it can go.
 - `could not stop the shared relay`: stop the running relay process (`./bin/board relay stop`), then rerun `agent remove` or `uninstall` (`--force` never skips stopping an active relay).

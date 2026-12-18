@@ -200,7 +200,7 @@ describe('Batch 2B: cards v2 fields, card_you lifecycle, permissions & anti-leak
     assert.ok([200, 409].includes(results[1].status));
   });
 
-  test('rollback drill: v2-read-baseline (f015c0a) reads all 2B cards, blocks all 4 writes onto you cards, answers cleanly, and re-upgrades with zero loss', async (t) => {
+  test('rollback drill: v2-read-baseline (f015c0a) reads all 2B cards, blocks all 4 writes onto you cards, answers cleanly, and re-upgrades with zero loss', { skip: !process.env.WBCORE_TEST_PG ? 'PostgreSQL-only historical rollback drill' : false }, async (t) => {
     const board2b = await startBoard();
     await board2b.project('app');
     const tokA = await board2b.addAgent('agent-a');

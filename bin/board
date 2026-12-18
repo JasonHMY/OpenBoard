@@ -31,16 +31,25 @@ have_node24() {
   command -v node >/dev/null 2>&1 &&
     node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' >/dev/null 2>&1
 }
+have_node24_sqlite() {
+  have_node24 && node -e 'import("node:sqlite").then(() => process.exit(0), () => process.exit(1))' >/dev/null 2>&1
+}
+has_local_mode() { [[ -n $board_home && -f $board_home/local.env ]]; }
+has_docker_mode() { [[ ( -n $board_home && -f $board_home/install.env ) || -f $root/.env ]]; }
+has_mode_conflict() { has_local_mode && has_docker_mode; }
 rootless() { "$docker_bin" info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; }
 random_secret() { head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n'; }
 port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 install_value() { if [[ -f $board_home/install.env ]]; then sed -n "s/^$1=//p" "$board_home/install.env" | tail -n 1; fi; }
 
-# Detects any pre-rename workboard-core install so setup, doctor, and uninstall fail closed
+# Detects any pre-rename workboard-core install so setup, up, doctor, and uninstall fail closed
 # rather than silently starting an empty database or deleting untracked files.
+# Pass --local for local SQLite commands: still checks legacy files and reachable Docker resources,
+# but does not require Docker CLI or a running Docker daemon.
 # Exit codes: 0 = legacy found (prints detail), 1 = confirmed none, 2 = Docker query failed (prints reason).
 legacy_install_check() {
-  local legacy_home='' legacy_svc found=''
+  local local_mode=0 legacy_home='' legacy_svc found=''
+  if [[ ${1:-} == --local ]]; then local_mode=1; fi
   if [[ -n ${HOME:-} || -n ${XDG_CONFIG_HOME:-} ]]; then
     legacy_home=${XDG_CONFIG_HOME:-${HOME:-}/.config}/$legacy_project
   fi
@@ -60,10 +69,15 @@ legacy_install_check() {
   fi
   if [[ $project != "$legacy_project" ]]; then
     if ! have_docker; then
+      if ((local_mode == 1)); then return 1; fi
       say "Docker CLI ($docker_bin) is not available; cannot verify whether legacy $legacy_project containers or volume $legacy_volume exist"
       return 2
     fi
     if ! found=$("$docker_bin" ps -aq --filter "label=com.docker.compose.project=$legacy_project" 2>/dev/null); then
+      if ((local_mode == 1)); then
+        printf 'board: warning: Docker daemon is unreachable; skipping legacy Docker check for local mode\n' >&2
+        return 1
+      fi
       say "Docker daemon query failed while checking legacy $legacy_project containers"
       return 2
     fi
@@ -72,6 +86,10 @@ legacy_install_check() {
       return 0
     fi
     if ! found=$("$docker_bin" volume ls -q --filter "name=^${legacy_volume}$" 2>/dev/null); then
+      if ((local_mode == 1)); then
+        printf 'board: warning: Docker daemon is unreachable; skipping legacy Docker volume check for local mode\n' >&2
+        return 1
+      fi
       say "Docker daemon query failed while checking legacy volume $legacy_volume"
       return 2
     fi
@@ -80,6 +98,10 @@ legacy_install_check() {
       return 0
     fi
     if ! found=$("$docker_bin" volume ls -q --filter "label=com.docker.compose.project=$legacy_project" 2>/dev/null); then
+      if ((local_mode == 1)); then
+        printf 'board: warning: Docker daemon is unreachable; skipping legacy Docker volume check for local mode\n' >&2
+        return 1
+      fi
       say "Docker daemon query failed while checking legacy $legacy_project volumes"
       return 2
     fi
@@ -153,6 +175,9 @@ cmd_setup() {
   [[ $url =~ ^https?://[^[:space:]]+$ ]] || die '--public-url must start with http:// or https://'
   local other env_created=no legacy='' legacy_rc=0 existing_root=''
   [[ $root != *$'\n'* ]] || die 'checkout path must not contain a newline'
+  if has_local_mode; then
+    die "local SQLite mode is already configured at $board_home/local.env. Run ./bin/board uninstall --local first, or keep using ./bin/board up."
+  fi
   legacy=$(legacy_install_check) || legacy_rc=$?
   if ((legacy_rc == 0)); then
     die "found a pre-rename $legacy_project install ($legacy). Migrate or uninstall it before running OpenBoard setup so existing data and agents are not orphaned."
@@ -245,7 +270,7 @@ cmd_detect() {
     1) [[ $1 == --json ]] && want_json=1 || die 'usage: board detect [--json]' ;;
     *) die 'usage: board detect [--json]' ;;
   esac
-  local has_docker=false has_compose=false has_node24=false node_ver=''
+  local has_docker=false has_compose=false has_node24=false has_local_sqlite=false node_ver=''
   if have_docker && "$docker_bin" version --format '{{.Server.Version}}' >/dev/null 2>&1; then
     has_docker=true
   fi
@@ -254,7 +279,37 @@ cmd_detect() {
   fi
   if command -v node >/dev/null 2>&1; then
     node_ver=$(node --version 2>/dev/null | tr -d '\r\n' || true)
-    if have_node24; then has_node24=true; fi
+    if have_node24; then
+      has_node24=true
+      if have_node24_sqlite; then has_local_sqlite=true; fi
+    fi
+  fi
+
+  local detect_home='' detected_mode=none recommended_mode=none has_local_cfg=0 has_docker_cfg=0
+  if [[ -n ${BOARD_HOME:-} ]]; then
+    detect_home=$BOARD_HOME
+  elif [[ -n ${XDG_CONFIG_HOME:-} ]]; then
+    detect_home=$XDG_CONFIG_HOME/openboard
+  elif [[ -n ${HOME:-} ]]; then
+    detect_home=$HOME/.config/openboard
+  fi
+  if [[ -n $detect_home && -f $detect_home/local.env ]]; then has_local_cfg=1; fi
+  if [[ ( -n $detect_home && -f $detect_home/install.env ) || -f $root/.env ]]; then has_docker_cfg=1; fi
+  if ((has_local_cfg == 1 && has_docker_cfg == 1)); then
+    detected_mode=conflict
+  elif ((has_local_cfg == 1)); then
+    detected_mode=local
+  elif ((has_docker_cfg == 1)); then
+    detected_mode=docker
+  fi
+  if [[ $detected_mode == docker ]]; then
+    recommended_mode=docker
+  elif [[ $detected_mode == local ]]; then
+    recommended_mode=local
+  elif [[ $has_local_sqlite == true ]]; then
+    recommended_mode=local
+  elif [[ $has_docker == true && $has_compose == true ]]; then
+    recommended_mode=docker
   fi
 
   local apps_dir=${BOARD_DETECT_APPS_DIR:-/Applications}
@@ -294,6 +349,9 @@ cmd_detect() {
     printf '  "compose": %s,\n' "$has_compose"
     printf '  "node24": %s,\n' "$has_node24"
     printf '  "node_version": %s,\n' "$node_ver_json"
+    printf '  "local_sqlite_supported": %s,\n' "$has_local_sqlite"
+    printf '  "detected_mode": %s,\n' "$(json_str "$detected_mode")"
+    printf '  "recommended_mode": %s,\n' "$(json_str "$recommended_mode")"
     printf '  "host_relay_supported": %s,\n' "$has_node24"
     printf '  "clients": [%s],\n' "$clients_json"
     printf '  "recommended_preset": %s,\n' "$(json_str "$preset")"
@@ -306,6 +364,9 @@ cmd_detect() {
   say "docker: $has_docker"
   say "compose: $has_compose"
   say "node24: $has_node24${node_ver:+ ($node_ver)}"
+  say "local sqlite: $has_local_sqlite"
+  say "detected mode: $detected_mode"
+  say "recommended mode: $recommended_mode"
   say "host push relay: $(if [[ $has_node24 == true ]]; then printf available; else printf 'needs host Node 24 (pull works via Docker)'; fi)"
   if [[ -n $clients_list ]]; then
     say "clients: $clients_list"
@@ -316,8 +377,42 @@ cmd_detect() {
   say "recommended channel: $channel"
 }
 
+cmd_up() {
+  have_node24_sqlite || die 'local mode requires Node 24+ with built-in node:sqlite'
+  if has_docker_mode; then
+    die "Docker mode settings already exist ($root/.env or $board_home/install.env). Run ./bin/board uninstall --docker first, or keep using Docker mode."
+  fi
+  local legacy='' legacy_rc=0
+  legacy=$(legacy_install_check --local) || legacy_rc=$?
+  if ((legacy_rc == 0)); then
+    die "found a pre-rename $legacy_project install ($legacy). Migrate or uninstall it before running OpenBoard local mode so existing data and agents are not orphaned."
+  fi
+  run_cli_host up "$@"
+}
+
 cmd_doctor_env() {
   local bad=0 port version legacy='' legacy_rc=0
+  if has_mode_conflict; then
+    say "FAIL  mode conflict: both local SQLite ($board_home/local.env) and Docker settings exist; run ./bin/board uninstall --local or ./bin/board uninstall --docker"
+    return 1
+  fi
+  if has_local_mode; then
+    legacy=$(legacy_install_check --local) || legacy_rc=$?
+    if ((legacy_rc == 0)); then
+      say "FAIL  pre-rename $legacy_project install detected ($legacy); migrate or uninstall it before switching to OpenBoard"
+      bad=1
+    fi
+    if have_node24_sqlite; then
+      say "ok    Node $(node --version) with built-in node:sqlite (local mode)"
+    else
+      say 'FAIL  Node 24+ with built-in node:sqlite is required for local mode'
+      bad=1
+    fi
+    if ((bad == 0)) || have_node24_sqlite; then
+      if ! run_cli_host _local-doctor; then bad=1; fi
+    fi
+    return "$bad"
+  fi
   legacy=$(legacy_install_check) || legacy_rc=$?
   if ((legacy_rc == 0)); then
     say "FAIL  pre-rename $legacy_project install detected ($legacy); migrate or uninstall it before switching to OpenBoard"
@@ -363,10 +458,13 @@ cmd_doctor_env() {
 }
 
 # Machine-wide check after uninstall. $1: images that were present before the install (space separated) or
-# "unknown"; $2: "no" when .env was there before setup and so is not the install's to remove.
+# "unknown"; $2: "no" when .env was there before setup and so is not the install's to remove;
+# $3: mode ("docker" or "local", default "docker").
 residue_check() {
-  local before=${1-unknown} env_created=${2:-yes} hits=0 n img dir found
-  if have_docker; then
+  local before=${1-unknown} env_created=${2:-yes} mode=${3:-docker} hits=0 n img dir found
+  if [[ $mode == local ]]; then
+    say '   docker: not used in local mode'
+  elif have_docker; then
     n=$("$docker_bin" ps -aq --filter "label=com.docker.compose.project=$project" | wc -l | tr -d ' ')
     say "   containers: $n"; hits=$((hits + n))
     n=$("$docker_bin" volume ls -q --filter "label=com.docker.compose.project=$project" | wc -l | tr -d ' ')
@@ -392,9 +490,11 @@ residue_check() {
   local svc_file
   for svc_file in \
     "${BOARD_SERVICE_DIR:-$HOME/Library/LaunchAgents}/io.openboard.relay.plist" \
-    "${BOARD_SERVICE_DIR:-$HOME/.config/systemd/user}/openboard-relay.service"; do
+    "${BOARD_SERVICE_DIR:-$HOME/.config/systemd/user}/openboard-relay.service" \
+    "${BOARD_SERVICE_DIR:-$HOME/Library/LaunchAgents}/io.openboard.server.plist" \
+    "${BOARD_SERVICE_DIR:-$HOME/.config/systemd/user}/openboard-server.service"; do
     if [[ -e $svc_file ]]; then
-      say "   relay service $svc_file: present"
+      say "   service $svc_file: present"
       hits=$((hits + 1))
     fi
   done
@@ -421,13 +521,45 @@ residue_check() {
   ((hits == 0))
 }
 
-cmd_uninstall() {
-  if [[ ${1:-} == --check ]]; then
-    say 'Residue check:'
-    residue_check unknown
-    return
+cmd_uninstall_local() {
+  local force=${1:-0} legacy='' legacy_rc=0
+  local force_args=()
+  if ((force == 1)); then force_args=(--force); fi
+  have_node24_sqlite || die 'uninstalling local SQLite mode requires Node 24+ with built-in node:sqlite'
+  legacy=$(legacy_install_check --local) || legacy_rc=$?
+  if ((legacy_rc == 0)); then
+    die "found a pre-rename $legacy_project install ($legacy). Aborting uninstall before touching local.env, agents, relay, or database (--force cannot override legacy migration protection)."
   fi
-  [[ $# == 0 || ${1:-} == --force ]] || die 'usage: board uninstall [--check] [--force]'
+  say '0. Stop shared relay service (if running)'
+  if has_relay_artifacts; then
+    run_cli_host _stop-relay || die 'could not stop the shared relay; aborting uninstall before touching any agent or local files (--force cannot skip stopping a running relay).'
+  else
+    say '   none'
+  fi
+  say '1. Stop local OpenBoard server and background service'
+  run_cli_host _stop-local ${force_args[@]+"${force_args[@]}"} || die 'could not stop the local OpenBoard server; aborting uninstall before touching agents or data.'
+  say '2. Undo every agent installed on this machine'
+  if [[ -d $board_home/agents ]] && [[ -n $(ls -A "$board_home/agents") ]]; then
+    run_cli_host _uninstall-agents ${force_args[@]+"${force_args[@]}"} || die 'some agent files could not be undone (see above). Fix them, or rerun with --force.'
+  else
+    say '   none'
+  fi
+  say '3. Remove local server settings and database'
+  if [[ -e $board_home/relay-service.json || -e $board_home/relay.pid || -e $board_home/relay.lock || -e $board_home/relay-state.json || -e $board_home/relay-targets.json || -e $board_home/relay.log ]]; then
+    run_cli_host _clean-relay-files || die 'could not clean shared relay files'
+  fi
+  run_cli_host _clean-local-files || die 'could not clean local OpenBoard files'
+  if [[ -d $board_home/hooks ]]; then rmdir -- "$board_home/hooks" 2>/dev/null || say "   $board_home/hooks is not empty; left in place"; fi
+  if [[ -d $board_home/agents ]]; then rmdir -- "$board_home/agents" 2>/dev/null || say "   $board_home/agents is not empty; left in place"; fi
+  if [[ -d $board_home ]]; then rmdir -- "$board_home" 2>/dev/null || say "   $board_home is not empty; left in place"; fi
+  say '4. Residue check:'
+  residue_check unknown no local
+}
+
+cmd_uninstall_docker() {
+  local force=${1:-0}
+  local force_args=()
+  if ((force == 1)); then force_args=(--force); fi
   local before=unknown env_created=unknown env_root='' img other legacy='' legacy_rc=0 db_vol
   legacy=$(legacy_install_check) || legacy_rc=$?
   if ((legacy_rc == 0)); then
@@ -446,14 +578,14 @@ cmd_uninstall() {
     fi
   fi
   say '0. Stop shared relay service (if running)'
-  if [[ -e $board_home/relay-service.json || -e $board_home/relay.pid || -e $board_home/relay.lock ]]; then
+  if has_relay_artifacts; then
     run_cli_host _stop-relay || die 'could not stop the shared relay; aborting uninstall before touching any agent or site files (--force cannot skip stopping a running relay).'
   else
     say '   none'
   fi
   say '1. Undo every agent installed on this machine'
   if [[ -d $board_home/agents ]] && [[ -n $(ls -A "$board_home/agents") ]]; then
-    run_cli _uninstall-agents "$@" || die 'some agent files could not be undone (see above). Fix them, or rerun with --force.'
+    run_cli _uninstall-agents ${force_args[@]+"${force_args[@]}"} || die 'some agent files could not be undone (see above). Fix them, or rerun with --force.'
   else
     say '   none'
   fi
@@ -491,7 +623,46 @@ cmd_uninstall() {
   if [[ -d $board_home/agents ]]; then rmdir -- "$board_home/agents" 2>/dev/null || say "   $board_home/agents is not empty; left in place"; fi
   if [[ -d $board_home ]]; then rmdir -- "$board_home" 2>/dev/null || say "   $board_home is not empty; left in place"; fi
   say '4. Residue check:'
-  residue_check "$before" "$env_created"
+  residue_check "$before" "$env_created" docker
+}
+
+cmd_uninstall() {
+  local check=0 force=0 want_mode='' arg
+  for arg in "$@"; do
+    case $arg in
+      --check) check=1 ;;
+      --force) force=1 ;;
+      --local) [[ -z $want_mode ]] || die 'use only one of --local or --docker'; want_mode=local ;;
+      --docker) [[ -z $want_mode ]] || die 'use only one of --local or --docker'; want_mode=docker ;;
+      *) die 'usage: board uninstall [--check] [--force] [--local|--docker]' ;;
+    esac
+  done
+  if ((check == 1)); then
+    say 'Residue check:'
+    if [[ $want_mode == local ]] || [[ -z $want_mode && -f $board_home/local.env && ! -f $board_home/install.env && ! -f $root/.env ]]; then
+      residue_check unknown no local
+    else
+      residue_check unknown
+    fi
+    return
+  fi
+  if [[ $want_mode == local ]]; then
+    has_local_mode || die "no local SQLite installation found at $board_home/local.env"
+    cmd_uninstall_local "$force"
+    return
+  fi
+  if [[ $want_mode == docker ]]; then
+    cmd_uninstall_docker "$force"
+    return
+  fi
+  if has_mode_conflict; then
+    die "mode conflict: both local SQLite ($board_home/local.env) and Docker settings exist. Run ./bin/board uninstall --local or ./bin/board uninstall --docker."
+  fi
+  if has_local_mode; then
+    cmd_uninstall_local "$force"
+  else
+    cmd_uninstall_docker "$force"
+  fi
 }
 
 has_relay_artifacts() {
@@ -500,9 +671,25 @@ has_relay_artifacts() {
 
 case ${1:-} in
   detect) shift; cmd_detect "$@" ;;
+  up) shift; cmd_up "$@" ;;
+  down) shift; have_node24_sqlite || die 'local mode requires Node 24+ with built-in node:sqlite'; run_cli_host down "$@" ;;
+  service) shift; have_node24_sqlite || die 'local mode requires Node 24+ with built-in node:sqlite'; run_cli_host service "$@" ;;
+  status)
+    if have_node24; then
+      run_cli_host "$@"
+    elif has_mode_conflict; then
+      say 'mode: conflict'
+      exit 2
+    elif has_local_mode; then
+      say 'mode: local-sqlite (install Node 24+ to check health)'
+    elif has_docker_mode; then
+      say 'mode: docker-postgres'
+    else
+      say 'mode: none'
+    fi ;;
   setup) shift; cmd_setup "$@" ;;
   uninstall) shift; cmd_uninstall "$@" ;;
-  relay|_relay-daemon|_stop-relay|_clean-relay-files) run_cli_host "$@" ;;
+  relay|_relay-daemon|_stop-relay|_clean-relay-files|_local-doctor|_stop-local|_clean-local-files) run_cli_host "$@" ;;
   agent)
     if [[ ${2:-} == remove ]] && has_relay_artifacts; then run_cli_host "$@"; else run_cli "$@"; fi ;;
   leave)

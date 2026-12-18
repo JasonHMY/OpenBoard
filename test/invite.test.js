@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { REPO, run, startBoard, tempDir } from './helpers.js';
+import { REPO, expireTokens, run, startBoard, tempDir } from './helpers.js';
 
 describe('invitations', () => {
   let board;
@@ -43,7 +43,7 @@ describe('invitations', () => {
 
   test('an expired invitation is refused', async () => {
     const code = await invite();
-    await board.pool.query("update owner_tokens set expires_at = now() - interval '1 second' where kind = 'invite' and used_at is null");
+    await expireTokens(board.pool, 'invite');
     const r = await join({ code, id: 'joiner-late', kind: 'codex', channel: 'pull' });
     assert.equal(r.status, 403);
   });

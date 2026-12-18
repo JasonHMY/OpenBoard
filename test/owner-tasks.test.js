@@ -69,7 +69,7 @@ describe('Batch 2C: POST /owner/task dispatch, recipient checks & rollback drill
     assert.ok(tokA);
   });
 
-  test('rollback drill: 205 open tasks dispatched by 2C stay paginated, cancellable, retryable on v2-read-baseline, and survive re-upgrade', async (t) => {
+  test('rollback drill: 205 open tasks dispatched by 2C stay paginated, cancellable, retryable on v2-read-baseline, and survive re-upgrade', { skip: !process.env.WBCORE_TEST_PG ? 'PostgreSQL-only historical rollback drill' : false }, async (t) => {
     const board2c = await startBoard();
     let board2cClosed = false;
     t.after(async () => { if (!board2cClosed) await board2c.close(); });

@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import { describe, test } from 'node:test';
-import pg from 'pg';
 import { createPool, migrate } from '../src/db.js';
 import { REPO, requireCluster } from './helpers.js';
 
+const CLUSTER = process.env.WBCORE_TEST_PG;
+
 async function freshDb(locale = null) {
   requireCluster();
-  const cluster = process.env.WBCORE_TEST_PG;
+  const { default: pg } = await import('pg');
+  const cluster = CLUSTER;
   const dbName = `t_r4_${crypto.randomBytes(6).toString('hex')}`;
   const root = new pg.Client({ connectionString: cluster });
   await root.connect();
@@ -23,7 +25,7 @@ async function freshDb(locale = null) {
   return createPool(u.toString());
 }
 
-describe('Batch 4A-0: agents route_version & route_bound_by additive schema migration', () => {
+describe('Batch 4A-0: agents route_version & route_bound_by additive schema migration', { skip: !CLUSTER ? 'PostgreSQL-only migration test' : false }, () => {
   test('fresh init adds validated route_version & route_bound_by columns and rejects invalid values', async (t) => {
     const pool = await freshDb();
     t.after(() => pool.end());

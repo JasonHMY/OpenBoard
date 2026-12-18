@@ -44,6 +44,43 @@ jobs:
         continue-on-error: true
         run: npm audit --omit=dev --audit-level=high
 
+  test-sqlite:
+    name: Test suite (SQLite / Node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+
+      - name: Run full dual-engine test suite on built-in SQLite (no npm ci required)
+        run: npm test
+
+  test-sqlite-latest:
+    name: Test suite (SQLite / Node latest advisory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up latest Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "current"
+
+      - name: Run full dual-engine test suite on built-in SQLite
+        run: npm test
+
   test-postgres:
     name: Test suite (PostgreSQL)
     runs-on: ubuntu-latest

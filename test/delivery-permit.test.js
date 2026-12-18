@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { startBoard } from './helpers.js';
+import { setNextSeq, startBoard } from './helpers.js';
 
 const fakeToken = (ch) => `wba_${ch.repeat(43)}`;
 
@@ -111,7 +111,7 @@ describe('Batch 4A-1: pull-only join, admin route binding & snapshot-bound deliv
 
     // Advance messages sequence above MAX_SAFE_INTEGER to verify exact bigint string passthrough!
     const BIG_ID = '9007199254740993';
-    await board.pool.query("select setval('messages_id_seq', $1::bigint, false)", [BIG_ID]);
+    await setNextSeq(board.pool, 'messages', BIG_ID);
     const t1 = await owner('POST', '/owner/task', { project: 'app', agent_id: 'push-bot', text: 'Wake up' });
     assert.equal(t1.data.task_id_str, BIG_ID);
 

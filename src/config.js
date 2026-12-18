@@ -1,4 +1,7 @@
-// Server settings come from the environment only. Defaults are safe for a single machine.
+import { parseSqliteUrl } from './db-sqlite.js';
+
+// Server settings come from the environment only (pure: zero filesystem side effects).
+// Defaults are safe for a single machine.
 export function loadConfig(env = process.env) {
   const port = intIn(env.BOARD_PORT ?? '8080', 1, 65535, 'BOARD_PORT');
   const host = env.BOARD_HOST || '127.0.0.1';
@@ -11,8 +14,14 @@ export function loadConfig(env = process.env) {
   }
   if (!/^https?:$/.test(parsed.protocol)) throw new Error('BOARD_PUBLIC_URL must be http or https');
   const adminKey = env.BOARD_ADMIN_KEY || '';
-  if (adminKey.length < 32) throw new Error('BOARD_ADMIN_KEY is missing or shorter than 32 characters: run ./bin/board setup');
-  if (!env.DATABASE_URL) throw new Error('DATABASE_URL is missing');
+  if (adminKey.length < 32) throw new Error('BOARD_ADMIN_KEY is missing or shorter than 32 characters: run ./bin/board up or ./bin/board setup');
+  const databaseUrl = env.DATABASE_URL || '';
+  if (!databaseUrl) throw new Error('DATABASE_URL is missing');
+  if (databaseUrl.startsWith('sqlite:')) {
+    parseSqliteUrl(databaseUrl);
+  } else if (!/^postgres(?:ql)?:\/\//i.test(databaseUrl)) {
+    throw new Error('DATABASE_URL must start with postgres://, postgresql://, or sqlite:');
+  }
   const tz = env.BOARD_TZ || 'UTC';
   try {
     new Intl.DateTimeFormat('en', { timeZone: tz });
@@ -20,6 +29,7 @@ export function loadConfig(env = process.env) {
     throw new Error(`BOARD_TZ is not a valid IANA time zone: ${tz}`);
   }
   const previewOrigins = parsePreviewOrigins(env.BOARD_PREVIEW_ORIGINS ?? '', parsed.origin);
+  const localLockPath = env.BOARD_LOCAL_LOCK ? String(env.BOARD_LOCAL_LOCK).trim() : null;
   return Object.freeze({
     port,
     host,
@@ -27,7 +37,9 @@ export function loadConfig(env = process.env) {
     publicOrigin: parsed.origin,
     https: parsed.protocol === 'https:',
     adminKey,
-    databaseUrl: env.DATABASE_URL,
+    databaseUrl,
+    storage: databaseUrl.startsWith('sqlite:') ? 'sqlite' : 'postgres',
+    localLockPath,
     tz,
     previewOrigins,
     agentRatePerMinute: intIn(env.BOARD_AGENT_RATE ?? '120', 1, 100000, 'BOARD_AGENT_RATE'),

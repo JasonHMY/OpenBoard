@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { after, before, describe, test } from 'node:test';
-import { startBoard } from './helpers.js';
+import { expireTokens, startBoard } from './helpers.js';
 
 function raw(base, { method = 'GET', path, headers = {}, body }) {
   return new Promise((resolve, reject) => {
@@ -50,7 +50,7 @@ describe('owner login link and page API', () => {
 
   test('expired and invalid links are refused', async () => {
     const token = await mint();
-    await board.pool.query("update owner_tokens set expires_at = now() - interval '1 second' where kind = 'login' and used_at is null");
+    await expireTokens(board.pool, 'login');
     const expired = await login(token);
     assert.deepEqual(await expired.json(), { error: 'link_expired' });
     const invalid = await login(`wbl_${'k'.repeat(43)}`);

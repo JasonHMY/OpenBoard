@@ -16,6 +16,12 @@ import {
   writeStandalone, writeToken,
 } from './install.js';
 import { isAllowedUrlIp, loadRelayState, loadRelayTargets, relayLockPath, relayStatePath, relayTargetsPath, runRelayOnce, startRelayLoop } from './relay.js';
+import {
+  assertNotNpxRoot, cleanupLocalFiles, detectModeConflict, getBoardStatus, localDoctorCheck,
+  localEnvPath, localLockPath, localServiceInstall, localServiceUninstall, localUp,
+  readLocalEnv, readServerService, stopLocalServer,
+} from './local-server.js';
+import { probeLocalServerLock } from './local-lock.js';
 
 // The Node half of `board`. bin/board handles setup, uninstall and the environment check, then hands
 // everything else to this file (on the host, or inside the app image).
@@ -80,7 +86,7 @@ export function parseArgs(argv) {
     const name = a.slice(2, eq > 0 ? eq : undefined);
     let value = true;
     if (eq > 0) value = a.slice(eq + 1);
-    else if (!['json', 'force', 'local', 'deep', 'help', 'look', 'clear-options', 'clear-steps', 'allow-local-http', 'no-load', 'with-hook'].includes(name)) {
+    else if (!['json', 'force', 'local', 'deep', 'help', 'look', 'clear-options', 'clear-steps', 'allow-local-http', 'no-load', 'with-hook', 'foreground'].includes(name)) {
       if (i + 1 >= argv.length) throw new CliError(2, `--${name} needs a value`);
       value = argv[++i];
     }
@@ -105,19 +111,29 @@ function parseDotenv(file) {
   return env;
 }
 
-export function settings(env = process.env) {
+export function settings(env = process.env, { allowConflict = false } = {}) {
   const root = env.BOARD_ROOT || path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const dotenv = parseDotenv(path.join(root, '.env'));
+  const home = boardHome(env);
+  const modes = detectModeConflict(root, home);
+  if (modes.conflict && !allowConflict) {
+    throw new CliError(
+      2,
+      `Mode conflict: both local SQLite settings (${localEnvPath(home)}) and Docker settings (${modes.hasDotenv ? path.join(root, '.env') : path.join(home, 'install.env')}) exist. Run "./bin/board uninstall --local" or "./bin/board uninstall --docker" to resolve.`,
+    );
+  }
+  const useLocal = modes.hasLocal && !modes.hasDocker;
+  const dotenv = useLocal ? (readLocalEnv(home) || {}) : parseDotenv(path.join(root, '.env'));
   const publicUrl = (env.BOARD_PUBLIC_URL || dotenv.BOARD_PUBLIC_URL || `http://127.0.0.1:${dotenv.BOARD_PORT || 8080}`).replace(/\/+$/, '');
   // BOARD_LOCAL_URL is set by bin/board when the CLI runs inside the app image: there, 127.0.0.1 is the container.
   const localUrl = env.BOARD_LOCAL_URL ? env.BOARD_LOCAL_URL.replace(/\/+$/, '') : null;
   return {
     root,
+    mode: modes.conflict ? 'conflict' : useLocal ? 'local-sqlite' : modes.hasDocker ? 'docker-postgres' : 'none',
     publicUrl,
     localUrl,
     url: (env.BOARD_URL || localUrl || publicUrl).replace(/\/+$/, ''),
     adminKey: env.BOARD_ADMIN_KEY || dotenv.BOARD_ADMIN_KEY || null,
-    home: boardHome(env),
+    home,
     env,
   };
 }
@@ -142,7 +158,7 @@ function forAgent(s, id) {
 async function call(s, method, pathname, { token, admin = false, body } = {}) {
   const headers = {};
   if (admin) {
-    if (!s.adminKey) throw new CliError(2, `No admin key. Run this from the board checkout after "./bin/board setup" (it reads ${path.join(s.root, '.env')}), or set BOARD_ADMIN_KEY.`);
+    if (!s.adminKey) throw new CliError(2, `No admin key. Start local mode ("./bin/board up") or Docker mode ("./bin/board setup"), or set BOARD_ADMIN_KEY.`);
     headers.authorization = `Bearer ${s.adminKey}`;
   } else if (token) {
     headers.authorization = `Bearer ${token}`;
@@ -152,7 +168,7 @@ async function call(s, method, pathname, { token, admin = false, body } = {}) {
   try {
     res = await fetch(s.url + pathname, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   } catch (e) {
-    throw new CliError(2, `Cannot reach the board at ${s.url} (${e.cause?.code ?? e.message}). Is it running? Check with: docker compose ps`);
+    throw new CliError(2, `Cannot reach the board at ${s.url} (${e.cause?.code ?? e.message}). Is it running? Check with: ./bin/board status`);
   }
   const data = await res.json().catch(() => ({}));
   return { status: res.status, data };
@@ -220,6 +236,11 @@ function authoritativeBoardUrl(s, explicitUrl, fallbackPublicUrl) {
 
 // contract 5.1: each step is written to the manifest before it happens.
 async function installAgent(s, id, opts, register) {
+  try {
+    assertNotNpxRoot(s.root, 'board agent add');
+  } catch (e) {
+    throw new CliError(2, e.message);
+  }
   if (!AGENT_ID.test(id) || id.length < 2 || id.length > 48) {
     throw new CliError(2, 'id must be 2-48 characters: lowercase letters and digits, single dashes between them');
   }
@@ -320,6 +341,11 @@ function routeFrom(flags) {
 }
 
 async function agentAdd(s, id, rawFlags) {
+  try {
+    assertNotNpxRoot(s.root, 'board agent add');
+  } catch (e) {
+    throw new CliError(2, e.message);
+  }
   const flags = applyPreset(rawFlags);
   if (!flags.kind || flags.kind === true) {
     throw new CliError(2, 'usage: board agent add <id> (--kind <kind> | --preset <t3|claude-code|codex|openbot|generic>) [--channel pull] [--entry <file>]');
@@ -340,6 +366,11 @@ async function agentAdd(s, id, rawFlags) {
 }
 
 async function join(s, rawFlags) {
+  try {
+    assertNotNpxRoot(s.root, 'board join');
+  } catch (e) {
+    throw new CliError(2, e.message);
+  }
   const flags = applyPreset(rawFlags);
   for (const f of ['code', 'id', 'kind']) {
     if (!flags[f] || flags[f] === true) {
@@ -793,6 +824,11 @@ async function relayStartCmd(s, flags) {
 }
 
 async function relayInstallServiceCmd(s, flags) {
+  try {
+    assertNotNpxRoot(s.root, 'board relay install-service');
+  } catch (e) {
+    throw new CliError(2, e.message);
+  }
   let svcType = String(flags.type || 'auto');
   if (svcType === 'auto') {
     svcType = process.platform === 'darwin' ? 'launchd' : process.platform === 'linux' ? 'systemd' : 'pid';
@@ -988,10 +1024,18 @@ async function relayDaemonCmd(s, flags) {
 
 const HELP = `board: the OpenBoard command line
 
-Owner and setup (run in the board checkout):
-  board detect [--json]                 read-only check for Docker, Node 24 and local agent clients
-  board setup [--port 8080] [--public-url URL] [--tz UTC]   write .env for docker compose
-  board doctor                          check Docker, Compose, the port and the running board
+Local mode (zero server, zero Docker — requires Node 24+):
+  board up [--port 8080] [--public-url URL] [--tz UTC] [--foreground]
+                                        start local SQLite OpenBoard and print a one-time login link
+  board down [--force]                  stop the local OpenBoard server (and unload its service)
+  board status [--json]                 show current mode, health, URL, database path and PID
+  board service install|uninstall|status [--type auto|launchd|systemd] [--no-load]
+                                        manage auto-start background service for local mode
+
+Owner and setup:
+  board detect [--json]                 read-only check for Node 24, SQLite, Docker and local agent clients
+  board setup [--port 8080] [--public-url URL] [--tz UTC]   write .env for Docker + PostgreSQL mode
+  board doctor                          check local mode or Docker mode health and the running board
   board init [--project NAME]           create the first project and print the owner login link
   board login-link                      print a fresh one-time owner login link
   board project add <name> | list
@@ -1010,7 +1054,8 @@ Owner and setup (run in the board checkout):
   board audit [--limit 50] [--before ID] [--json]
   board sessions revoke                 sign the owner out everywhere
   board doctor <agent_id> [--deep]      zero-residue check for one agent (exit 0 only on zero hits)
-  board uninstall [--check]             remove agents, containers, volumes, images and files
+  board uninstall [--check] [--force] [--local|--docker]
+                                        remove agents, server/containers, volumes, images and files
 
 Agents (--as <id>, or BOARD_AGENT):
   board join --code <invite> --id <id> (--kind <kind> | --preset NAME) [--url URL] [--entry FILE]
@@ -1030,14 +1075,141 @@ Exit codes: 0 done; 1 refused, failed or residue found; 2 usage error or the boa
 
 export async function main(argv, env = process.env) {
   const { pos, flags } = parseArgs(argv);
-  const s = settings(env);
-  const as = flags.as ?? env.BOARD_AGENT ?? null;
   const [cmd, sub, ...rest] = pos;
+  const allowConflict = !cmd || flags.help || ['help', 'status', '_stop-local', '_clean-local-files', '_uninstall-agents', '_stop-relay', '_clean-relay-files'].includes(cmd);
+  const s = settings(env, { allowConflict });
+  const as = flags.as ?? env.BOARD_AGENT ?? null;
   if (!cmd || flags.help || cmd === 'help') {
     out(HELP);
     return 0;
   }
   switch (cmd) {
+    case 'up': {
+      let res;
+      try {
+        res = await localUp({
+          root: s.root,
+          home: s.home,
+          env: s.env,
+          port: flags.port,
+          publicUrl: flags['public-url'],
+          tz: flags.tz,
+          foreground: Boolean(flags.foreground),
+        });
+      } catch (e) {
+        throw new CliError(2, e.message);
+      }
+      if (res.foreground) return res.exitCode;
+      if (flags.json) {
+        json(res);
+        return 0;
+      }
+      out(`OpenBoard local server ${res.alreadyRunning ? 'already running' : 'started'} (pid ${res.pid ?? 'unknown'}) at ${res.url}`);
+      out(`Database: ${res.dbPath}`);
+      if (res.loginUrl) {
+        out('Owner login link (works once):');
+        out(res.loginUrl);
+      }
+      return 0;
+    }
+    case 'down': {
+      const stopped = await stopLocalServer({ home: s.home, env: s.env, force: Boolean(flags.force) });
+      if (!stopped.ok) throw new CliError(1, stopped.note);
+      out(stopped.note);
+      return 0;
+    }
+    case 'status': {
+      const st = await getBoardStatus({ root: s.root, home: s.home, env: s.env });
+      if (flags.json) {
+        json(st);
+        return st.mode === 'conflict' ? 2 : 0;
+      }
+      if (st.mode === 'conflict') {
+        out('mode: conflict');
+        out(`local: ${st.local_env}`);
+        out(`docker: ${st.docker_env}`);
+        out(`recovery: ${st.recovery}`);
+        return 2;
+      }
+      out(`mode: ${st.mode}`);
+      if (st.mode === 'none') {
+        out('status: not configured (run "./bin/board up" for local mode or "./bin/board setup" for Docker mode)');
+        return 0;
+      }
+      out(`running: ${st.running}`);
+      out(`healthy: ${st.healthy}`);
+      if (st.url) out(`url: ${st.url}`);
+      if (st.db_path) out(`database: ${st.db_path}`);
+      if (st.pid) out(`pid: ${st.pid}`);
+      if (st.service_type && st.service_type !== 'none') {
+        out(`service: ${st.service_type} (${st.service_loaded ? 'loaded' : 'installed, not loaded'})`);
+      }
+      return 0;
+    }
+    case 'service': {
+      if (sub === 'install') {
+        let info;
+        try {
+          info = await localServiceInstall({
+            root: s.root,
+            home: s.home,
+            env: s.env,
+            type: flags.type || 'auto',
+            noLoad: Boolean(flags['no-load']),
+          });
+        } catch (e) {
+          throw new CliError(2, e.message);
+        }
+        if (flags.json) json(info);
+        else out(`Local server service installed (${info.service_type}: ${info.service_path}${info.loaded ? ', loaded' : ', not loaded'}).`);
+        return 0;
+      }
+      if (sub === 'uninstall') {
+        let info;
+        try {
+          info = await localServiceUninstall({ home: s.home, env: s.env });
+        } catch (e) {
+          throw new CliError(1, e.message);
+        }
+        if (flags.json) json(info);
+        else out('Local server service uninstalled.');
+        return 0;
+      }
+      if (sub === 'status') {
+        const svc = readServerService(s.home);
+        const lockHeld = probeLocalServerLock(localLockPath(s.home)).held;
+        const info = {
+          service_type: svc?.service_type || 'none',
+          service_path: svc?.service_path ?? null,
+          loaded: Boolean(svc?.loaded),
+          running: lockHeld,
+        };
+        if (flags.json) json(info);
+        else out(`service: ${info.service_type}${info.service_path ? ` (${info.service_path})` : ''}, loaded=${info.loaded}, running=${info.running}`);
+        return 0;
+      }
+      throw new CliError(2, 'usage: board service install|uninstall|status [--type auto|launchd|systemd] [--no-load]');
+    }
+    case '_local-doctor': {
+      const res = await localDoctorCheck({ home: s.home });
+      for (const l of res.lines) {
+        const tag = l.level === 'ok' ? 'ok   ' : l.level === 'FAIL' ? 'FAIL ' : 'info ';
+        out(`${tag} ${l.text}`);
+      }
+      return res.ok ? 0 : 1;
+    }
+    case '_stop-local': {
+      const stopped = await stopLocalServer({ home: s.home, env: s.env, force: Boolean(flags.force) });
+      if (!stopped.ok) throw new CliError(1, stopped.note);
+      out(stopped.note);
+      return 0;
+    }
+    case '_clean-local-files': {
+      const cleaned = cleanupLocalFiles({ home: s.home, env: s.env });
+      if (!cleaned.ok) throw new CliError(1, cleaned.note);
+      if (cleaned.trashedTo) out(`   moved database to Trash: ${cleaned.trashedTo}`);
+      return 0;
+    }
     case 'init': {
       const projects = must(await admin(s, 'GET', '/admin/projects'), 'Listing projects').projects;
       const name = flags.project ?? (projects.length ? null : 'general');
@@ -1259,7 +1431,15 @@ export async function main(argv, env = process.env) {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+let isDirectMain = false;
+if (process.argv[1]) {
+  try {
+    isDirectMain = fs.realpathSync(fileURLToPath(import.meta.url)) === fs.realpathSync(process.argv[1]);
+  } catch {
+    isDirectMain = false;
+  }
+}
+if (isDirectMain) {
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (e) => {

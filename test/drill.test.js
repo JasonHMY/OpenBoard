@@ -144,8 +144,9 @@ describe('gate drill through bin/board', () => {
 
     const card = await board.pool.query("select holder, version, state from cards where key = 'first-card'");
     assert.deepEqual(card.rows[0], { holder: null, version: 2, state: 'doing' });
-    const reply = await board.pool.query("select receipt, withdrawn_at is not null as withdrawn from messages where kind = 'reply'");
-    assert.deepEqual(reply.rows[0], { receipt: 'checking', withdrawn: true });
+    const reply = await board.pool.query("select receipt, withdrawn_at from messages where kind = 'reply'");
+    assert.equal(reply.rows[0].receipt, 'checking');
+    assert.ok(reply.rows[0].withdrawn_at);
     const history = await board.pool.query("select actor from audit where action = 'card.write' and target = 'first-card'");
     assert.equal(history.rows[0].actor, 'agent:agent-a', 'its history stays attributed');
     const agent = await board.admin('GET', '/admin/agents/agent-a');

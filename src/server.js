@@ -12,6 +12,7 @@ import { loadConfig } from './config.js';
 import { audit, createPool, getBoardInstanceId, migrate, tx } from './db.js';
 import { HttpError, SECURITY_HEADERS, bearer, clientIp, readJson, send } from './http.js';
 import { formatWireId, formatWireIdStr, parsePgBigInt } from './ids.js';
+import { acquireLocalServerLock } from './local-lock.js';
 import { handleMcpMessage, parseError } from './mcp.js';
 import {
   consumeInvite, consumeLoginLink, createInvite, endAllSessions, endSession, mintLoginLink, sessionValid,
@@ -45,8 +46,19 @@ const STATIC = {
 };
 
 export async function createApp(config, { pool, log = (line) => process.stderr.write(`${line}\n`) } = {}) {
-  pool ??= createPool(config.databaseUrl);
-  await migrate(pool);
+  const localLock = config.localLockPath ? acquireLocalServerLock(config.localLockPath) : null;
+  let createdPool = false;
+  try {
+    if (!pool) {
+      pool = createPool(config.databaseUrl);
+      createdPool = true;
+    }
+    await migrate(pool);
+  } catch (err) {
+    if (createdPool && pool) await pool.end().catch(() => {});
+    if (localLock) localLock.release();
+    throw err;
+  }
   // Keep this HMAC domain salt stable across renames so in-flight write_base tokens stay rollback-compatible.
   const baseKey = crypto.createHmac('sha256', config.adminKey).update('workboard-core write_base v1').digest();
   const files = Object.fromEntries(Object.entries(STATIC).map(([route, [file, type]]) => [
@@ -223,7 +235,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       const msgRes = await c.query(
         `select m.id, m.agent_id, m.kind, m.acked_at, m.withdrawn_at, m.cancelled_at, m.superseded_by, p.name as project
          from messages m join projects p on p.id = m.project_id
-         where m.id = $1::bigint for share of m`,
+         where m.id = cast($1 as bigint) for share of m`,
         [replyId],
       );
       const msg = msgRes.rows[0];
@@ -350,9 +362,9 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
                   from messages t join agents a on a.id = t.agent_id join projects p on p.id = t.project_id
                   where t.kind = 'task' and t.cancelled_at is null and t.superseded_by is null
                     and (t.acked_at is null or t.receipt in ('checking', 'failed'))
-                    and t.id > $1::bigint
+                    and t.id > cast($1 as bigint)
                   order by t.id asc limit $2`, [tasksAfter, tasksLimit + 1]),
-      pool.query(`select count(*)::int as total from messages
+      pool.query(`select cast(count(*) as integer) as total from messages
                   where kind = 'task' and cancelled_at is null and superseded_by is null
                     and (acked_at is null or receipt in ('checking', 'failed'))`),
       pool.query(`select t.id, t.agent_id, a.label as agent_label, a.revoked_at as agent_revoked_at, p.name as project,
@@ -418,7 +430,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     if (!questionId) throw new HttpError(400, { error: 'invalid_input', message: 'question_id is required' });
     // Read routing keys unlocked first so the transaction locks strictly in global order: agents -> cards -> messages.
     const pre = await pool.query(
-      "select agent_id, card_id, source from messages where id = $1::bigint and kind = 'question'",
+      "select agent_id, card_id, source from messages where id = cast($1 as bigint) and kind = 'question'",
       [questionId],
     );
     if (!pre.rows.length) throw new HttpError(404, { error: 'not_found' });
@@ -429,11 +441,11 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       const ag = agRes.rows[0];
       let card = null;
       if (hint.card_id !== null) {
-        const cardRes = await c.query('select id, state, holder, version from cards where id = $1::bigint for update', [hint.card_id]);
+        const cardRes = await c.query('select id, state, holder, version from cards where id = cast($1 as bigint) for update', [hint.card_id]);
         card = cardRes.rows[0] ?? null;
       }
       const { rows } = await c.query(
-        "select * from messages where id = $1::bigint and kind = 'question' for update",
+        "select * from messages where id = cast($1 as bigint) and kind = 'question' for update",
         [questionId],
       );
       const q = rows[0];
@@ -461,15 +473,15 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       }
       const inserted = await c.query(
         `insert into messages (kind, agent_id, project_id, card_key, question_id, body, reply_kind)
-         values ('reply', $1, $2, $3, $4::bigint, $5, $6) returning id`,
+         values ('reply', $1, $2, $3, cast($4 as bigint), $5, $6) returning id`,
         [q.agent_id, q.project_id, q.card_key, q.id, text, kind],
       );
-      await c.query('update messages set answered_at = now() where id = $1::bigint', [q.id]);
+      await c.query('update messages set answered_at = now() where id = cast($1 as bigint)', [q.id]);
       if (q.source === 'card_you' && card) {
         await c.query(
           `update cards set state = 'waiting', answered_at = now(), last_answer = $2,
              version = version + 1, updated_at = now(), updated_by = 'owner'
-           where id = $1::bigint`,
+           where id = cast($1 as bigint)`,
           [card.id, text],
         );
       }
@@ -607,7 +619,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     if (!taskId) throw new HttpError(400, { error: 'invalid_input', message: 'task_id is required' });
     return tx(pool, async (c) => {
       const { rows } = await c.query(
-        "select m.*, p.name as project from messages m join projects p on p.id = m.project_id where m.id = $1::bigint and m.kind = 'task' for update of m",
+        "select m.*, p.name as project from messages m join projects p on p.id = m.project_id where m.id = cast($1 as bigint) and m.kind = 'task' for update of m",
         [taskId],
       );
       const t = rows[0];
@@ -616,7 +628,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       if (t.cancelled_at) throw new HttpError(409, { error: 'already_cancelled', message: 'This task was already cancelled' });
       if (t.superseded_by) throw new HttpError(409, { error: 'already_superseded', message: 'This task was already replaced by a retry' });
       await c.query(
-        'update messages set cancelled_at = now(), withdrawn_at = coalesce(withdrawn_at, now()) where id = $1::bigint',
+        'update messages set cancelled_at = now(), withdrawn_at = coalesce(withdrawn_at, now()) where id = cast($1 as bigint)',
         [taskId],
       );
       await audit(c, {
@@ -636,7 +648,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     const explicitAgent = body?.agent_id !== undefined && body.agent_id !== null ? String(body.agent_id) : null;
     const forceClaimed = body?.force_claimed === true;
 
-    const pre = await pool.query("select agent_id from messages where id = $1::bigint and kind = 'task'", [taskId]);
+    const pre = await pool.query("select agent_id from messages where id = cast($1 as bigint) and kind = 'task'", [taskId]);
     if (!pre.rows.length) throw new HttpError(404, { error: 'not_found' });
     const targetAgentId = explicitAgent ?? pre.rows[0].agent_id;
 
@@ -651,7 +663,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       if (ag.revoked_at) throw new HttpError(409, { error: 'agent_revoked', message: `Agent ${targetAgentId} is revoked; pick an active agent` });
 
       const { rows } = await c.query(
-        "select m.*, p.name as project from messages m join projects p on p.id = m.project_id where m.id = $1::bigint and m.kind = 'task' for update of m",
+        "select m.*, p.name as project from messages m join projects p on p.id = m.project_id where m.id = cast($1 as bigint) and m.kind = 'task' for update of m",
         [taskId],
       );
       const old = rows[0];
@@ -684,7 +696,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       const newIdStr = formatWireIdStr(inserted.rows[0].id);
       const newId = formatWireId(inserted.rows[0].id);
       await c.query(
-        'update messages set withdrawn_at = coalesce(withdrawn_at, now()), superseded_by = $2::bigint where id = $1::bigint',
+        'update messages set withdrawn_at = coalesce(withdrawn_at, now()), superseded_by = cast($2 as bigint) where id = cast($1 as bigint)',
         [taskId, newIdStr],
       );
       await audit(c, {
@@ -810,9 +822,10 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
         throw new HttpError(400, { error: 'invalid_input', message: 'order must be a non-empty array of unique project names' });
       }
       return tx(pool, async (c) => {
+        const ph = order.map((_, i) => `$${i + 1}`).join(', ');
         const locked = await c.query(
-          'select name from projects where name = any($1::text[]) order by name for update',
-          [order],
+          `select name from projects where name in (${ph}) order by name for update`,
+          order,
         );
         if (locked.rows.length !== order.length) {
           const found = new Set(locked.rows.map((r) => r.name));
@@ -839,7 +852,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     const before = rawBefore ? parsePgBigInt(rawBefore) : null;
     if (rawBefore && !before) throw new HttpError(400, { error: 'invalid_input', message: 'before must be a positive integer id' });
     const { rows } = await pool.query(
-      'select id, at, actor, action, project, target, detail from audit where ($1::bigint is null or id < $1::bigint) order by id desc limit $2',
+      'select id, at, actor, action, project, target, detail from audit where (cast($1 as bigint) is null or id < cast($1 as bigint)) order by id desc limit $2',
       [before, limit],
     );
     return { entries: rows.map((r) => ({ ...r, id: formatWireId(r.id), id_str: formatWireIdStr(r.id) })) };
@@ -958,9 +971,13 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     server,
     pool,
     async close() {
-      await new Promise((resolve) => server.close(resolve));
-      server.closeAllConnections?.();
-      await pool.end();
+      try {
+        await new Promise((resolve) => server.close(resolve));
+        server.closeAllConnections?.();
+        await pool.end();
+      } finally {
+        if (localLock) localLock.release();
+      }
     },
   };
 }
@@ -978,22 +995,75 @@ function publicAgent(a) {
 }
 
 function isDbDown(err) {
+  const sqliteBase = typeof err?.errcode === 'number' ? (err.errcode & 0xff) : 0;
+  if (err?.code === 'ERR_SQLITE_ERROR' && [5, 6, 10, 14].includes(sqliteBase)) return true;
   return ['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', '57P01', '57P03', '08006', '08001'].includes(err?.code) ||
-    /Connection terminated|timeout exceeded when trying to connect/i.test(err?.message ?? '');
+    /Connection terminated|timeout exceeded when trying to connect|database is locked|database table is locked/i.test(err?.message ?? '');
+}
+
+function readLocalEnvFile(filePath) {
+  const st = fs.lstatSync(filePath);
+  if (st.isSymbolicLink() || !st.isFile()) throw new Error(`BOARD_LOCAL_ENV must be a regular file: ${filePath}`);
+  const out = {};
+  for (const line of fs.readFileSync(filePath, 'utf8').split('\n')) {
+    const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
+    if (m) out[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2');
+  }
+  return out;
 }
 
 async function main() {
-  const config = loadConfig();
+  const env = { ...process.env };
+  if (env.BOARD_LOCAL_ENV) {
+    const fromFile = readLocalEnvFile(env.BOARD_LOCAL_ENV);
+    for (const [k, v] of Object.entries(fromFile)) {
+      if (env[k] === undefined) env[k] = v;
+    }
+    if (!env.BOARD_LOCAL_LOCK) {
+      env.BOARD_LOCAL_LOCK = path.join(path.dirname(path.resolve(env.BOARD_LOCAL_ENV)), 'server.lock.db');
+    }
+  }
+  const pidFile = env.BOARD_LOCAL_PID || (env.BOARD_LOCAL_ENV ? path.join(path.dirname(path.resolve(env.BOARD_LOCAL_ENV)), 'server.pid') : null);
+  const removeOwnPid = () => {
+    if (!pidFile) return;
+    try {
+      if (fs.readFileSync(pidFile, 'utf8').trim() === String(process.pid)) fs.unlinkSync(pidFile);
+    } catch {}
+  };
+  const config = loadConfig(env);
   const app = await createApp(config);
-  app.server.listen(config.port, config.host, () => {
-    process.stderr.write(`OpenBoard ${VERSION} listening on ${config.host}:${config.port}; page ${config.publicUrl}\n`);
+  let stopping = false;
+  const stop = (code = 0) => {
+    if (stopping) return;
+    stopping = true;
+    removeOwnPid();
+    app.close().finally(() => process.exit(code));
+  };
+  app.server.on('error', (err) => {
+    process.stderr.write(`OpenBoard listen error: ${err.message}\n`);
+    stop(1);
   });
-  const stop = () => app.close().finally(() => process.exit(0));
-  process.on('SIGTERM', stop);
-  process.on('SIGINT', stop);
+  app.server.listen(config.port, config.host, () => {
+    if (pidFile) {
+      const tmp = `${pidFile}.tmp.${process.pid}`;
+      fs.writeFileSync(tmp, `${process.pid}\n`, { mode: 0o600 });
+      fs.renameSync(tmp, pidFile);
+    }
+    process.stderr.write(`OpenBoard ${VERSION} listening on ${config.host}:${config.port}; page ${config.publicUrl} (${config.storage})\n`);
+  });
+  process.on('SIGTERM', () => stop(0));
+  process.on('SIGINT', () => stop(0));
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+let isDirectMain = false;
+if (process.argv[1]) {
+  try {
+    isDirectMain = fs.realpathSync(fileURLToPath(import.meta.url)) === fs.realpathSync(path.resolve(process.argv[1]));
+  } catch {
+    isDirectMain = fileURLToPath(import.meta.url) === path.resolve(process.argv[1]);
+  }
+}
+if (isDirectMain) {
   main().catch((err) => {
     process.stderr.write(`OpenBoard failed to start: ${err.message}\n`);
     process.exit(1);
