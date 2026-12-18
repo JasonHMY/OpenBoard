@@ -118,12 +118,35 @@ describe('Batch 3C-1: Preview Drawer allowlist, dynamic frame-src CSP & sandbox 
       loadConfig({ ...base, BOARD_PREVIEW_ORIGINS: ' https://preview.example.com:8443 , https://docs.example.com ' }).previewOrigins,
       ['https://preview.example.com:8443', 'https://docs.example.com'],
     );
-    // Reject http, wildcards, paths, query, credentials, and board's own origin.
+    // Reject http, wildcards, percent-encoded wildcards/semicolons, paths, query, fragments, credentials, and board's own origin.
     assert.throws(() => loadConfig({ ...base, BOARD_PREVIEW_ORIGINS: 'http://preview.example.com' }), /https/i);
-    assert.throws(() => loadConfig({ ...base, BOARD_PREVIEW_ORIGINS: 'https://*.example.com' }), /invalid|origin|wildcard/i);
+    assert.throws(() => loadConfig({ ...base, BOARD_PREVIEW_ORIGINS: 'https://*.example.com' }), /invalid|wildcard/i);
+    assert.throws(() => loadConfig({ ...base, BOARD_PREVIEW_ORIGINS: 'https://%2a.example.com' }), /invalid|encoded|wildcard/i);
+    assert.throws(() => loadConfig({ ...base, BOARD_PREVIEW_ORIGINS: 'https://preview.example.com%3bscript-src' }), /invalid|encoded|wildcard/i);
     assert.throws(() => loadConfig({ ...base, BOARD_PREVIEW_ORIGINS: 'https://preview.example.com/sub' }), /path|origin/i);
-    assert.throws(() => loadConfig({ ...base, BOARD_PREVIEW_ORIGINS: 'https://u:p@preview.example.com' }), /credentials|origin/i);
-    assert.throws(() => loadConfig({ ...base, BOARD_PREVIEW_ORIGINS: 'https://board.example.com' }), /same origin|own origin/i);
+    assert.throws(() => loadConfig({ ...base, BOARD_PREVIEW_ORIGINS: 'https://preview.example.com?' }), /query|origin/i);
+    assert.throws(() => loadConfig({ ...base, BOARD_PREVIEW_ORIGINS: 'https://preview.example.com#' }), /fragment|origin/i);
+    assert.throws(() => loadConfig({ ...base, BOARD_PREVIEW_ORIGINS: 'https://board.example.com' }), /own origin/i);
+
+    // Secrets/tokens pasted into BOARD_PREVIEW_ORIGINS MUST NEVER be echoed in thrown errors!
+    const passCanary = `canary_pass_${'9'.repeat(6)}`;
+    const tokCanary = `canary_tok_${'8'.repeat(6)}`;
+    const injCanary = `canary_inj_${'7'.repeat(6)}`;
+    const secretCases = [
+      [['https://admin', ':', passCanary, '@preview.example.com'].join(''), passCanary],
+      [`https://preview.example.com?t=${tokCanary}`, tokCanary],
+      [`https://preview.example.com;${injCanary}`, injCanary],
+    ];
+    for (const [badVal, canary] of secretCases) {
+      let errMsg = '';
+      try {
+        loadConfig({ ...base, BOARD_PREVIEW_ORIGINS: badVal });
+      } catch (e) {
+        errMsg = e.message;
+      }
+      assert.ok(errMsg.length > 0, `expected loadConfig to reject ${badVal}`);
+      assert.equal(errMsg.includes(canary), false, `error echoed secret canary: ${errMsg}`);
+    }
   });
 
   test('server defaults to frame-src none and emits exact allowlisted frame-src + preview_origins when configured', async (t) => {

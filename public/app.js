@@ -198,6 +198,15 @@ function isTypingInMain() {
 let loadSeq = 0;
 let loadingMoreTasks = false;
 
+function handleUnauthorized() {
+  loadSeq += 1;
+  keepSession(null);
+  ui.data = null;
+  ui.openTasks = [];
+  closePreview();
+  render();
+}
+
 async function load({ preservePages = true, forceRender = false } = {}) {
   const seq = ++loadSeq;
   if (!session) {
@@ -208,10 +217,7 @@ async function load({ preservePages = true, forceRender = false } = {}) {
   const { status, data } = await api('/owner/state');
   if (seq !== loadSeq) return;
   if (status === 401) {
-    keepSession(null);
-    ui.data = null;
-    closePreview();
-    render();
+    handleUnauthorized();
     return;
   }
   if (status !== 200) {
@@ -229,6 +235,10 @@ async function load({ preservePages = true, forceRender = false } = {}) {
   while (pagesFetched < targetPages && hasMore && nextAfter) {
     const nextRes = await api(`/owner/state?tasks_after=${encodeURIComponent(nextAfter)}`);
     if (seq !== loadSeq) return;
+    if (nextRes.status === 401) {
+      handleUnauthorized();
+      return;
+    }
     if (nextRes.status !== 200) break;
     const chunk = nextRes.data.open_tasks ?? [];
     for (const tk of chunk) {
@@ -268,6 +278,10 @@ async function loadMoreTasks() {
   const seq = ++loadSeq;
   try {
     const { status, data } = await api(`/owner/state?tasks_after=${encodeURIComponent(ui.data.open_tasks_next_after)}`);
+    if (status === 401) {
+      handleUnauthorized();
+      return;
+    }
     if (status !== 200 || seq !== loadSeq) return;
     const seen = new Set(ui.openTasks.map((tk) => tk.id_str));
     for (const tk of data.open_tasks ?? []) {
@@ -290,6 +304,10 @@ async function loadAudit(more = false) {
   const beforeId = more && last ? (last.id_str ?? String(last.id)) : '';
   const before = beforeId ? `&before=${encodeURIComponent(beforeId)}` : '';
   const { status, data } = await api(`/owner/audit?limit=100${before}`);
+  if (status === 401) {
+    handleUnauthorized();
+    return;
+  }
   if (status !== 200) return;
   ui.audit = more ? ui.audit.concat(data.entries) : data.entries;
   ui.auditDone = data.entries.length < 100;
@@ -1103,11 +1121,9 @@ const toggleLang = () => {
   if ($('projects-dialog').open) renderProjectsDialog();
 };
 const doLogout = async () => {
+  loadSeq += 1;
   await api('/owner/logout', {});
-  keepSession(null);
-  ui.data = null;
-  closePreview();
-  render();
+  handleUnauthorized();
 };
 const toggleSidebar = () => {
   ui.sideFolded = !ui.sideFolded;

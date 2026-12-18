@@ -40,28 +40,38 @@ function parsePreviewOrigins(raw, publicOrigin) {
   if (typeof raw !== 'string' || !raw.trim()) return Object.freeze([]);
   const items = raw.split(',').map((s) => s.trim()).filter(Boolean);
   if (items.length > 20) throw new Error('BOARD_PREVIEW_ORIGINS allows at most 20 origins');
+  const SAFE_HOST = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*|\[[0-9a-f:]+\])$/i;
   const out = new Set();
-  for (const item of items) {
-    if (/[\s;*'"]/.test(item)) {
-      throw new Error(`BOARD_PREVIEW_ORIGINS contains invalid or wildcard origin: ${item}`);
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    const tag = `BOARD_PREVIEW_ORIGINS entry #${i + 1}`;
+    // Never echo raw values in error messages: they may contain pasted credentials or tokens.
+    if (/[\u0000-\u0020\u007f;%*'"]/.test(item)) {
+      throw new Error(`${tag} contains invalid, encoded, or wildcard characters`);
+    }
+    if (item.includes('?') || item.includes('#')) {
+      throw new Error(`${tag} must be a bare origin without query or fragment`);
     }
     let u;
     try {
       u = new URL(item);
     } catch {
-      throw new Error(`BOARD_PREVIEW_ORIGINS contains an invalid URL origin: ${item}`);
+      throw new Error(`${tag} is not a valid URL origin`);
     }
     if (u.protocol !== 'https:') {
-      throw new Error(`BOARD_PREVIEW_ORIGINS entries must use https: ${item}`);
+      throw new Error(`${tag} must use https`);
     }
     if (u.username || u.password) {
-      throw new Error(`BOARD_PREVIEW_ORIGINS entries must not include credentials: ${item}`);
+      throw new Error(`${tag} must not include credentials`);
     }
     if ((u.pathname && u.pathname !== '/') || u.search || u.hash) {
-      throw new Error(`BOARD_PREVIEW_ORIGINS entries must be bare origins without path, query, or hash: ${item}`);
+      throw new Error(`${tag} must be a bare origin without path, query, or fragment`);
+    }
+    if (!SAFE_HOST.test(u.hostname) || /[\u0000-\u0020\u007f;%*'"]/.test(u.origin)) {
+      throw new Error(`${tag} has an invalid hostname`);
     }
     if (u.origin === publicOrigin) {
-      throw new Error('BOARD_PREVIEW_ORIGINS must not include the board own origin');
+      throw new Error(`${tag} must not match the board own origin`);
     }
     out.add(u.origin);
   }
