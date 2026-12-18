@@ -46,6 +46,31 @@ try {
   if (localStorage.getItem('wb-side-folded') === '1') ui.sideFolded = true;
 } catch { /* storage may be blocked; defaults apply */ }
 
+function loadSavedDrafts() {
+  try {
+    const raw = sessionStorage.getItem('wb-reply-drafts');
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === 'string' && v) ui.drafts.set(k, v);
+      }
+    }
+  } catch { /* ignore */ }
+}
+
+function persistDrafts() {
+  try {
+    if (!ui.drafts.size) {
+      sessionStorage.removeItem('wb-reply-drafts');
+      return;
+    }
+    sessionStorage.setItem('wb-reply-drafts', JSON.stringify(Object.fromEntries(ui.drafts)));
+  } catch { /* ignore */ }
+}
+
+loadSavedDrafts();
+
 const t = (key) => STRINGS[ui.lang]?.[key] ?? STRINGS.en[key] ?? key;
 const $ = (id) => document.getElementById(id);
 const currentLocale = () => (ui.lang === 'zh' ? 'zh-CN' : 'en-US');
@@ -296,7 +321,7 @@ function commitReplyEntry(entry, { keepalive = false } = {}) {
     } catch {
       if (reqEpoch === sessionEpoch) {
         pendingReplies.delete(entry.qKey);
-        if (entry.draftBackup) ui.drafts.set(entry.qKey, entry.draftBackup);
+        if (entry.draftBackup) { ui.drafts.set(entry.qKey, entry.draftBackup); persistDrafts(); }
         if (!loggingOut) {
           render({ animateFlip: true });
           showStatusError(t('replyFailed'));
@@ -317,7 +342,7 @@ function commitReplyEntry(entry, { keepalive = false } = {}) {
       return true;
     }
     pendingReplies.delete(entry.qKey);
-    if (entry.draftBackup) ui.drafts.set(entry.qKey, entry.draftBackup);
+    if (entry.draftBackup) { ui.drafts.set(entry.qKey, entry.draftBackup); persistDrafts(); }
     if (!loggingOut) {
       render({ animateFlip: true });
       showStatusError(r.data?.message || r.data?.error || t('replyFailed'));
@@ -332,7 +357,7 @@ function undoReplyEntry(entry) {
   entry.state = 'undone';
   entry.suppressedDismiss = true;
   pendingReplies.delete(entry.qKey);
-  if (entry.draftBackup) ui.drafts.set(entry.qKey, entry.draftBackup);
+  if (entry.draftBackup) { ui.drafts.set(entry.qKey, entry.draftBackup); persistDrafts(); }
   render({ animateFlip: true });
   showStatusDone(t('undone'));
 }
@@ -353,8 +378,9 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
 
   // 1. Synchronous registration BEFORE any micro-delay or animation (zero loss window).
   flushOldestUndoableIfAtCap();
-  const draftBackup = ui.drafts.get(qKey) ?? '';
+  const draftBackup = ui.drafts.get(qKey) ?? (typeof payload.text === 'string' ? payload.text : '');
   ui.drafts.delete(qKey);
+  persistDrafts();
   const entry = {
     id: ++replyEntrySeq,
     sessionEpoch,
@@ -437,15 +463,21 @@ function focusedReplyQuestionKey(newData) {
 let loadSeq = 0;
 let loadingMoreTasks = false;
 
-function handleUnauthorized(expectedEpoch = sessionEpoch) {
+function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedDrafts = true } = {}) {
   if (expectedEpoch !== sessionEpoch) return;
   sessionEpoch += 1;
   loggingOut = false;
   loadSeq += 1;
   for (const entry of pendingReplies.values()) {
+    if (preserveUncommittedDrafts && (entry.state === 'undoable' || entry.state === 'committing')) {
+      const recoverable = entry.draftBackup || (typeof entry.payload?.text === 'string' ? entry.payload.text : '');
+      if (recoverable) ui.drafts.set(entry.qKey, recoverable);
+    }
     entry.suppressedDismiss = true;
     entry.state = 'aborted';
   }
+  if (!preserveUncommittedDrafts) ui.drafts.clear();
+  persistDrafts();
   pendingReplies.clear();
   undoStack.clear();
   keepSession(null);
@@ -1146,7 +1178,11 @@ function renderDecisionBox(c, q, cardEl) {
     maxlength: 4000,
     rows: 1,
     'data-qkey': qKey,
-    oninput: (ev) => { ui.drafts.set(qKey, ev.target.value); },
+    oninput: (ev) => {
+      if (ev.target.value) ui.drafts.set(qKey, ev.target.value);
+      else ui.drafts.delete(qKey);
+      persistDrafts();
+    },
     onblur: () => { if (ui.dirtyWhileTyping) load({ forceRender: true }); },
   });
   textarea.value = ui.drafts.get(qKey) ?? '';
@@ -2042,7 +2078,7 @@ const doLogout = async () => {
   try {
     await api('/owner/logout', {});
   } catch { /* ignore network errors on logout */ }
-  handleUnauthorized(logoutEpoch);
+  handleUnauthorized(logoutEpoch, { preserveUncommittedDrafts: false });
 };
 
 const toggleSidebar = () => {

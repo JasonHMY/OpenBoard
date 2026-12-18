@@ -948,6 +948,52 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       assert.equal(uc.state, 'waiting', `undo-cap-${n} must be committed before logout`);
     }
 
+    // 10. R2 P1 regression: 401 during reply commit MUST preserve ALL uncommitted pending drafts (both the 401-failing
+    //     reply AND sibling undoable replies) across re-login in the same tab!
+    const link2 = (await board.admin('POST', '/admin/login-links', {})).data.url;
+    await cdp.send('Page.navigate', { url: link2 });
+    for (let i = 0; i < 40; i += 1) {
+      if (await cdp.evalJs(`Boolean(document.querySelector('[data-card="backend/qview-sync"] textarea'))`)) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    await cdp.evalJs(`(() => {
+      const prevFetch = window.fetch.bind(window);
+      window.fetch = async (url, init) => {
+        if (String(url) === '/owner/reply') {
+          return new Response(JSON.stringify({ error: 'login_required' }), { status: 401, headers: { 'content-type': 'application/json' } });
+        }
+        return prevFetch(url, init);
+      };
+      const ta1 = document.querySelector('[data-card="backend/qview-sync"] textarea');
+      ta1.value = 'Draft one survives 401';
+      ta1.dispatchEvent(new Event('input'));
+      document.querySelector('[data-card="backend/qview-sync"] .reply-form').requestSubmit();
+      const ta2 = document.querySelector('[data-card="backend/err-restore"] textarea');
+      ta2.value = 'Draft two survives 401';
+      ta2.dispatchEvent(new Event('input'));
+      document.querySelector('[data-card="backend/err-restore"] .reply-form').requestSubmit();
+    })()`);
+    // Wait until the first reply auto-commits and receives 401 -> UI drops cleanly to sign-in box.
+    for (let i = 0; i < 80; i += 1) {
+      if (await cdp.evalJs(`Boolean(document.querySelector('.sign-in-box'))`)) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(await cdp.evalJs(`Boolean(document.querySelector('.sign-in-box'))`), true);
+    // Re-login with a fresh link in the same tab -> BOTH uncommitted drafts MUST be restored!
+    const link3 = (await board.admin('POST', '/admin/login-links', {})).data.url;
+    await cdp.send('Page.navigate', { url: link3 });
+    for (let i = 0; i < 40; i += 1) {
+      if (await cdp.evalJs(`Boolean(document.querySelector('[data-card="backend/qview-sync"] textarea'))`)) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const restoredAfter401 = await cdp.evalJs(`({
+      d1: document.querySelector('[data-card="backend/qview-sync"] textarea')?.value || '',
+      d2: document.querySelector('[data-card="backend/err-restore"] textarea')?.value || '',
+    })`);
+    assert.equal(restoredAfter401.d1, 'Draft one survives 401');
+    assert.equal(restoredAfter401.d2, 'Draft two survives 401');
+
     assert.deepEqual(pageErrors, []);
     assert.deepEqual(consoleErrors, []);
   });
