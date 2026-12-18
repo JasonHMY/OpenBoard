@@ -1,0 +1,301 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { describe, test } from 'node:test';
+import { startBoard } from './helpers.js';
+import { main as cli } from '../src/cli.js';
+import { defaultEntryPath, manifestPath, relayPidPath, relayServicePath, tokenPath } from '../src/install.js';
+import { relayLockPath, relayStatePath, relayTargetsPath } from '../src/relay.js';
+
+const ROOT = path.resolve(new URL('..', import.meta.url).pathname);
+
+function mkEnv(t, board, extra = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-relay-cli-home-'));
+  const serviceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-relay-cli-svc-'));
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-relay-cli-work-'));
+  fs.chmodSync(home, 0o700);
+  t.after(() => {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(serviceDir, { recursive: true, force: true });
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+  return {
+    home,
+    serviceDir,
+    work,
+    env: {
+      ...process.env,
+      HOME: work,
+      BOARD_ROOT: ROOT,
+      BOARD_HOME: home,
+      BOARD_URL: board.base,
+      BOARD_ADMIN_KEY: board.adminKey,
+      BOARD_SERVICE_DIR: serviceDir,
+      BOARD_RELAY_STOP_TIMEOUT_MS: '400',
+      ...extra,
+    },
+  };
+}
+
+async function runCliCapture(argv, env) {
+  let stdout = '';
+  let stderr = '';
+  const origOut = process.stdout.write.bind(process.stdout);
+  const origErr = process.stderr.write.bind(process.stderr);
+  process.stdout.write = (chunk) => { stdout += String(chunk); return true; };
+  process.stderr.write = (chunk) => { stderr += String(chunk); return true; };
+  let code;
+  let error = null;
+  try {
+    code = await cli(argv, env);
+  } catch (e) {
+    error = e;
+    code = e.exitCode ?? 2;
+  } finally {
+    process.stdout.write = origOut;
+    process.stderr.write = origErr;
+  }
+  return { code, stdout, stderr, error };
+}
+
+async function spawnStubbornLockHolder(t, home) {
+  const relayMod = new URL('../src/relay.js', import.meta.url).href;
+  const child = spawn(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `import fs from 'node:fs';
+import { acquireRelayLock } from ${JSON.stringify(relayMod)};
+process.on('SIGTERM', () => {});
+process.on('SIGINT', () => {});
+const lock = acquireRelayLock(${JSON.stringify(home)});
+fs.writeFileSync(${JSON.stringify(relayPidPath(home))}, String(process.pid) + '\\n', { mode: 0o600 });
+process.stdout.write('STUBBORN_READY\\n');
+setInterval(() => {}, 60000);`,
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  t.after(() => { try { child.kill('SIGKILL'); } catch {} });
+  await new Promise((resolve, reject) => {
+    let buf = '';
+    child.stdout.on('data', (d) => {
+      buf += d.toString('utf8');
+      if (buf.includes('STUBBORN_READY')) resolve();
+    });
+    child.on('exit', (c) => reject(new Error(`stubborn holder exited early: ${c}`)));
+  });
+  return child;
+}
+
+async function startWebhook(t) {
+  const hits = [];
+  const srv = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const ch of req) chunks.push(ch);
+    hits.push({ headers: req.headers, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise((r) => srv.close(r)));
+  return { url: `http://127.0.0.1:${srv.address().port}/hook`, hits };
+}
+
+describe('Batch 4B: Host relay CLI, shared service lifecycle & P1-3 fail-closed uninstall', () => {
+  test('relay target add/list/remove, agent route, relay once, and start/status/stop lifecycle', async (t) => {
+    const board = await startBoard();
+    t.after(() => board.close());
+    await board.project('app');
+    const owner = await board.owner();
+    const hook = await startWebhook(t);
+    const ctx = mkEnv(t, board, { TEST_HOOK_HMAC: ['my', 'demo', 'hmac'].join('-') });
+
+    // Add pull agent first, then bind route via `board agent route`.
+    let r = await runCliCapture(['agent', 'add', 'bot-one', '--kind', 'codex'], ctx.env);
+    assert.equal(r.code, 0, r.error?.message || r.stdout);
+
+    // Reject t3 target without --destinations
+    r = await runCliCapture([
+      'relay', 'target', 'add', 'bad-t3', '--type', 't3', '--command', '/bin/true', '--agents', 'bot-one',
+    ], ctx.env);
+    assert.notEqual(r.code, 0);
+
+    // Add valid webhook target reading HMAC from env var (never argv)
+    r = await runCliCapture([
+      'relay', 'target', 'add', 'local-hook',
+      '--type', 'webhook',
+      '--url', hook.url,
+      '--allow-local-http',
+      '--secret-env', 'TEST_HOOK_HMAC',
+      '--agents', 'bot-one',
+    ], ctx.env);
+    assert.equal(r.code, 0, r.error?.message || r.stdout);
+    assert.equal(fs.statSync(relayTargetsPath(ctx.home)).mode & 0o777, 0o600);
+
+    // `relay target list --json` MUST redact secret
+    r = await runCliCapture(['relay', 'target', 'list', '--json'], ctx.env);
+    assert.equal(r.code, 0);
+    const listed = JSON.parse(r.stdout);
+    assert.equal(listed['local-hook'].type, 'webhook');
+    assert.equal(listed['local-hook'].has_secret, true);
+    assert.equal(listed['local-hook'].secret, undefined);
+    assert.equal(r.stdout.includes('my-demo-hmac'), false);
+
+    // Bind push route via `board agent route`
+    r = await runCliCapture([
+      'agent', 'route', 'bot-one', '--channel', 'push-webhook', '--route', '{"target":"local-hook"}',
+    ], ctx.env);
+    assert.equal(r.code, 0, r.error?.message || r.stdout);
+
+    // Dispatch task & deliver via `board relay once`
+    await owner('POST', '/owner/task', { project: 'app', agent_id: 'bot-one', text: 'Deliver via CLI' });
+    r = await runCliCapture(['relay', 'once', '--json'], ctx.env);
+    assert.equal(r.code, 0, r.error?.message || r.stdout);
+    assert.equal(JSON.parse(r.stdout).delivered, 1);
+    assert.equal(hook.hits.length, 1);
+    assert.equal(hook.hits[0].body.text, 'Deliver via CLI');
+
+    // Start background daemon, verify status, then stop cleanly
+    r = await runCliCapture(['relay', 'start', '--interval-ms', '200'], ctx.env);
+    assert.equal(r.code, 0, r.error?.message || r.stdout);
+    t.after(() => {
+      try {
+        const pid = Number(fs.readFileSync(relayPidPath(ctx.home), 'utf8').trim());
+        if (pid > 1) process.kill(pid, 'SIGKILL');
+      } catch {}
+    });
+    r = await runCliCapture(['relay', 'status', '--json'], ctx.env);
+    assert.equal(r.code, 0);
+    const stUp = JSON.parse(r.stdout);
+    assert.equal(stUp.running, true);
+    assert.equal(stUp.lock_held, true);
+
+    r = await runCliCapture(['relay', 'stop'], ctx.env);
+    assert.equal(r.code, 0, r.error?.message || r.stdout);
+    r = await runCliCapture(['relay', 'status', '--json'], ctx.env);
+    assert.equal(JSON.parse(r.stdout).running, false);
+    assert.equal(JSON.parse(r.stdout).lock_held, false);
+
+    // Remove target
+    r = await runCliCapture(['relay', 'target', 'remove', 'local-hook'], ctx.env);
+    assert.equal(r.code, 0);
+  });
+
+  test('P1-3: single agent remove keeps shared relay for other bound agents, and aborts on stop failure for last agent even with --force', async (t) => {
+    const board = await startBoard();
+    t.after(() => board.close());
+    await board.project('app');
+    const hook = await startWebhook(t);
+    const ctx = mkEnv(t, board);
+
+    assert.equal((await runCliCapture(['agent', 'add', 'share-a', '--kind', 'codex'], ctx.env)).code, 0);
+    assert.equal((await runCliCapture(['agent', 'add', 'share-b', '--kind', 'codex'], ctx.env)).code, 0);
+    assert.equal((await runCliCapture([
+      'relay', 'target', 'add', 'h1', '--type', 'webhook', '--url', hook.url, '--allow-local-http', '--agents', 'share-a,share-b',
+    ], ctx.env)).code, 0);
+    assert.equal((await runCliCapture(['agent', 'route', 'share-a', '--channel', 'push-webhook', '--route', '{"target":"h1"}'], ctx.env)).code, 0);
+    assert.equal((await runCliCapture(['agent', 'route', 'share-b', '--channel', 'push-webhook', '--route', '{"target":"h1"}'], ctx.env)).code, 0);
+    assert.equal((await runCliCapture(['relay', 'install-service', '--type', 'pid', '--no-load'], ctx.env)).code, 0);
+
+    // Write a relay-state.json entry so we verify preservation on stop failure
+    fs.writeFileSync(relayStatePath(ctx.home), '{"version":1,"snapshots":{},"items":{}}\n', { mode: 0o600 });
+
+    // Start real stubborn lock holder simulating a relay process that refuses to stop
+    const stubborn = await spawnStubbornLockHolder(t, ctx.home);
+
+    // Removing share-a (NOT the last user) MUST succeed without stopping shared relay!
+    const remA = await runCliCapture(['agent', 'remove', 'share-a'], ctx.env);
+    assert.equal(remA.code, 0, remA.error?.message || remA.stdout);
+    const svcAfterA = JSON.parse(fs.readFileSync(relayServicePath(ctx.home), 'utf8'));
+    assert.deepEqual(svcAfterA.bound_agents, ['share-b']);
+    assert.equal(fs.existsSync(tokenPath(ctx.home, 'share-a')), false);
+
+    // Now share-b IS the last user! Even with --force, stop failure MUST abort and preserve ALL of share-b's files + relay files!
+    const remBFail = await runCliCapture(['agent', 'remove', 'share-b', '--force'], ctx.env);
+    assert.notEqual(remBFail.code, 0);
+    assert.equal(fs.existsSync(manifestPath(ctx.home, 'share-b')), true);
+    assert.equal(fs.existsSync(tokenPath(ctx.home, 'share-b')), true);
+    assert.equal(fs.existsSync(defaultEntryPath(ctx.home, 'share-b')), true);
+    assert.equal(fs.existsSync(relayServicePath(ctx.home)), true);
+    assert.equal(fs.existsSync(relayStatePath(ctx.home)), true);
+
+    // Kill stubborn holder, then retry `agent remove share-b` -> succeeds cleanly with 0 residue!
+    const exited = new Promise((r) => stubborn.once('exit', r));
+    stubborn.kill('SIGKILL');
+    await exited;
+
+    const remBOk = await runCliCapture(['agent', 'remove', 'share-b'], ctx.env);
+    assert.equal(remBOk.code, 0, remBOk.error?.message || remBOk.stdout);
+    assert.equal(fs.existsSync(relayServicePath(ctx.home)), false);
+    assert.equal(fs.existsSync(relayStatePath(ctx.home)), false);
+    assert.equal(fs.existsSync(relayLockPath(ctx.home)), false);
+    assert.equal(fs.existsSync(tokenPath(ctx.home, 'share-b')), false);
+  });
+
+  test('P1-3: whole-site board uninstall --force stops shared relay FIRST, preserves both shared agents on stop failure, and reaches Residue: 0 on retry', async (t) => {
+    const board = await startBoard();
+    t.after(() => board.close());
+    await board.project('app');
+    const hook = await startWebhook(t);
+    const ctx = mkEnv(t, board);
+
+    assert.equal((await runCliCapture(['agent', 'add', 'uni-a', '--kind', 'codex'], ctx.env)).code, 0);
+    assert.equal((await runCliCapture(['agent', 'add', 'uni-b', '--kind', 'codex'], ctx.env)).code, 0);
+    assert.equal((await runCliCapture([
+      'relay', 'target', 'add', 'h1', '--type', 'webhook', '--url', hook.url, '--allow-local-http', '--agents', 'uni-a,uni-b',
+    ], ctx.env)).code, 0);
+    assert.equal((await runCliCapture(['agent', 'route', 'uni-a', '--channel', 'push-webhook', '--route', '{"target":"h1"}'], ctx.env)).code, 0);
+    assert.equal((await runCliCapture(['agent', 'route', 'uni-b', '--channel', 'push-webhook', '--route', '{"target":"h1"}'], ctx.env)).code, 0);
+    assert.equal((await runCliCapture(['relay', 'install-service', '--type', 'launchd', '--no-load'], ctx.env)).code, 0);
+    fs.writeFileSync(relayStatePath(ctx.home), '{"version":1,"snapshots":{},"items":{}}\n', { mode: 0o600 });
+
+    const svcMeta = JSON.parse(fs.readFileSync(relayServicePath(ctx.home), 'utf8'));
+    assert.ok(svcMeta.service_path && fs.existsSync(svcMeta.service_path));
+
+    // Inject stop failure via real stubborn lock holder
+    const stubborn = await spawnStubbornLockHolder(t, ctx.home);
+
+    // Run `bin/board uninstall --force` with BOARD_DOCKER=missing-docker so it tests host uninstall path cleanly
+    const runUninstall = (extraArgs = []) => spawnSync(
+      path.join(ROOT, 'bin', 'board'),
+      ['uninstall', ...extraArgs],
+      {
+        env: {
+          ...ctx.env,
+          BOARD_DOCKER: 'nonexistent-docker-bin-for-test',
+          BOARD_SCAN_DIRS: ctx.work,
+        },
+        encoding: 'utf8',
+      },
+    );
+
+    const failOut = runUninstall(['--force']);
+    assert.notEqual(failOut.status, 0, `expected uninstall --force to abort on stop failure:\n${failOut.stdout}\n${failOut.stderr}`);
+
+    // BOTH agents' manifests, tokens, entry files, service file, relay-service.json, relay-targets.json, relay-state.json MUST remain untouched!
+    for (const id of ['uni-a', 'uni-b']) {
+      assert.equal(fs.existsSync(manifestPath(ctx.home, id)), true, `manifest for ${id} must survive`);
+      assert.equal(fs.existsSync(tokenPath(ctx.home, id)), true, `token for ${id} must survive`);
+      assert.equal(fs.existsSync(defaultEntryPath(ctx.home, id)), true, `entry for ${id} must survive`);
+    }
+    assert.equal(fs.existsSync(svcMeta.service_path), true, 'service plist must survive');
+    assert.equal(fs.existsSync(relayServicePath(ctx.home)), true, 'relay-service.json must survive');
+    assert.equal(fs.existsSync(relayTargetsPath(ctx.home)), true, 'relay-targets.json must survive');
+    assert.equal(fs.existsSync(relayStatePath(ctx.home)), true, 'relay-state.json must survive');
+
+    // Kill stubborn holder and retry uninstall -> MUST complete with Residue: 0!
+    const exited = new Promise((r) => stubborn.once('exit', r));
+    stubborn.kill('SIGKILL');
+    await exited;
+
+    const okOut = runUninstall([]);
+    assert.equal(okOut.status, 0, `expected retry uninstall to succeed:\n${okOut.stdout}\n${okOut.stderr}`);
+    assert.match(okOut.stdout, /Residue: 0/);
+    assert.equal(fs.existsSync(svcMeta.service_path), false);
+    assert.equal(fs.existsSync(ctx.home), false);
+  });
+});

@@ -1,17 +1,26 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parsePgBigInt } from './ids.js';
 import {
-  agentsDir, beginEntry, boardHome, defaultEntryPath, entryBlock, finishEntry, insertBlock, machineName, manifestPath,
-  mask, newManifest, readManifest, readToken, scanForId, scanForToken, step, tokenPath, undoManifest, writeStandalone,
-  writeToken,
+  agentsDir, beginEntry, boardHome, cleanupSharedRelayFiles, defaultEntryPath, entryBlock, finishEntry, insertBlock,
+  isPidAlive, LAUNCHD_PLIST_NAME, machineName, manifestPath, mask, newManifest, probeRelayLock,
+  purgeAgentFromRelayStateIfUnlocked, readManifest, readRelayPid, readRelayService, readToken,
+  removeAgentFromRelayTargets, relayLogPath, relayPidPath, relayServicePath, saveManifest, saveRelayService,
+  saveRelayTargets, scanForId, scanForToken, step, stopSharedRelay, SYSTEMD_UNIT_NAME, tokenPath, undoManifest,
+  writeStandalone, writeToken,
 } from './install.js';
+import { isAllowedUrlIp, loadRelayState, loadRelayTargets, relayLockPath, relayStatePath, relayTargetsPath, runRelayOnce, startRelayLoop } from './relay.js';
 
 // The Node half of `board`. bin/board handles setup, uninstall and the environment check, then hands
 // everything else to this file (on the host, or inside the app image).
 const AGENT_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+const TARGET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const BOARD_SECRET = /wb[alsi]_[A-Za-z0-9_-]{43}/;
 const DEEP_FILES = ['.claude.json', '.claude/settings.json', '.claude/settings.local.json', '.claude/CLAUDE.md',
   '.codex/config.toml', '.codex/AGENTS.md', '.gemini/settings.json', '.cursor/mcp.json'];
 
@@ -44,7 +53,7 @@ export function parseArgs(argv) {
     const name = a.slice(2, eq > 0 ? eq : undefined);
     let value = true;
     if (eq > 0) value = a.slice(eq + 1);
-    else if (!['json', 'force', 'local', 'deep', 'help', 'look', 'clear-options', 'clear-steps'].includes(name)) {
+    else if (!['json', 'force', 'local', 'deep', 'help', 'look', 'clear-options', 'clear-steps', 'allow-local-http', 'no-load'].includes(name)) {
       if (i + 1 >= argv.length) throw new CliError(2, `--${name} needs a value`);
       value = argv[++i];
     }
@@ -206,6 +215,19 @@ async function installAgent(s, id, opts, register) {
     step(s.home, manifest, { type: 'secret_ref', path: tokenPath(s.home, id), key: null }, () => {
       writeToken(s.home, id, token);
     });
+    if (opts.channel && String(opts.channel).startsWith('push-')) {
+      step(s.home, manifest, { type: 'relay_binding', path: relayServicePath(s.home) }, () => {
+        const svc = readRelayService(s.home);
+        const bound = new Set(svc?.bound_agents || []);
+        bound.add(id);
+        saveRelayService(s.home, {
+          service_type: svc?.service_type || 'none',
+          service_path: svc?.service_path ?? null,
+          loaded: Boolean(svc?.loaded),
+          bound_agents: [...bound],
+        });
+      });
+    }
     const projects = await call(s, 'POST', '/api/v1/list_projects', { token, body: {} });
     if (projects.status !== 200) throw new Error(`smoke test list_projects answered ${projects.status}`);
     const first = projects.data.projects[0]?.name;
@@ -287,6 +309,18 @@ function checkId(id, usage) {
 
 async function agentRemove(s, id, flags) {
   checkId(id, 'usage: board agent remove <id> [--force] [--local]');
+  // P1-3 Step 0: Check shared relay ownership BEFORE touching server row, manifest, token, or relay files.
+  // If this agent is the last bound user of the shared relay, stopping it MUST succeed (even with --force).
+  const svcBefore = readRelayService(s.home);
+  const wasBound = Boolean(svcBefore && Array.isArray(svcBefore.bound_agents) && svcBefore.bound_agents.includes(id));
+  const isLastRelayUser = wasBound && svcBefore.bound_agents.filter((x) => x !== id).length === 0;
+  if (isLastRelayUser) {
+    const stopped = await stopSharedRelay(s.home, { env: s.env });
+    if (!stopped.ok) {
+      throw new CliError(1, `Cannot stop shared relay for last bound agent ${id}: ${stopped.note}. Leaving all agent and relay files intact (--force cannot skip stopping a running relay).`);
+    }
+    out(`0. Shared relay stopped (last bound agent ${id}).`);
+  }
   let serverManifest = null;
   let tokenState;
   if (flags.local && fs.existsSync(tokenPath(s.home, id))) {
@@ -331,6 +365,19 @@ async function agentRemove(s, id, flags) {
   } else {
     out('5. No install record on this machine.');
   }
+  // Ensure relay service/targets/state references for this agent are cleaned even if manifest predated relay_binding.
+  const svcNow = readRelayService(s.home);
+  if (svcNow && Array.isArray(svcNow.bound_agents) && svcNow.bound_agents.includes(id)) {
+    const remaining = svcNow.bound_agents.filter((x) => x !== id);
+    if (remaining.length === 0) {
+      const cleaned = cleanupSharedRelayFiles(s.home, { removeTargets: false });
+      if (!cleaned.ok) throw new CliError(1, `Could not clean shared relay files: ${cleaned.note}`);
+    } else {
+      saveRelayService(s.home, { ...svcNow, bound_agents: remaining });
+    }
+  }
+  removeAgentFromRelayTargets(s.home, id);
+  purgeAgentFromRelayStateIfUnlocked(s.home, id);
   out('7. Residue check:');
   return doctor(s, id, { ...flags, tokenState, extraPaths: touched });
 }
@@ -398,8 +445,19 @@ async function doctor(s, id, flags = {}) {
   return code;
 }
 
-// Used by `board uninstall`: undo every agent installed on this machine, then look for leftover markers.
-function uninstallAgents(s, flags) {
+// Used by `board uninstall`: stop shared relay FIRST (never skipped by --force),
+// then undo every agent installed on this machine, then look for leftover markers.
+async function uninstallAgents(s, flags) {
+  const hasRelayArtifacts = fs.existsSync(relayServicePath(s.home)) ||
+    fs.existsSync(relayPidPath(s.home)) ||
+    fs.existsSync(relayLockPath(s.home));
+  if (hasRelayArtifacts) {
+    const stopped = await stopSharedRelay(s.home, { env: s.env });
+    if (!stopped.ok) {
+      out(`shared relay stop failed: ${stopped.note}`);
+      return 1;
+    }
+  }
   let ok = true;
   const entryPaths = new Set();
   let names = [];
@@ -435,6 +493,431 @@ function uninstallAgents(s, flags) {
   return ok && !leftovers ? 0 : 1;
 }
 
+function xmlEsc(text) {
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function readSecretFromFile(file) {
+  const abs = path.resolve(String(file));
+  const fd = fs.openSync(abs, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) throw new CliError(2, '--secret-file must be a regular file');
+    if ((st.mode & 0o777) !== 0o600) throw new CliError(2, '--secret-file must have exact mode 0600');
+    return fs.readFileSync(fd, 'utf8').trim();
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+async function agentRoute(s, id, flags) {
+  checkId(id, 'usage: board agent route <id> --channel pull|push-<name> [--route JSON]');
+  if (!flags.channel || flags.channel === true) {
+    throw new CliError(2, 'usage: board agent route <id> --channel pull|push-<name> [--route JSON]');
+  }
+  const channel = String(flags.channel);
+  const route = routeFrom(flags);
+  const res = must(await admin(s, 'PUT', `/admin/agents/${id}/route`, { channel, route }), 'Updating agent route');
+  const ag = res.agent;
+  const svc = readRelayService(s.home);
+  if (channel.startsWith('push-')) {
+    const bound = new Set(svc?.bound_agents || []);
+    bound.add(id);
+    saveRelayService(s.home, {
+      service_type: svc?.service_type || 'none',
+      service_path: svc?.service_path ?? null,
+      loaded: Boolean(svc?.loaded),
+      bound_agents: [...bound],
+    });
+    const manifest = readManifest(s.home, id);
+    if (manifest && !manifest.entries.some((e) => e.type === 'relay_binding' && !e.undone_at && e.status === 'done')) {
+      const entry = beginEntry(s.home, manifest, { type: 'relay_binding', path: relayServicePath(s.home) });
+      finishEntry(s.home, manifest, entry);
+      await admin(s, 'PUT', `/admin/agents/${id}/manifest`, { manifest });
+    }
+  } else if (svc && Array.isArray(svc.bound_agents) && svc.bound_agents.includes(id)) {
+    saveRelayService(s.home, { ...svc, bound_agents: svc.bound_agents.filter((x) => x !== id) });
+  }
+  if (flags.json) json(ag);
+  else out(`Agent ${id} route updated: channel=${ag.channel} route_version=${ag.route_version} bound_by=${ag.route_bound_by}`);
+  return 0;
+}
+
+function relayTargetCmd(s, actionName, name, flags) {
+  if (actionName === 'list') {
+    const doc = loadRelayTargets(s.home);
+    const redacted = {};
+    for (const [k, v] of Object.entries(doc.targets)) {
+      const { secret, ...rest } = v || {};
+      redacted[k] = { ...rest, has_secret: Boolean(secret) };
+    }
+    if (flags.json) json(redacted);
+    else if (!Object.keys(redacted).length) out('No relay targets configured.');
+    else {
+      for (const [k, v] of Object.entries(redacted)) {
+        out(`${k}\t${v.type}\tagents=${(v.allowed_agent_ids || []).join(',')}${v.url ? `\t${v.url}` : ''}${v.command ? `\t${v.command}` : ''}`);
+      }
+    }
+    return 0;
+  }
+  if (actionName === 'remove') {
+    if (!name || !TARGET_NAME.test(name)) throw new CliError(2, 'usage: board relay target remove <name>');
+    const doc = loadRelayTargets(s.home);
+    if (!Object.prototype.hasOwnProperty.call(doc.targets, name)) {
+      throw new CliError(1, `No relay target named ${name}`);
+    }
+    delete doc.targets[name];
+    if (Object.keys(doc.targets).length === 0) {
+      try { fs.unlinkSync(relayTargetsPath(s.home)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    } else {
+      saveRelayTargets(s.home, doc);
+    }
+    out(`Relay target ${name} removed.`);
+    return 0;
+  }
+  if (actionName !== 'add') {
+    throw new CliError(2, 'usage: board relay target add|list|remove ...');
+  }
+  if (!name || !TARGET_NAME.test(name)) throw new CliError(2, 'Target name must be 1-64 characters: letters, digits, . _ -');
+  if (flags.secret !== undefined) {
+    throw new CliError(2, 'Never pass webhook secrets on the command line; use --secret-env VAR or --secret-file PATH');
+  }
+  const type = String(flags.type || '');
+  if (!['webhook', 't3', 'openbot'].includes(type)) {
+    throw new CliError(2, '--type must be webhook, t3, or openbot');
+  }
+  const agents = String(flags.agents || '').split(',').map((x) => x.trim()).filter(Boolean);
+  if (!agents.length || !agents.every((a) => AGENT_ID.test(a))) {
+    throw new CliError(2, '--agents must be a non-empty comma-separated list of agent ids');
+  }
+  let timeoutMs;
+  if (flags['timeout-ms'] !== undefined) {
+    timeoutMs = Number(flags['timeout-ms']);
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 50 || timeoutMs > 60000) {
+      throw new CliError(2, '--timeout-ms must be an integer from 50 to 60000');
+    }
+  }
+  let entry;
+  if (type === 'webhook') {
+    if (!flags.url || flags.url === true) throw new CliError(2, 'webhook target requires --url');
+    const urlStr = String(flags.url).trim();
+    if (BOARD_SECRET.test(urlStr)) throw new CliError(2, 'webhook url must not contain board secrets');
+    let u;
+    try { u = new URL(urlStr); } catch { throw new CliError(2, '--url must be a valid http(s) URL'); }
+    if (u.username || u.password) throw new CliError(2, '--url must not include credentials');
+    const allowLocal = Boolean(flags['allow-local-http']);
+    if (u.protocol !== 'https:' && !(u.protocol === 'http:' && allowLocal)) {
+      throw new CliError(2, 'webhook target requires https:// (or http:// to loopback with --allow-local-http)');
+    }
+    const host = u.hostname.startsWith('[') && u.hostname.endsWith(']') ? u.hostname.slice(1, -1) : u.hostname;
+    if (net.isIP(host) !== 0 && !isAllowedUrlIp(host, u.protocol, allowLocal)) {
+      throw new CliError(2, `webhook host ${host} is blocked by SSRF policy`);
+    }
+    let hmacSecret;
+    if (flags['secret-env'] && flags['secret-file']) {
+      throw new CliError(2, 'Use only one of --secret-env or --secret-file');
+    }
+    if (flags['secret-env']) {
+      const envName = String(flags['secret-env']);
+      hmacSecret = s.env[envName];
+      if (!hmacSecret) throw new CliError(2, `Environment variable ${envName} is empty or unset`);
+    } else if (flags['secret-file']) {
+      hmacSecret = readSecretFromFile(flags['secret-file']);
+      if (!hmacSecret) throw new CliError(2, '--secret-file is empty');
+    }
+    if (hmacSecret && BOARD_SECRET.test(hmacSecret)) {
+      throw new CliError(2, 'webhook secret must not hold a board credential');
+    }
+    entry = {
+      type: 'webhook',
+      url: urlStr,
+      allow_local_http: allowLocal,
+      allowed_agent_ids: [...new Set(agents)].sort(),
+      ...(hmacSecret ? { secret: hmacSecret } : {}),
+      ...(timeoutMs !== undefined ? { timeout_ms: timeoutMs } : {}),
+    };
+  } else {
+    if (!flags.command || flags.command === true || !path.isAbsolute(String(flags.command))) {
+      throw new CliError(2, `${type} target requires an absolute --command path`);
+    }
+    const destinations = String(flags.destinations || '').split(',').map((x) => x.trim()).filter(Boolean);
+    if (!destinations.length) {
+      throw new CliError(2, `${type} target requires non-empty --destinations allowlist`);
+    }
+    let args = [];
+    if (flags.args !== undefined) {
+      try { args = JSON.parse(String(flags.args)); } catch { throw new CliError(2, '--args must be a JSON string array'); }
+      if (!Array.isArray(args) || !args.every((a) => typeof a === 'string')) {
+        throw new CliError(2, '--args must be a JSON string array');
+      }
+    }
+    if (BOARD_SECRET.test(String(flags.command)) || BOARD_SECRET.test(JSON.stringify(args)) || BOARD_SECRET.test(JSON.stringify(destinations))) {
+      throw new CliError(2, 'target configuration must not hold board secrets');
+    }
+    entry = {
+      type,
+      command: String(flags.command),
+      args,
+      allowed_agent_ids: [...new Set(agents)].sort(),
+      allowed_destinations: [...new Set(destinations)].sort(),
+      ...(timeoutMs !== undefined ? { timeout_ms: timeoutMs } : {}),
+    };
+  }
+  const doc = loadRelayTargets(s.home);
+  doc.targets[name] = entry;
+  saveRelayTargets(s.home, doc);
+  out(`Relay target ${name} (${type}) saved to ${relayTargetsPath(s.home)} (0600).`);
+  return 0;
+}
+
+async function relayStartCmd(s, flags) {
+  const intervalMs = flags['interval-ms'] === undefined ? 5000 : Number(flags['interval-ms']);
+  if (!Number.isInteger(intervalMs) || intervalMs < 100 || intervalMs > 300000) {
+    throw new CliError(2, '--interval-ms must be an integer from 100 to 300000');
+  }
+  if (probeRelayLock(s.home).held) {
+    throw new CliError(1, 'Shared relay is already running (relay.lock is held).');
+  }
+  fs.mkdirSync(s.home, { recursive: true, mode: 0o700 });
+  try { fs.unlinkSync(relayPidPath(s.home)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  const logFd = fs.openSync(relayLogPath(s.home), fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW || 0), 0o600);
+  fs.fchmodSync(logFd, 0o600);
+  const baseUrl = flags.url ? String(flags.url).replace(/\/+$/, '') : s.url;
+  const child = spawn(
+    process.execPath,
+    [path.join(s.root, 'src', 'cli.js'), '_relay-daemon', '--url', baseUrl, '--interval-ms', String(intervalMs)],
+    {
+      detached: true,
+      stdio: ['ignore', logFd, logFd],
+      env: { ...s.env, BOARD_ROOT: s.root, BOARD_HOME: s.home, BOARD_URL: baseUrl },
+    },
+  );
+  let childExited = false;
+  child.once('exit', () => { childExited = true; });
+  child.unref();
+  fs.closeSync(logFd);
+
+  // Wait for the child to write relay.pid (which happens strictly AFTER it acquires relay.lock)
+  // before probing relay.lock, so we never race with our own child for the flock.
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    if (childExited) break;
+    const pid = readRelayPid(s.home);
+    if (pid === child.pid && probeRelayLock(s.home).held) {
+      const svc = readRelayService(s.home);
+      saveRelayService(s.home, {
+        service_type: svc?.service_type && svc.service_type !== 'none' ? svc.service_type : 'pid',
+        service_path: svc?.service_path ?? null,
+        loaded: Boolean(svc?.loaded),
+        bound_agents: svc?.bound_agents || [],
+      });
+      out(`Shared relay started (pid ${pid}).`);
+      return 0;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new CliError(1, `Shared relay failed to start; check ${relayLogPath(s.home)}.`);
+}
+
+async function relayInstallServiceCmd(s, flags) {
+  let svcType = String(flags.type || 'auto');
+  if (svcType === 'auto') {
+    svcType = process.platform === 'darwin' ? 'launchd' : process.platform === 'linux' ? 'systemd' : 'pid';
+  }
+  if (!['launchd', 'systemd', 'pid'].includes(svcType)) {
+    throw new CliError(2, '--type must be auto, launchd, systemd, or pid');
+  }
+  const intervalMs = flags['interval-ms'] === undefined ? 5000 : Number(flags['interval-ms']);
+  if (!Number.isInteger(intervalMs) || intervalMs < 100 || intervalMs > 300000) {
+    throw new CliError(2, '--interval-ms must be an integer from 100 to 300000');
+  }
+  const baseUrl = flags.url ? String(flags.url).replace(/\/+$/, '') : s.url;
+  const existing = readRelayService(s.home);
+  const bound = new Set(existing?.bound_agents || []);
+  if (flags.agents) {
+    for (const a of String(flags.agents).split(',').map((x) => x.trim()).filter(Boolean)) {
+      if (!AGENT_ID.test(a)) throw new CliError(2, `invalid agent id: ${a}`);
+      bound.add(a);
+    }
+  }
+  const noLoad = Boolean(flags['no-load']);
+  const homeDir = s.env.HOME || os.homedir();
+  let servicePath = null;
+  let loaded = false;
+
+  if (svcType === 'launchd') {
+    const dir = s.env.BOARD_SERVICE_DIR || path.join(homeDir, 'Library', 'LaunchAgents');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    servicePath = path.join(dir, LAUNCHD_PLIST_NAME);
+    const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>io.workboard-core.relay</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${xmlEsc(process.execPath)}</string>
+    <string>${xmlEsc(path.join(s.root, 'src', 'cli.js'))}</string>
+    <string>_relay-daemon</string>
+    <string>--url</string><string>${xmlEsc(baseUrl)}</string>
+    <string>--interval-ms</string><string>${intervalMs}</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>BOARD_ROOT</key><string>${xmlEsc(s.root)}</string>
+    <key>BOARD_HOME</key><string>${xmlEsc(s.home)}</string>
+    <key>BOARD_URL</key><string>${xmlEsc(baseUrl)}</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>${xmlEsc(relayLogPath(s.home))}</string>
+  <key>StandardErrorPath</key><string>${xmlEsc(relayLogPath(s.home))}</string>
+</dict>
+</plist>
+`;
+    fs.writeFileSync(servicePath, plist, { mode: 0o600 });
+    if (!noLoad) {
+      const uid = typeof process.getuid === 'function' ? process.getuid() : '';
+      const r = spawnSync('launchctl', ['bootstrap', `gui/${uid}`, servicePath], { encoding: 'utf8' });
+      if (r.status !== 0) throw new CliError(1, `launchctl bootstrap failed: ${(r.stderr || r.stdout || '').trim()}`);
+      loaded = true;
+    }
+  } else if (svcType === 'systemd') {
+    const dir = s.env.BOARD_SERVICE_DIR || path.join(homeDir, '.config', 'systemd', 'user');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    servicePath = path.join(dir, SYSTEMD_UNIT_NAME);
+    const unit = `[Unit]
+Description=workboard-core host push relay
+After=network.target
+
+[Service]
+Type=simple
+Environment=BOARD_ROOT=${s.root}
+Environment=BOARD_HOME=${s.home}
+Environment=BOARD_URL=${baseUrl}
+ExecStart=${process.execPath} ${path.join(s.root, 'src', 'cli.js')} _relay-daemon --url ${baseUrl} --interval-ms ${intervalMs}
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+`;
+    fs.writeFileSync(servicePath, unit, { mode: 0o600 });
+    if (!noLoad) {
+      spawnSync('systemctl', ['--user', 'daemon-reload'], { encoding: 'utf8' });
+      const r = spawnSync('systemctl', ['--user', 'enable', '--now', SYSTEMD_UNIT_NAME], { encoding: 'utf8' });
+      if (r.status !== 0) throw new CliError(1, `systemctl enable failed: ${(r.stderr || r.stdout || '').trim()}`);
+      loaded = true;
+    }
+  }
+
+  saveRelayService(s.home, {
+    service_type: svcType,
+    service_path: servicePath,
+    loaded,
+    bound_agents: [...bound],
+  });
+  if (svcType === 'pid' && !noLoad) {
+    await relayStartCmd(s, flags);
+  }
+  out(`Shared relay service installed (${svcType}${servicePath ? `: ${servicePath}` : ''}).`);
+  return 0;
+}
+
+async function relayCmd(s, sub, rest, flags) {
+  if (sub === 'target') {
+    return relayTargetCmd(s, rest[0], rest[1], flags);
+  }
+  if (sub === 'once') {
+    const baseUrl = flags.url ? String(flags.url).replace(/\/+$/, '') : s.url;
+    const res = await runRelayOnce({ home: s.home, baseUrl });
+    if (flags.json) json(res);
+    else out(`relay once: delivered=${res.delivered} checking=${res.checking} failed=${res.failed} skipped=${res.skipped} errors=${res.errors}`);
+    return res.errors > 0 ? 1 : 0;
+  }
+  if (sub === 'start') {
+    return relayStartCmd(s, flags);
+  }
+  if (sub === 'stop') {
+    const stopped = await stopSharedRelay(s.home, { env: s.env });
+    if (!stopped.ok) throw new CliError(1, stopped.note);
+    try { fs.unlinkSync(relayPidPath(s.home)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    out('Shared relay stopped.');
+    return 0;
+  }
+  if (sub === 'status') {
+    const svc = readRelayService(s.home);
+    const pid = readRelayPid(s.home);
+    const lockHeld = probeRelayLock(s.home).held;
+    const running = lockHeld || Boolean(pid && isPidAlive(pid) && lockHeld);
+    const targetsDoc = fs.existsSync(relayTargetsPath(s.home)) ? loadRelayTargets(s.home) : { targets: {} };
+    const stateDoc = fs.existsSync(relayStatePath(s.home)) ? loadRelayState(s.home) : { items: {} };
+    const info = {
+      running,
+      pid: running ? pid : null,
+      lock_held: lockHeld,
+      service_type: svc?.service_type || 'none',
+      service_path: svc?.service_path ?? null,
+      bound_agents: svc?.bound_agents || [],
+      targets_count: Object.keys(targetsDoc.targets).length,
+      state_items: Object.keys(stateDoc.items).length,
+    };
+    if (flags.json) json(info);
+    else out(`relay: ${info.running ? `running (pid ${info.pid ?? 'unknown'})` : 'stopped'}, service=${info.service_type}, bound_agents=${info.bound_agents.length}, targets=${info.targets_count}`);
+    return 0;
+  }
+  if (sub === 'install-service') {
+    return relayInstallServiceCmd(s, flags);
+  }
+  if (sub === 'uninstall-service') {
+    const stopped = await stopSharedRelay(s.home, { env: s.env });
+    if (!stopped.ok) throw new CliError(1, `Cannot uninstall relay service while still running: ${stopped.note}`);
+    const svc = readRelayService(s.home);
+    if (svc?.service_path && fs.existsSync(svc.service_path)) {
+      const base = path.basename(svc.service_path);
+      if (base === LAUNCHD_PLIST_NAME || base === SYSTEMD_UNIT_NAME) fs.unlinkSync(svc.service_path);
+    }
+    try { fs.unlinkSync(relayPidPath(s.home)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    if (svc && Array.isArray(svc.bound_agents) && svc.bound_agents.length > 0) {
+      saveRelayService(s.home, { service_type: 'none', service_path: null, loaded: false, bound_agents: svc.bound_agents });
+    } else {
+      try { fs.unlinkSync(relayServicePath(s.home)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    }
+    out('Shared relay service uninstalled.');
+    return 0;
+  }
+  throw new CliError(2, 'usage: board relay target|once|start|stop|status|install-service|uninstall-service');
+}
+
+async function relayDaemonCmd(s, flags) {
+  const intervalMs = flags['interval-ms'] === undefined ? 5000 : Number(flags['interval-ms']);
+  const baseUrl = flags.url ? String(flags.url).replace(/\/+$/, '') : s.url;
+  const loop = startRelayLoop({
+    home: s.home,
+    baseUrl,
+    intervalMs,
+    onError: (e) => err(`relay: ${mask(e.message)}`),
+  });
+  fs.writeFileSync(relayPidPath(s.home), `${process.pid}\n`, { mode: 0o600 });
+  fs.chmodSync(relayPidPath(s.home), 0o600);
+  await new Promise((resolve) => {
+    const shutdown = () => {
+      loop.stop().finally(() => {
+        try { fs.unlinkSync(relayPidPath(s.home)); } catch {}
+        resolve();
+      });
+    };
+    process.once('SIGTERM', shutdown);
+    process.once('SIGINT', shutdown);
+  });
+  return 0;
+}
+
 const HELP = `board: the workboard-core command line
 
 Owner and setup (run in the board checkout):
@@ -446,7 +929,10 @@ Owner and setup (run in the board checkout):
   board agent add <id> --kind <kind> [--channel pull|push-<name> --route JSON] [--label L]
                   [--entry FILE] [--projects a,b] [--actions x,y]
   board agent remove <id> [--force] [--local]
+  board agent route <id> --channel pull|push-<name> [--route JSON]
   board agent list [--json]
+  board relay target add|list|remove ...
+  board relay once|start|stop|status|install-service|uninstall-service
   board invite [--projects a,b] [--actions x,y] [--minutes 60]
   board questions [--json]              open questions from agents
   board reply QUESTION_ID "ANSWER" | --option CHOICE   answer as the owner (same as the page)
@@ -515,6 +1001,7 @@ export async function main(argv, env = process.env) {
     case 'agent': {
       if (sub === 'add') return agentAdd(s, rest[0], flags);
       if (sub === 'remove') return agentRemove(s, rest[0], flags);
+      if (sub === 'route') return agentRoute(s, rest[0], flags);
       if (sub === 'list') {
         const r = must(await admin(s, 'GET', '/admin/agents'), 'Listing agents');
         const rows = r.agents.map(({ id, label, kind, channel, revoked_at, last_seen_at }) => ({ id, label, kind, channel, revoked_at, last_seen_at }));
@@ -522,7 +1009,23 @@ export async function main(argv, env = process.env) {
         else for (const a of rows) out(`${a.id}\t${a.kind}\t${a.channel}\t${a.revoked_at ? `revoked ${a.revoked_at}` : 'active'}\tlast seen ${a.last_seen_at ?? 'never'}`);
         return 0;
       }
-      throw new CliError(2, 'usage: board agent add|remove|list');
+      throw new CliError(2, 'usage: board agent add|remove|route|list');
+    }
+    case 'relay':
+      return relayCmd(s, sub, rest, flags);
+    case '_relay-daemon':
+      return relayDaemonCmd(s, flags);
+    case '_stop-relay': {
+      const stopped = await stopSharedRelay(s.home, { env: s.env });
+      if (!stopped.ok) throw new CliError(1, stopped.note);
+      out(stopped.note);
+      return 0;
+    }
+    case '_clean-relay-files': {
+      const cleaned = cleanupSharedRelayFiles(s.home, { removeTargets: true });
+      if (!cleaned.ok) throw new CliError(1, cleaned.note);
+      out(cleaned.note);
+      return 0;
     }
     case 'invite': {
       const minutes = flags.minutes === undefined ? 60 : Number(flags.minutes);

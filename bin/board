@@ -44,6 +44,12 @@ other_checkout() {
     --format '{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null | sort -u)
 }
 
+# Host-only commands (push relay, stop/clean relay) must execute directly on the host with Node 24.
+run_cli_host() {
+  have_node24 || die 'host push relay commands require Node 24 or newer on this machine'
+  BOARD_ROOT="$root" BOARD_HOME="$board_home" node "$root/src/cli.js" "$@"
+}
+
 # Same paths inside and outside the container, so files the CLI writes land where the agent expects them.
 run_cli() {
   if [[ ${BOARD_USE_DOCKER:-} != 1 ]] && have_node24; then
@@ -180,6 +186,15 @@ residue_check() {
     say '   docker: not installed here'
   fi
   if [[ -e $board_home ]]; then say "   $board_home: present"; hits=$((hits + 1)); else say "   $board_home: gone"; fi
+  local svc_file
+  for svc_file in \
+    "${BOARD_SERVICE_DIR:-$HOME/Library/LaunchAgents}/io.workboard-core.relay.plist" \
+    "${BOARD_SERVICE_DIR:-$HOME/.config/systemd/user}/workboard-core-relay.service"; do
+    if [[ -e $svc_file ]]; then
+      say "   relay service $svc_file: present"
+      hits=$((hits + 1))
+    fi
+  done
   if [[ ! -e $root/.env ]]; then
     say "   $root/.env: gone"
   elif [[ $env_created == no ]]; then
@@ -217,6 +232,12 @@ cmd_uninstall() {
     before=$(install_value PREEXISTING_IMAGES)
     env_created=$(install_value ENV_CREATED)
   fi
+  say '0. Stop shared relay service (if running)'
+  if [[ -e $board_home/relay-service.json || -e $board_home/relay.pid || -e $board_home/relay.lock ]]; then
+    run_cli_host _stop-relay || die 'could not stop the shared relay; aborting uninstall before touching any agent or site files (--force cannot skip stopping a running relay).'
+  else
+    say '   none'
+  fi
   say '1. Undo every agent installed on this machine'
   if [[ -d $board_home/agents ]] && [[ -n $(ls -A "$board_home/agents") ]]; then
     run_cli _uninstall-agents "$@" || die 'some agent files could not be undone (see above). Fix them, or rerun with --force.'
@@ -240,6 +261,9 @@ cmd_uninstall() {
     say '   docker not found; skipped'
   fi
   say '3. Remove local settings'
+  if [[ -e $board_home/relay-service.json || -e $board_home/relay.pid || -e $board_home/relay.lock || -e $board_home/relay-state.json || -e $board_home/relay-targets.json || -e $board_home/relay.log ]]; then
+    run_cli_host _clean-relay-files || die 'could not clean shared relay files'
+  fi
   if [[ $env_created == no ]]; then say "   keeping $root/.env: it was there before setup"; else rm -f -- "$root/.env"; fi
   rm -f -- "$board_home/install.env"
   if [[ -d $board_home/agents ]]; then rmdir -- "$board_home/agents" 2>/dev/null || say "   $board_home/agents is not empty; left in place"; fi
@@ -251,6 +275,7 @@ cmd_uninstall() {
 case ${1:-} in
   setup) shift; cmd_setup "$@" ;;
   uninstall) shift; cmd_uninstall "$@" ;;
+  relay|_relay-daemon|_stop-relay|_clean-relay-files) run_cli_host "$@" ;;
   doctor)
     if (($# == 1)); then cmd_doctor_env; else run_cli "$@"; fi ;;
   *) run_cli "$@" ;;

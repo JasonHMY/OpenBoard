@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { redact } from './secrets.js';
+import { acquireRelayLock, loadRelayState, loadRelayTargets, relayLockPath, relayStatePath, relayTargetsPath, saveRelayState } from './relay.js';
 
 // The machine-side half of adding and removing an agent: the local manifest, the entry marker block,
 // the token file, undo in reverse, and the residue scan used by `board doctor <id>`.
@@ -18,6 +20,11 @@ export const agentsDir = (home) => path.join(home, 'agents');
 export const tokenPath = (home, id) => path.join(agentsDir(home), `wb-agent.${id}.token`);
 export const manifestPath = (home, id) => path.join(agentsDir(home), `wb-agent.${id}.manifest.json`);
 export const defaultEntryPath = (home, id) => path.join(agentsDir(home), `wb-agent.${id}.md`);
+export const relayServicePath = (home) => path.join(home, 'relay-service.json');
+export const relayPidPath = (home) => path.join(home, 'relay.pid');
+export const relayLogPath = (home) => path.join(home, 'relay.log');
+export const LAUNCHD_PLIST_NAME = 'io.workboard-core.relay.plist';
+export const SYSTEMD_UNIT_NAME = 'workboard-core-relay.service';
 export const markerBegin = (id) => `<!-- wb-agent:${id} begin -->`;
 export const markerEnd = (id) => `<!-- wb-agent:${id} end -->`;
 export const machineName = (env = process.env) => env.BOARD_MACHINE || os.hostname();
@@ -135,9 +142,264 @@ export function undoEntry(home, entry, id, { force = false } = {}) {
       return removeFile(entry.path, entry.sha256, force);
     case 'marker_block':
       return removeBlock(entry, id, force);
+    case 'relay_binding':
+      return undoRelayBinding(home, id);
     default:
       return { ok: false, note: `unknown entry type ${entry.type}` };
   }
+}
+
+function writePrivateAtomic(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  try {
+    const st = fs.lstatSync(file);
+    if (st.isSymbolicLink() || !st.isFile()) throw new Error(`${file} must be a regular file`);
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  const tmp = `${file}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o600);
+  try {
+    fs.writeFileSync(fd, Buffer.from(text, 'utf8'));
+    fs.fchmodSync(fd, 0o600);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmp, file);
+}
+
+export function readRelayService(home) {
+  const file = relayServicePath(home);
+  let fd;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  } catch (e) {
+    if (e.code === 'ENOENT') return null;
+    throw e;
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) throw new Error(`${file} must be a regular file`);
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+      throw new Error(`${file} must be owned by the current user`);
+    }
+    if ((st.mode & 0o777) !== 0o600) {
+      throw new Error(`${file} must have exact mode 0600`);
+    }
+    return JSON.parse(fs.readFileSync(fd, 'utf8'));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export function saveRelayService(home, meta) {
+  const normalized = {
+    version: 1,
+    service_type: meta.service_type || 'none',
+    service_path: meta.service_path ?? null,
+    loaded: Boolean(meta.loaded),
+    bound_agents: [...new Set((meta.bound_agents || []).filter((x) => typeof x === 'string' && x))].sort(),
+  };
+  writePrivateAtomic(relayServicePath(home), `${JSON.stringify(normalized, null, 2)}\n`);
+  return normalized;
+}
+
+export function saveRelayTargets(home, doc) {
+  writePrivateAtomic(relayTargetsPath(home), `${JSON.stringify({ version: 1, targets: doc.targets || {} }, null, 2)}\n`);
+}
+
+export function readRelayPid(home) {
+  const file = relayPidPath(home);
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8').trim();
+  } catch (e) {
+    if (e.code === 'ENOENT') return null;
+    throw e;
+  }
+  if (!raw) return null;
+  if (/^[0-9]+$/.test(raw)) {
+    const pid = Number(raw);
+    return Number.isInteger(pid) && pid > 1 ? pid : null;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    const pid = Number(parsed?.pid);
+    return Number.isInteger(pid) && pid > 1 ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM';
+  }
+}
+
+// Probe whether another process holds relay.lock WITHOUT creating a stray relay.lock file.
+export function probeRelayLock(home) {
+  if (!fs.existsSync(relayLockPath(home))) return { held: false };
+  try {
+    const lock = acquireRelayLock(home);
+    lock.release();
+    return { held: false };
+  } catch (e) {
+    if (e && e.code === 'relay_locked') return { held: true };
+    throw e;
+  }
+}
+
+const sleepAsync = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Stop the shared relay service/process and verify it exited and released relay.lock.
+// Fail-closed: NEVER returns ok: true while the process is still alive or relay.lock is still held.
+export async function stopSharedRelay(home, { env = process.env, stopTimeoutMs } = {}) {
+  const timeoutMs = Number.isInteger(stopTimeoutMs) && stopTimeoutMs >= 50
+    ? stopTimeoutMs
+    : (Number(env.BOARD_RELAY_STOP_TIMEOUT_MS) >= 50 ? Number(env.BOARD_RELAY_STOP_TIMEOUT_MS) : 5000);
+  const svc = readRelayService(home);
+
+  if (svc?.service_type === 'launchd' && svc.service_path && svc.loaded) {
+    const uid = typeof process.getuid === 'function' ? process.getuid() : '';
+    const r = spawnSync('launchctl', ['bootout', `gui/${uid}`, svc.service_path], { encoding: 'utf8' });
+    if (r.error && r.error.code !== 'ENOENT') {
+      return { ok: false, note: `launchctl bootout failed: ${r.error.message}` };
+    }
+    // Exit 3 / 113 means the service was already unloaded; any other non-zero exit fails closed.
+    if (typeof r.status === 'number' && r.status !== 0 && r.status !== 3 && r.status !== 113) {
+      return { ok: false, note: `launchctl bootout failed (exit ${r.status}): ${(r.stderr || r.stdout || '').trim()}` };
+    }
+  } else if (svc?.service_type === 'systemd' && svc.service_path && svc.loaded) {
+    const unit = path.basename(svc.service_path);
+    const r = spawnSync('systemctl', ['--user', 'disable', '--now', unit], { encoding: 'utf8' });
+    if (r.error && r.error.code !== 'ENOENT') {
+      return { ok: false, note: `systemctl stop failed: ${r.error.message}` };
+    }
+    if (typeof r.status === 'number' && r.status !== 0 && r.status !== 5) {
+      return { ok: false, note: `systemctl disable --now failed (exit ${r.status}): ${(r.stderr || r.stdout || '').trim()}` };
+    }
+  }
+
+  const pid = readRelayPid(home);
+  const lockInitiallyHeld = probeRelayLock(home).held;
+  if (pid && lockInitiallyHeld && isPidAlive(pid)) {
+    try {
+      process.kill(pid, 'SIGTERM');
+    } catch (e) {
+      if (e.code !== 'ESRCH') {
+        return { ok: false, note: `failed to signal relay pid ${pid}: ${e.message}` };
+      }
+    }
+  }
+
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const pidRunning = Boolean(pid && lockInitiallyHeld && isPidAlive(pid));
+    const lockHeld = probeRelayLock(home).held;
+    if (!pidRunning && !lockHeld) {
+      return { ok: true, note: 'shared relay stopped' };
+    }
+    await sleepAsync(50);
+  }
+
+  const stillPid = Boolean(pid && lockInitiallyHeld && isPidAlive(pid));
+  const stillLocked = probeRelayLock(home).held;
+  if (stillPid || stillLocked) {
+    return {
+      ok: false,
+      note: stillPid
+        ? `shared relay process (pid ${pid}) did not stop within ${timeoutMs}ms`
+        : `shared relay lock (${relayLockPath(home)}) is still held after ${timeoutMs}ms`,
+    };
+  }
+  return { ok: true, note: 'shared relay stopped' };
+}
+
+export function removeAgentFromRelayTargets(home, id) {
+  if (!fs.existsSync(relayTargetsPath(home))) return;
+  const doc = loadRelayTargets(home);
+  let changed = false;
+  for (const [name, cfg] of Object.entries(doc.targets)) {
+    if (Array.isArray(cfg?.allowed_agent_ids) && cfg.allowed_agent_ids.includes(id)) {
+      cfg.allowed_agent_ids = cfg.allowed_agent_ids.filter((x) => x !== id);
+      changed = true;
+      if (cfg.allowed_agent_ids.length === 0) delete doc.targets[name];
+    }
+  }
+  if (!changed) return;
+  if (Object.keys(doc.targets).length === 0) {
+    try { fs.unlinkSync(relayTargetsPath(home)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  } else {
+    saveRelayTargets(home, doc);
+  }
+}
+
+export function purgeAgentFromRelayStateIfUnlocked(home, id) {
+  if (!fs.existsSync(relayStatePath(home))) return;
+  if (probeRelayLock(home).held) return;
+  const lock = acquireRelayLock(home);
+  try {
+    const state = loadRelayState(home);
+    let changed = false;
+    for (const [k, item] of Object.entries(state.items || {})) {
+      if (item?.agent_id === id) {
+        delete state.items[k];
+        changed = true;
+      }
+    }
+    if (changed) saveRelayState(home, state);
+  } finally {
+    lock.release();
+  }
+}
+
+export function isKnownRelayServicePath(servicePath) {
+  if (typeof servicePath !== 'string' || !path.isAbsolute(servicePath)) return false;
+  const base = path.basename(servicePath);
+  return base === LAUNCHD_PLIST_NAME || base === SYSTEMD_UNIT_NAME;
+}
+
+// Removes shared relay service unit and all relay files under BOARD_HOME.
+// Refuses to remove anything if relay.lock is still held!
+export function cleanupSharedRelayFiles(home, { removeTargets = false } = {}) {
+  if (probeRelayLock(home).held) {
+    return { ok: false, note: 'shared relay lock is still held; refusing to delete relay files' };
+  }
+  const svc = readRelayService(home);
+  if (svc?.service_path && isKnownRelayServicePath(svc.service_path)) {
+    try { fs.unlinkSync(svc.service_path); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  }
+  const files = [relayServicePath(home), relayPidPath(home), relayLogPath(home), relayLockPath(home), relayStatePath(home)];
+  if (removeTargets) files.push(relayTargetsPath(home));
+  for (const f of files) {
+    try { fs.unlinkSync(f); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  }
+  return { ok: true, note: 'shared relay files removed' };
+}
+
+function undoRelayBinding(home, id) {
+  const svc = readRelayService(home);
+  if (svc && Array.isArray(svc.bound_agents) && svc.bound_agents.includes(id)) {
+    const remaining = svc.bound_agents.filter((x) => x !== id);
+    if (remaining.length === 0) {
+      if (probeRelayLock(home).held) {
+        return { ok: false, note: 'shared relay is still running for this last bound agent; stop it first' };
+      }
+      const clean = cleanupSharedRelayFiles(home, { removeTargets: false });
+      if (!clean.ok) return clean;
+    } else {
+      saveRelayService(home, { ...svc, bound_agents: remaining });
+    }
+  }
+  removeAgentFromRelayTargets(home, id);
+  purgeAgentFromRelayStateIfUnlocked(home, id);
+  return { ok: true, note: 'unbound from shared relay' };
 }
 
 function removeFile(file, expected, force) {
