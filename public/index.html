@@ -9,6 +9,7 @@
   <meta name="apple-mobile-web-app-title" content="OpenBoard">
   <meta name="theme-color" content="#F2F2F7" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <meta name="csp-nonce" content="__CSP_NONCE__">
   <title>OpenBoard</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
@@ -17,7 +18,9 @@
   <link rel="stylesheet" href="/design-system/components.css">
   <link rel="stylesheet" href="/wb-tokens.css">
   <link rel="stylesheet" href="/style.css">
+  <link rel="modulepreload" href="/design-system/ds.js">
   <link rel="modulepreload" href="/wb-body.js">
+  <script type="module" src="/design-system/ds.js"></script>
   <script type="module" src="/app.js"></script>
 </head>
 <body>

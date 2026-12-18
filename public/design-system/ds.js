@@ -1,0 +1,5802 @@
+// Design system optional behaviour for components.css. Zero external runtime dependencies (bundles pinned MIT motion-dom +
+// number-flow kernel; see THIRD_PARTY_NOTICES.md). Load it as a module script (type="module", src="ds.js"):
+// it wires up the page on load and sets window.ds. Or import { toast, number, spring, flip, autoHeight, toastStack, drawer, numberFlow } from './ds.js'.
+// Ref-05/12/15/16/17 craft & motion layer: swapText, morphButton, checkRing, progressRing, flyDot, glide, flip, pillTabs,
+// otp, toggleSecretMask, wireAccordion, setRange, inlineBar, scrub, curveScrub, streamText, spring, autoHeight, toastStack, drawer, numberFlow.
+// Everything here only adds to the CSS components: the page still reads and works without it.
+
+/*DS-MOTION-KERNEL-START*/
+/* Vendored MIT motion kernel: motion@15.0.3 + number-flow@0.6.2 (see THIRD_PARTY_NOTICES.md) */
+var __DS_MOTION_KERNEL__=(()=>{var Tt=Object.defineProperty;var Oe=Object.getOwnPropertyDescriptor;var Fe=Object.getOwnPropertyNames;var Le=Object.prototype.hasOwnProperty;var je=(e,t)=>{for(var i in t)Tt(e,i,{get:t[i],enumerable:!0})},Ge=(e,t,i,o)=>{if(t&&typeof t=="object"||typeof t=="function")for(let r of Fe(t))!Le.call(e,r)&&r!==i&&Tt(e,r,{get:()=>t[r],enumerable:!(o=Oe(t,r))||o.enumerable});return e};var We=e=>Ge(Tt({},"__esModule",{value:!0}),e);var gi={};je(gi,{NumberFlow:()=>X,animate:()=>Kt,canAnimate:()=>z,continuous:()=>ht,define:()=>bt,formatToData:()=>St,spring:()=>Nt,stagger:()=>zt});var Z=class{constructor(t){this.stop=()=>{for(let o of this.animations)o.stop()};let i=new Set;for(let o of t)o&&i.add(o.grouped||o);this.animations=[...i]}get finished(){return Promise.all(this.animations.map(t=>t.finished))}getAll(t){return this.animations[0][t]}attachTimeline(t){let i=this.animations.map(o=>o.attachTimeline(t));return()=>{i.forEach((o,r)=>{o&&o(),this.animations[r].stop()})}}get time(){return this.getAll("time")}set time(t){for(let i of this.animations)i.time=t}get speed(){return this.getAll("speed")}set speed(t){for(let i of this.animations)i.speed=t}get state(){return this.getAll("state")}get startTime(){return this.getAll("startTime")}get duration(){return Jt(this.animations,"duration")}get iterationDuration(){return Jt(this.animations,"iterationDuration")}play(){for(let t of this.animations)t.play()}pause(){for(let t of this.animations)t.pause()}cancel(){for(let t of this.animations)t.cancel()}complete(){for(let t of this.animations)t.complete()}};function Jt(e,t){let i=0;for(let o=0;o<e.length;o++){let r=e[o][t];r!==null&&r>i&&(i=r)}return i}var F=class extends Z{then(t,i){return this.finished.finally(t).then(()=>{})}};var _t=(e,t,i)=>i>t?t:i<e?e:i;var Et={};function Mt(e){let t;return()=>(t===void 0&&(t=e()),t)}var k=e=>e;var w=e=>e*1e3,T=e=>e/1e3;var Vt=(e,t,i)=>e*(3*(1-e)*((1-e)*t+e*i)+e*e);function V(e,t,i,o){return e===t&&i===o?k:r=>{let n=0,a=1,s=r;for(let m=0;;m++){s>=n&&s<=a||(s=(n+a)/2);let l=Vt(s,e,i)-r;if(l*l<1e-28||m===40)break;l>0?a=s:n=s,s-=l*1e-7/(Vt(s+1e-7,e,i)-r-l)}return Vt(s,t,o)}}var J=e=>t=>t<=.5?e(2*t)/2:(2-e(2*(1-t)))/2;var Q=e=>t=>1-e(1-t);var At=V(.33,1.53,.69,.99),L=Q(At),Qt=J(L);var te=e=>e>=1?1:(e*=2)<1?.5*L(e):.5*(2-Math.pow(2,-10*(e-1)));var tt=e=>1-Math.sin(Math.acos(e)),ee=Q(tt),ie=J(tt);var oe=V(.42,0,1,1),re=V(0,0,.58,1),ne=V(.42,0,.58,1);var j=e=>Array.isArray(e)&&typeof e[0]=="number";var Ue={linear:k,easeIn:oe,easeInOut:ne,easeOut:re,circIn:tt,circInOut:ie,circOut:ee,backIn:L,backInOut:Qt,backOut:At,anticipate:te},ze=e=>typeof e=="string",Dt=e=>{if(j(e)){typeof process<"u";let[t,i,o,r]=e;return V(t,i,o,r)}else if(ze(e))return typeof process<"u",Ue[e];return e};var O={delta:0,timestamp:0,isProcessing:!1};var et;function Ke(){et=void 0}var Ct={now:()=>(et===void 0&&Ct.set(O.isProcessing||Et.useManualTiming?O.timestamp:performance.now()),et),set:e=>{et=e,queueMicrotask(Ke)}};var it=e=>e.startsWith("--");function se(e,t,i){it(t)?e.style.setProperty(t,i):e.style[t]=i}var ae=(e,t,i)=>e.animate(t,i);function le(e,{repeat:t,repeatType:i="loop"},o,r=1){let n,a,s=0;for(let c=0;c<e.length;c++){let u=e[c];u!==null&&(s++||(n=u),a=u)}let l=r<0||t&&i!=="loop"&&t%2===1?0:s-1;return!l||o===void 0?l?a:n:o}var ot=(e,t,i=10)=>{let o="",r=Math.max(Math.round(t/i),2);for(let n=0;n<r;n++)o+=Math.round(e(n/(r-1))*1e4)/1e4+", ";return`linear(${o.substring(0,o.length-2)})`};function rt(e,t=50,i=2e4,o){let r=0,n=e.next(r);for(o?.push(n.value);!n.done&&r<i;)r+=t,n=e.next(r),o?.push(n.value);return r>=i?1/0:r}function pe(e,t=100,i){let{keyframes:o,velocity:r}=e,n=o&&o[o.length-1]-o[0],a=i({...e,velocity:r&&n?r*t/n:r,keyframes:[0,t]}),s=Math.min(rt(a),2e4);return{type:"keyframes",ease:m=>a.next(s*m).value/t,duration:T(s)}}var me=100,ce=10,He=1,qe=800,de=.3,Xe=.3,Ye=.01,Ze=2,Je=.005,Qe=.5,ti=.01,ei=10,fe=.05,he=e=>e<0?1/Math.max(1+e,fe):Math.max(1-e,fe);function ge(e,t){if(!(e>1))return 1;let i=Math.sqrt(e*e-1),o=e-i,r=e+i,n=2*i*Math.exp(-t)*(1+t);return xe(a=>r*Math.exp(-o*a)-o*Math.exp(-r*a)-n,a=>Math.exp(-r*a)-Math.exp(-o*a),t)/t}function It(e,t){return e*Math.sqrt(1-t*t)}var ii=12;function xe(e,t,i){let o=i;for(let r=1;r<ii;r++)o=o-e(o)/t(o);return o}var kt=.001;function oi({duration:e=qe,bounce:t=de}){let i,o,r=he(t);e=_t(ti,ei,T(e)),r<1?(i=l=>{let c=l*r,u=c*e,g=It(l,r),x=Math.exp(-u);return kt-c/g*x},o=l=>{let u=l*r*e,g=r*r*l*l*e,x=Math.exp(-u),y=It(l*l,r);return(-i(l)+kt>0?-1:1)*-g*x/y}):(i=l=>{let c=Math.exp(-l*e),u=l*e+1;return-kt+c*u},o=l=>{let c=Math.exp(-l*e),u=-l*(e*e);return c*u});let n=5/e,a=xe(i,o,n),s=a*ge(r,a*e),m=s*s;return{stiffness:m,damping:r*2*Math.sqrt(m),duration:w(e)}}var $t=(e,t)=>(t?e>=0:e>0)&&e<1/0;function Rt(e,t){if($t(e,t))return e}function ye(e){let t=Rt(e.stiffness),i=Rt(e.damping,!0),o=Rt(e.mass),r={...e,stiffness:t??me,damping:i??ce,mass:o??He,isResolvedFromDuration:!1,isTimeDefined:(t??i??o)===void 0&&(e.duration!==void 0||e.bounce!==void 0)};if(r.isTimeDefined){if(e.visualDuration){let n=he(e.bounce||0),a=2*Math.PI/(e.visualDuration*1.2)*ge(n,2*Math.PI/1.2);r.stiffness=a*a,r.damping=2*n*Math.sqrt(r.stiffness)}else Object.assign(r,oi(r)),r.isResolvedFromDuration=!0;(!$t(r.stiffness)||!$t(r.damping,!0))&&(r.stiffness=me,r.damping=ce)}return r}function ue(e=Xe,t=de){let i=typeof e!="object"?{visualDuration:e,keyframes:[0,1],bounce:t}:e,o=i.keyframes[0],r=i.keyframes[i.keyframes.length-1],n={done:!1,value:o},{stiffness:a,damping:s,mass:m,duration:l,isResolvedFromDuration:c,isTimeDefined:u}=ye(i),g=d=>c?0:-T(d),x=s/(2*Math.sqrt(a*m)),y=T(Math.sqrt(a/m)),h=x*y,p={target:r,delta:r-o,velocity:g(i.velocity)||0,restSpeed:0,restDelta:0},M=()=>{let d=Math.abs(p.delta)<5;p.restSpeed=i.restSpeed||(d?Ye:Ze),p.restDelta=i.restDelta||(d?Je:Qe)};M();let $,v,E;if(x<1){let d=It(y,x),f={A:0,sinC:0,cosC:0,t:-1,env:0,sin:0,cos:0};E=()=>{f.A=(p.velocity+h*p.delta)/d,f.sinC=h*f.A+p.delta*d,f.cosC=h*p.delta-f.A*d};let _=b=>{b!==f.t&&(f.t=b,f.env=Math.exp(-h*b),f.sin=Math.sin(d*b),f.cos=Math.cos(d*b))};$=b=>(_(b),p.target-f.env*(f.A*f.sin+p.delta*f.cos)),v=b=>(_(b),f.env*(f.sinC*f.sin+f.cosC*f.cos))}else if(x===1){let d={C:0};E=()=>{d.C=p.velocity+y*p.delta},$=f=>p.target-Math.exp(-y*f)*(p.delta+d.C*f),v=f=>Math.exp(-y*f)*(y*d.C*f-p.velocity)}else{let d=y*Math.sqrt(x*x-1),f=h-d,_=h+d,b=d<1||u?1/0:300/d,Y=(S,wt)=>Math.exp(wt>b?(h-S)*b-h*wt:-S*wt),B={S:0,F:0};E=()=>{let S=(p.velocity+h*p.delta)/d;B.S=(p.delta+S)/2,B.F=(p.delta-S)/2},$=S=>p.target-B.S*Y(f,S)-B.F*Y(_,S),v=S=>f*B.S*Y(f,S)+_*B.F*Y(_,S)}E();let N=c&&l||null,P={calculatedDuration:N,retarget:(d,f)=>{p.target=d[d.length-1],p.delta=p.target-d[0],p.velocity=g(f),i.restSpeed&&i.restDelta||M(),P.calculatedDuration=N,n.done=!1,E()},velocity:d=>w(v(d)),next:d=>{let f=$(d);if(c)n.done=d>=l;else{let _=w(v(d));n.done=Math.abs(_)<=p.restSpeed&&Math.abs(p.target-f)<=p.restDelta}return n.value=n.done?p.target:f,n},toString:()=>{let d=Math.min(rt(P),2e4),f=ot(_=>P.next(d*_).value,d,30);return d+"ms "+f}};return P}var Nt=Object.assign(ue,{applyToOptions:e=>{let t=pe(e,100,ue);return e.ease=t.ease,e.duration=w(t.duration),e.type="keyframes",e}});function ri(e,t){return{kind:e,animation:t,timestamp:Ct.now(),frameTimestamp:O.timestamp,frameIsProcessing:O.isProcessing}}function ve(e,t,i){let o=globalThis.__MOTION_INSPECT__;if(o)try{o({...ri("animation-start",e),options:i?{...t,...i}:t})}catch{}}var nt=class{constructor(){this.isResolved=!1}get finished(){return this._finished||(this._finished=this.isResolved?Promise.resolve():new Promise(t=>{this._resolve=t}))}updateFinished(){this._finished=this._resolve=void 0,this.isResolved=!1}notifyFinished(){this.isResolved=!0,this._resolve?.()}then(t,i){return this.finished.then(t,i)}};var be={};function st(e,t){let i=Mt(e);return()=>be[t]??i()}var Se=st(()=>window.ScrollTimeline!==void 0,"scrollTimeline");function Bt(e){for(let t=1;t<e.length;t++)e[t]??(e[t]=e[t-1])}var R=([e,t,i,o])=>`cubic-bezier(${e}, ${t}, ${i}, ${o})`;var Ot={linear:"linear",ease:"ease",easeIn:"ease-in",easeOut:"ease-out",easeInOut:"ease-in-out",circIn:R([0,.65,.55,1]),circOut:R([.55,0,1,.45]),backIn:R([.31,.01,.66,-.59]),backOut:R([.33,1.53,.69,.99])};var at=st(()=>{try{document.createElement("div").animate({opacity:0},{easing:"linear(0, 1)"})}catch{return!1}return!0},"linearEasing");function Ft(e,t){if(e)return typeof e=="function"?at()?ot(e,t):"ease-out":j(e)?R(e):Array.isArray(e)?e.map(i=>Ft(i,t)||Ot.easeOut):Ot[e]}function we(e,t,i,{delay:o=0,duration:r=300,repeat:n=0,repeatType:a,ease:s="easeOut",times:m}={},l){let c={[t]:i};m&&(c.offset=m);let u=Ft(s,r);Array.isArray(u)&&(c.easing=u);let g={delay:o,duration:r,easing:Array.isArray(u)?"linear":u,fill:"both",iterations:n+1,direction:a==="reverse"?"alternate":"normal"};return l&&(g.pseudoElement=l),ae(e,c,g)}function Te(e){return typeof e=="function"&&"applyToOptions"in e}function _e({type:e,...t}){return Te(e)&&at()?e.applyToOptions(t):(t.duration??(t.duration=300),t.ease??(t.ease="easeOut"),t)}var G=class extends nt{constructor(t){if(super(),this.finishedTime=null,this.isStopped=!1,this.manualStartTime=null,!t)return;let{element:i,name:o,keyframes:r,pseudoElement:n,allowFlatten:a=!1,finalKeyframe:s,onComplete:m}=t;this.isPseudoElement=!!n,this.allowFlatten=a,this.options=t,typeof process<"u";let l=_e(t);this.animation=we(i,o,r,l,n),l.autoplay===!1&&this.animation.pause(),this.animation.onfinish=this.onFinish=()=>{if(this.animation.onfinish=null,this.finishedTime=this.time,!n){let c=le(r,this.options,s,this.speed);this.updateMotionValue?.(c),se(i,o,c),this.animation.cancel()}m?.(),this.notifyFinished()},ve(this,t,l)}play(){this.isStopped||(this.manualStartTime=null,this.animation.onfinish=this.onFinish,this.animation.play(),this.state==="finished"&&this.updateFinished())}pause(){this.animation.pause()}complete(){this.isStopped||(this.animation.onfinish=this.onFinish),this.animation.finish?.()}cancel(){this.animation.onfinish=null;try{this.animation.cancel()}catch{}}stop(){this.isStopped||(this.isStopped=!0,!(this.state==="idle"||this.finishedTime!==null)&&(this.updateMotionValue?this.updateMotionValue():this.commitStyles(),this.isPseudoElement||this.cancel()))}commitStyles(){let t=this.options?.element;!this.isPseudoElement&&t?.isConnected&&this.animation.commitStyles?.()}get duration(){let t=this.animation.effect?.getComputedTiming?.().duration||0;return T(Number(t))}get iterationDuration(){let{delay:t=0}=this.options||{};return this.duration+T(t)}get time(){return T(Number(this.animation.currentTime)||0)}set time(t){let i=this.finishedTime!==null;this.manualStartTime=null,this.finishedTime=null,this.animation.currentTime=w(t),i&&(this.animation.pause(),this.updateFinished())}get speed(){return this.animation.playbackRate}set speed(t){t<0&&(this.finishedTime=null),this.animation.playbackRate=t}get state(){return this.finishedTime!==null?"finished":this.animation.playState}get startTime(){return this.manualStartTime??Number(this.animation.startTime)}set startTime(t){this.manualStartTime=this.animation.startTime=t}attachTimeline({timeline:t,onAttach:i,observe:o}){return this.allowFlatten&&this.animation.effect?.updateTiming({easing:"linear"}),this.animation.onfinish=this.onFinish=null,t&&Se()?(this.animation.timeline=t,i?.(this.animation),k):o(this)}};var Ee=new WeakMap,Lt=(e,t="")=>`${e}:${t}`;function jt(e){let t=Ee.get(e);return t||(t=new Map,Ee.set(e,t)),t}function Me(e,t){if(e?.inherit&&t){let{inherit:i,...o}=e;return{...t,...o}}return e}function Gt(e,t){let i=e?.[t]??e?.default??e;return i!==e?Me(i,e):i}var Ve=new Set(["borderWidth","borderTopWidth","borderRightWidth","borderBottomWidth","borderLeftWidth","borderRadius","borderTopLeftRadius","borderTopRightRadius","borderBottomRightRadius","borderBottomLeftRadius","width","maxWidth","height","maxHeight","top","right","bottom","left","inset","insetBlock","insetBlockStart","insetBlockEnd","insetInline","insetInlineStart","insetInlineEnd","padding","paddingTop","paddingRight","paddingBottom","paddingLeft","paddingBlock","paddingBlockStart","paddingBlockEnd","paddingInline","paddingInlineStart","paddingInlineEnd","margin","marginTop","marginRight","marginBottom","marginLeft","marginBlock","marginBlockStart","marginBlockEnd","marginInline","marginInlineStart","marginInlineEnd","fontSize","backgroundPositionX","backgroundPositionY"]);function Wt(e,t){for(let i=0;i<e.length;i++)typeof e[i]=="number"&&Ve.has(t)&&(e[i]=e[i]+"px")}var Ae={};function Ut(e,t,i){if(e==null)return[];if(e instanceof EventTarget)return[e];if(typeof e=="string"){let o=t?t.current:Ae.current?.root||document,r=i?.[e]??o.querySelectorAll(e);return r?Array.from(r):[]}return Array.from(e).filter(o=>o!=null)}function lt(e,t){let i=window.getComputedStyle(e);return it(t)?i.getPropertyValue(t):i[t]}function zt(e=.1,{startDelay:t=0,from:i=0,ease:o,grid:r}={}){let n={};return(a,s)=>{let m=n[s];if(!m){let[u,g]=r||[1/0,1],x=Math.min(u,s)-1,y=Math.max(g,Math.ceil(s/u))-1,h=typeof i=="number",p=i==="first"?0:i==="last"?1:.5,M=h?i%u:x*p,$=h?Math.floor(i/u):y*p;m=n[s]=[];for(let v=0;v<s;v++){let E=v%u,N=Math.floor(v/u),P=Math.min(E,x-E),d=Math.min(N,y-N);if(i==="random"){let f=Math.random()*(v+1)|0;m[v]=m[f],m[f]=v}else m[v]=i==="edges"?Math.min(x?P:d,y?d:P):Math.hypot(E-M,N-$)}m.push(r?Math.max(...m):s)}let l=e*m[a],c=e*m[s];return o&&c&&(l=Dt(o)(l/c)*c),t+l}}function De(e,t,i,o){let r=[];return ni(r,e,t,i,o),si(r)}function ni(e,t,i,o,r){if(t==null)return;let n=Ut(t,r),a=n.length;typeof process<"u";for(let s=0;s<a;s++){let m=n[s],l={...o};typeof l.delay=="function"&&(l.delay=l.delay(s,a));for(let c in i){let u=i[c];Array.isArray(u)||(u=[u]);let g={...Gt(l,c)};g.duration&&(g.duration=w(g.duration)),g.delay&&(g.delay=w(g.delay));let x=jt(m),y=Lt(c,g.pseudoElement||""),h=x.get(y);h&&h.stop(),e.push({map:x,key:y,unresolvedKeyframes:u,options:{...g,element:m,name:c,allowFlatten:!l.type&&!l.ease}})}}}function si(e){for(let i=0;i<e.length;i++){let{unresolvedKeyframes:o,options:r}=e[i],{element:n,name:a,pseudoElement:s}=r;!s&&o[0]===null&&(o[0]=lt(n,a)),Bt(o),Wt(o,a),!s&&o.length<2&&o.unshift(lt(n,a)),r.keyframes=o}let t=[];for(let i=0;i<e.length;i++){let{map:o,key:r,options:n}=e[i],a=new G(n);o.set(r,a),a.finished.finally(()=>o.delete(r)),t.push(a)}return t}var ai=e=>{function t(i,o,r){return new F(De(i,o,r,e))}return t},Kt=ai();var A=!0;var Ce=globalThis.process?.env?.NODE_ENV,li=Ce&&!Ce.toLowerCase().startsWith("prod");var Qr=String.raw,qt=String.raw,Pe=A&&(()=>{try{document.createElement("div").animate({opacity:0},{easing:"linear(0, 1)"})}catch{return!1}return!0})(),ke=A&&typeof CSS<"u"&&CSS.supports&&CSS.supports("line-height","mod(1,1)"),ct=A&&typeof matchMedia<"u"?matchMedia("(prefers-reduced-motion: reduce)"):null,U="--_number-flow-d-opacity",ft="--_number-flow-d-width",W="--_number-flow-dx",ut="--_number-flow-d",Re=(()=>{try{return CSS.registerProperty({name:U,syntax:"<number>",inherits:!1,initialValue:"0"}),CSS.registerProperty({name:W,syntax:"<length>",inherits:!0,initialValue:"0px"}),CSS.registerProperty({name:ft,syntax:"<number>",inherits:!1,initialValue:"0"}),CSS.registerProperty({name:ut,syntax:"<number>",inherits:!0,initialValue:"0"}),!0}catch{return!1}})(),mt="round(nearest, calc(var(--number-flow-mask-height, 0.25em) / 2), 1px)",D=`calc(${mt} * 2)`,Ht="var(--number-flow-mask-width, 0.5em)",I=`calc(${Ht} / var(--scale-x))`,pt="#000 0, transparent 71%",dt=qt`:host{display:inline-block;direction:ltr;white-space:nowrap;isolation:isolate;line-height:1}.number,.number__inner{display:inline-block;transform-origin:left top}:host([data-will-change]) :is(.number,.number__inner,.section,.digit,.digit__num,.symbol){will-change:transform}.number{--scale-x:calc(1 + var(${ft}) / var(--width));transform:translateX(var(${W})) scaleX(var(--scale-x));margin:0 calc(-1 * ${Ht});position:relative;-webkit-mask-image:linear-gradient(to right,transparent 0,#000 ${I},#000 calc(100% - ${I}),transparent ),linear-gradient(to bottom,transparent 0,#000 ${D},#000 calc(100% - ${D}),transparent 100% ),radial-gradient(at bottom right,${pt}),radial-gradient(at bottom left,${pt}),radial-gradient(at top left,${pt}),radial-gradient(at top right,${pt});-webkit-mask-size:100% calc(100% - ${D} * 2),calc(100% - ${I} * 2) 100%,${I} ${D},${I} ${D},${I} ${D},${I} ${D};-webkit-mask-position:center,center,top left,top right,bottom right,bottom left;-webkit-mask-repeat:no-repeat}.number__inner{padding:${mt} ${Ht};transform:scaleX(calc(1 / var(--scale-x))) translateX(calc(-1 * var(${W})))}:host > :not(.number){z-index:5}.section,.symbol{display:inline-block;position:relative;isolation:isolate}.section::after{content:'\200b';display:inline-block}.section--justify-left{transform-origin:center left}.section--justify-right{transform-origin:center right}.section > [inert],.symbol > [inert]{margin:0 !important;position:absolute !important;z-index:-1}.digit{display:inline-block;position:relative;--c:var(--current) + var(${ut})}.digit__num,.number .section::after{padding:${mt} 0}.digit__num{display:inline-block;--offset-raw:mod(var(--length) + var(--n) - mod(var(--c),var(--length)),var(--length));--offset:calc( var(--offset-raw) - var(--length) * round(down,var(--offset-raw) / (var(--length) / 2),1) );--y:clamp(-100%,var(--offset) * 100%,100%);transform:translateY(var(--y))}.digit__num[inert]{position:absolute;top:0;left:50%;transform:translateX(-50%) translateY(var(--y))}.digit:not(.is-spinning) .digit__num[inert]{display:none}.symbol__value{display:inline-block;mix-blend-mode:plus-lighter;white-space:pre}.section--justify-left .symbol > [inert]{left:0}.section--justify-right .symbol > [inert]{right:0}.animate-presence{opacity:calc(1 + var(${U}))}`,Ie=A&&typeof HTMLElement<"u"?HTMLElement:class{},$e=qt`:host{display:inline-block;direction:ltr;white-space:nowrap;line-height:1}span{display:inline-block}:host([data-will-change]) span{will-change:transform}.number,.digit{padding:${mt} 0}.symbol{white-space:pre}`;var Ne=(e="")=>qt`:where(number-flow${e}){line-height:1}number-flow${e} > span{font-kerning:none;display:inline-block;padding:${D} 0}`;var pi=(e,t)=>e==null?t:t==null?e:Math.max(e,t),Xt=new WeakMap,ht={onUpdate(e,t,i){if(Xt.set(i,void 0),!i.computedTrend)return;let o=t.integer.concat(t.fraction).filter(s=>s.type==="integer"||s.type==="fraction"),r=e.integer.concat(e.fraction).filter(s=>s.type==="integer"||s.type==="fraction"),n=o.find(s=>!r.find(m=>m.pos===s.pos&&m.value===s.value)),a=r.find(s=>!o.find(m=>s.pos===m.pos&&s.value===m.value));Xt.set(i,pi(n?.pos,a?.pos))},getDelta(e,t,i){let o=e-t,r=Xt.get(i.flow);if(!o&&r!=null&&r>=i.pos)return i.length*i.flow.computedTrend}};var C=(e,t,i)=>{let o=document.createElement(e),[r,n]=Array.isArray(t)?[void 0,t]:[t,i];return r&&Object.assign(o,r),n?.forEach(a=>o.appendChild(a)),o},ci=(e,t)=>{var i;return t==="left"?e.offsetLeft:(((i=e.offsetParent instanceof HTMLElement?e.offsetParent:null)==null?void 0:i.offsetWidth)??0)-e.offsetWidth-e.offsetLeft},fi=e=>e.offsetWidth>0&&e.offsetHeight>0,bt=(e,t)=>{A&&typeof HTMLElement<"u"&&typeof customElements<"u"&&!customElements.get(e)&&customElements.define(e,t)};function ui(e,t,{reverse:i=!1}={}){let o=e.length;for(let r=i?o-1:0;i?r>=0:r<o;i?r--:r++)t(e[r],r)}function St(e,t,i,o){let r=t.formatToParts(e);i&&r.unshift({type:"prefix",value:i}),o&&r.push({type:"suffix",value:o});let n=[],a=[],s=[],m=[],l={},c=h=>`${h}:${l[h]=(l[h]??-1)+1}`,u="",g=!1,x=!1;for(let h of r){u+=h.value;let p=h.type==="minusSign"||h.type==="plusSign"?"sign":h.type;p==="integer"?(g=!0,a.push(...h.value.split("").map(M=>({type:p,value:parseInt(M)})))):p==="group"?a.push({type:p,value:h.value}):p==="decimal"?(x=!0,s.push({type:p,value:h.value,key:c(p)})):p==="fraction"?s.push(...h.value.split("").map(M=>({type:p,value:parseInt(M),key:c(p),pos:-1-l[p]}))):(g||x?m:n).push({type:p,value:h.value,key:c(p)})}let y=[];for(let h=a.length-1;h>=0;h--){let p=a[h];y.unshift(p.type==="integer"?{...p,key:c(p.type),pos:l[p.type]}:{...p,key:c(p.type)})}return{pre:n,integer:y,fraction:s,post:m,valueAsString:u,value:typeof e=="string"?parseFloat(e):e}}var z=ke&&Pe&&Re,K=class extends Ie{constructor(){super(),this.created=!1,this.batched=!1,this._preUpdated=!1;let{animated:t,...i}=this.constructor.defaultProps;this._animated=this.computedAnimated=t,Object.assign(this,i)}get animated(){return this._animated}set animated(t){var i;this.animated!==t&&(this._animated=t,(i=this.shadowRoot)==null||i.getAnimations().forEach(o=>o.finish()))}set data(t){var i,o;if(t==null||t===this._data)return;let{pre:r,integer:n,fraction:a,post:s,value:m}=t;if(this.created){let l=this._data;this._data=t,this.computedTrend=typeof this.trend=="function"?this.trend(l.value,m):this.trend,this.computedAnimated=z&&this._animated&&(!this.respectMotionPreference||!((i=ct)!=null&&i.matches))&&fi(this)&&this.ownerDocument.visibilityState==="visible",(o=this.plugins)==null||o.forEach(c=>{var u;return(u=c.onUpdate)==null?void 0:u.call(c,t,l,this)}),this.batched||this.willUpdate(),this._pre.update(r),this._num.update({integer:n,fraction:a}),this._post.update(s),this.batched||this.didUpdate()}else{this._data=t,this.attachShadow({mode:"open"});try{this._internals??(this._internals=this.attachInternals()),this._internals.role="img"}catch{}let l=document.createElement("style");this.nonce&&(l.nonce=this.nonce),l.textContent=dt,this.shadowRoot.appendChild(l),this._pre=new yt(this,r,{justify:"right",part:"left"}),this.shadowRoot.appendChild(this._pre.el),this._num=new Yt(this,n,a),this.shadowRoot.appendChild(this._num.el),this._post=new yt(this,s,{justify:"left",part:"right"}),this.shadowRoot.appendChild(this._post.el),this.created=!0}try{this._internals.ariaLabel=t.valueAsString}catch{}}willUpdate(){var t;this._preUpdated=z&&this._animated&&(!this.respectMotionPreference||!((t=ct)!=null&&t.matches))&&this.ownerDocument.visibilityState==="visible",this._preUpdated&&(this._pre.willUpdate(),this._num.willUpdate(),this._post.willUpdate())}didUpdate(){if(!this.computedAnimated||!this._preUpdated)return;this._abortAnimationsFinish?this._abortAnimationsFinish.abort():this.dispatchEvent(new Event("animationsstart")),this._pre.didUpdate(),this._num.didUpdate(),this._post.didUpdate();let t=new AbortController;Promise.all(this.shadowRoot.getAnimations().map(i=>i.finished)).then(()=>{t.signal.aborted||(this.dispatchEvent(new Event("animationsfinish")),this._abortAnimationsFinish=void 0)}),this._abortAnimationsFinish=t}};K.defaultProps={transformTiming:{duration:900,easing:"linear(0,.005,.019,.039,.066,.096,.129,.165,.202,.24,.278,.316,.354,.39,.426,.461,.494,.526,.557,.586,.614,.64,.665,.689,.711,.731,.751,.769,.786,.802,.817,.831,.844,.856,.867,.877,.887,.896,.904,.912,.919,.925,.931,.937,.942,.947,.951,.955,.959,.962,.965,.968,.971,.973,.976,.978,.98,.981,.983,.984,.986,.987,.988,.989,.99,.991,.992,.992,.993,.994,.994,.995,.995,.996,.996,.9963,.9967,.9969,.9972,.9975,.9977,.9979,.9981,.9982,.9984,.9985,.9987,.9988,.9989,1)"},spinTiming:void 0,opacityTiming:{duration:450,easing:"ease-out"},animated:!0,trend:(e,t)=>Math.sign(t-e),respectMotionPreference:!0,plugins:void 0,digits:void 0};var Yt=class{constructor(t,i,o,{className:r,...n}={}){this.flow=t,this._integer=new xt(t,i,{justify:"right",part:"integer"}),this._fraction=new xt(t,o,{justify:"left",part:"fraction"}),this._inner=C("span",{className:"number__inner"},[this._integer.el,this._fraction.el]),this.el=C("span",{...n,part:"number",className:`number ${r??""}`},[this._inner])}willUpdate(){this._prevWidth=this.el.offsetWidth,this._prevLeft=this.el.getBoundingClientRect().left,this._integer.willUpdate(),this._fraction.willUpdate()}update({integer:t,fraction:i}){this._integer.update(t),this._fraction.update(i)}didUpdate(){let t=this.el.getBoundingClientRect();this._integer.didUpdate(),this._fraction.didUpdate();let i=this._prevLeft-t.left,o=this.el.offsetWidth,r=this._prevWidth-o;this.el.style.setProperty("--width",String(o)),this.el.animate({[W]:[`${i}px`,"0px"],[ft]:[r,0]},{...this.flow.transformTiming,composite:"accumulate"})}},gt=class{constructor(t,i,{justify:o,className:r,...n},a){this.flow=t,this.children=new Map,this.onCharRemove=m=>()=>{this.children.delete(m)},this.justify=o;let s=i.map(m=>this.addChar(m).el);this.el=C("span",{...n,className:`section section--justify-${o} ${r??""}`},a?a(s):s)}addChar(t,{startDigitsAtZero:i=!1,...o}={}){let r=t.type==="integer"||t.type==="fraction"?new q(this,t.type,i?0:t.value,t.pos,{...o,onRemove:this.onCharRemove(t.key)}):new Zt(this,t.type,t.value,{...o,onRemove:this.onCharRemove(t.key)});return this.children.set(t.key,r),r}unpop(t){t.el.removeAttribute("inert"),t.el.style.top="",t.el.style[this.justify]=""}pop(t){t.forEach(i=>{i.el.style.top=`${i.el.offsetTop}px`,i.el.style[this.justify]=`${ci(i.el,this.justify)}px`}),t.forEach(i=>{i.el.setAttribute("inert",""),i.present=!1})}addNewAndUpdateExisting(t){let i=new Map,o=new Map,r=this.justify==="left",n=r?"prepend":"append";if(ui(t,a=>{let s;this.children.has(a.key)?(s=this.children.get(a.key),o.set(a,s),this.unpop(s),s.present=!0):(s=this.addChar(a,{startDigitsAtZero:!0,animateIn:!0}),i.set(a,s)),this.el[n](s.el)},{reverse:r}),this.flow.computedAnimated){let a=this.el.getBoundingClientRect();i.forEach(s=>{s.willUpdate(a)})}i.forEach((a,s)=>{a.update(s.value)}),o.forEach((a,s)=>{a.update(s.value)})}willUpdate(){let t=this.el.getBoundingClientRect();this._prevOffset=t[this.justify],this.children.forEach(i=>i.willUpdate(t))}didUpdate(){let t=this.el.getBoundingClientRect();this.children.forEach(r=>r.didUpdate(t));let i=t[this.justify],o=this._prevOffset-i;o&&this.children.size&&this.el.animate({transform:[`translateX(${o}px)`,"none"]},{...this.flow.transformTiming,composite:"accumulate"})}},xt=class extends gt{update(t){let i=new Map;this.children.forEach((o,r)=>{t.find(n=>n.key===r)||i.set(r,o),this.unpop(o)}),this.addNewAndUpdateExisting(t),i.forEach(o=>{o instanceof q&&o.update(0)}),this.pop(i)}},yt=class extends gt{update(t){let i=new Map;this.children.forEach((o,r)=>{t.find(n=>n.key===r)||i.set(r,o)}),this.pop(i),this.addNewAndUpdateExisting(t)}},H=class{constructor(t,i,{onRemove:o,animateIn:r=!1}={}){this.flow=t,this.el=i,this._present=!0,this._remove=()=>{var n;this.el.remove(),(n=this._onRemove)==null||n.call(this)},this.el.classList.add("animate-presence"),this.flow.computedAnimated&&r&&this.el.animate({[U]:[-.9999,0]},{...this.flow.opacityTiming,composite:"accumulate"}),this._onRemove=o}get present(){return this._present}set present(t){if(this._present!==t){if(this._present=t,t?this.el.removeAttribute("inert"):this.el.setAttribute("inert",""),!this.flow.computedAnimated){t||this._remove();return}this.el.style.setProperty("--_number-flow-d-opacity",t?"0":"-.999"),this.el.animate({[U]:t?[-.9999,0]:[.999,0]},{...this.flow.opacityTiming,composite:"accumulate"}),t?this.flow.removeEventListener("animationsfinish",this._remove):this.flow.addEventListener("animationsfinish",this._remove,{once:!0})}}},vt=class extends H{constructor(t,i,o,r){super(t.flow,o,r),this.section=t,this.value=i,this.el=o}},q=class extends vt{constructor(t,i,o,r,n){var a,s;let m=(((s=(a=t.flow.digits)==null?void 0:a[r])==null?void 0:s.max)??9)+1,l=Array.from({length:m}).map((u,g)=>{let x=C("span",{className:"digit__num"},[document.createTextNode(String(g))]);return g!==o&&x.setAttribute("inert",""),x.style.setProperty("--n",String(g)),x}),c=C("span",{part:`digit ${i}-digit`,className:"digit"},l);c.style.setProperty("--current",String(o)),c.style.setProperty("--length",String(m)),super(t,o,c,n),this.pos=r,this._onAnimationsFinish=()=>{this.el.classList.remove("is-spinning")},this._numbers=l,this.length=m}willUpdate(t){let i=this.el.getBoundingClientRect();this._prevValue=this.value;let o=i[this.section.justify]-t[this.section.justify],r=i.width/2;this._prevCenter=this.section.justify==="left"?o+r:o-r}update(t){this.el.style.setProperty("--current",String(t)),this._numbers.forEach((i,o)=>o===t?i.removeAttribute("inert"):i.setAttribute("inert","")),this.value=t}didUpdate(t){let i=this.el.getBoundingClientRect(),o=i[this.section.justify]-t[this.section.justify],r=i.width/2,n=this.section.justify==="left"?o+r:o-r,a=this._prevCenter-n;a&&this.el.animate({transform:[`translateX(${a}px)`,"none"]},{...this.flow.transformTiming,composite:"accumulate"});let s=this.getDelta();s&&(this.el.classList.add("is-spinning"),this.el.animate({[ut]:[-s,0]},{...this.flow.spinTiming??this.flow.transformTiming,composite:"accumulate"}),this.flow.addEventListener("animationsfinish",this._onAnimationsFinish,{once:!0}))}getDelta(){var t;if(this.flow.plugins)for(let r of this.flow.plugins){let n=(t=r.getDelta)==null?void 0:t.call(r,this.value,this._prevValue,this);if(n!=null)return n}let i=this.value-this._prevValue,o=this.flow.computedTrend||Math.sign(i);return o<0&&this.value>this._prevValue?this.value-this.length-this._prevValue:o>0&&this.value<this._prevValue?this.length-this._prevValue+this.value:i}},Zt=class extends vt{constructor(t,i,o,r){let n=C("span",{className:"symbol__value",textContent:o});super(t,o,C("span",{part:`symbol ${i}`,className:"symbol"},[n]),r),this.type=i,this._children=new Map,this._onChildRemove=a=>()=>{this._children.delete(a)},this._children.set(o,new H(this.flow,n,{onRemove:this._onChildRemove(o)}))}willUpdate(t){if(this.type==="decimal")return;let i=this.el.getBoundingClientRect();this._prevOffset=i[this.section.justify]-t[this.section.justify]}update(t){if(this.value!==t){let i=this._children.get(this.value);i&&(i.present=!1);let o=this._children.get(t);if(o)o.present=!0;else{let r=C("span",{className:"symbol__value",textContent:t});this.el.appendChild(r),this._children.set(t,new H(this.flow,r,{animateIn:!0,onRemove:this._onChildRemove(t)}))}}this.value=t}didUpdate(t){if(this.type==="decimal")return;let i=this.el.getBoundingClientRect()[this.section.justify]-t[this.section.justify],o=this._prevOffset-i;o&&this.el.animate({transform:[`translateX(${o}px)`,"none"]},{...this.flow.transformTiming,composite:"accumulate"})}};var Be=e=>[$e,Ne(e),dt];var xn=Be(),di="number-flow-connect",hi="number-flow-update";var X=class extends K{constructor(){super(...arguments),this.connected=!1}connectedCallback(){this.connected=!0,this.dispatchEvent(new Event(di,{bubbles:!0}))}disconnectedCallback(){this.connected=!1}get value(){return this._value}update(t){(!this._formatter||this._prevFormat!==this.format||this._prevLocales!==this.locales)&&(this._formatter=new Intl.NumberFormat(this.locales,this.format),this._prevFormat=this.format,this._prevLocales=this.locales),t!=null&&(this._value=t),this.dispatchEvent(new Event(hi,{bubbles:!0})),this.data=St(this._value,this._formatter,this.numberPrefix,this.numberSuffix)}};bt("number-flow",X);return We(gi);})();
+/*DS-MOTION-KERNEL-END*/
+
+let cachedMotionKernel = null;
+/** Returns the bundled MIT motion kernel ({ animate, spring, stagger, NumberFlow, continuous, canAnimate }). */
+export function motionKernel() {
+  if (cachedMotionKernel) return cachedMotionKernel;
+  const k = typeof __DS_MOTION_KERNEL__ !== 'undefined' ? __DS_MOTION_KERNEL__ : {};
+  cachedMotionKernel = Object.freeze({
+    animate: k.animate ?? null,
+    spring: k.spring ?? null,
+    stagger: k.stagger ?? null,
+    NumberFlow: k.NumberFlow ?? null,
+    continuous: k.continuous ?? null,
+    canAnimate: Boolean(k.canAnimate),
+  });
+  return cachedMotionKernel;
+}
+
+const reduce = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+function parseCssNumber(raw, fallback) {
+  if (!raw) return fallback;
+  const v = String(raw).trim();
+  if (/^calc\(/i.test(v)) {
+    const inner = v.slice(5, -1).trim();
+    const parts = inner.split('*').map((p) => p.trim()).filter(Boolean);
+    if (parts.length && parts.every((p) => /^-?[\d.]+(?:ms|s)?$/i.test(p))) {
+      let prod = 1;
+      for (const p of parts) {
+        const n = parseFloat(p);
+        prod *= p.endsWith('s') && !p.endsWith('ms') ? n * 1000 : n;
+      }
+      return Number.isFinite(prod) ? prod : fallback;
+    }
+  }
+  const n = parseFloat(v);
+  return Number.isFinite(n) ? (v.endsWith('s') && !v.endsWith('ms') ? n * 1000 : n) : fallback;
+}
+const msVar = (el, name, fallback) => {
+  if (typeof getComputedStyle !== 'function') return fallback;
+  return parseCssNumber(getComputedStyle(el).getPropertyValue(name), fallback);
+};
+/** Waits until every animation and transition on the element itself has ended (the longest one, not the first), or `ms` at most. */
+const settle = (el, ms) => new Promise((done) => {
+  setTimeout(done, ms + 50);
+  if (el.getAnimations) Promise.allSettled(el.getAnimations().map((a) => a.finished)).then(done);
+});
+
+// ---------- number roll ----------
+
+const NUMBER_SHIFT = '0.62em';
+const springCache = new Map();
+/** The token spring as a WAAPI easing (the linear() curve from tokens.css), or a close cubic where linear() is missing. */
+function springEase(name = 'standard') {
+  if (springCache.has(name)) return springCache.get(name);
+  let ease = 'cubic-bezier(0.22, 1, 0.36, 1)';
+  try {
+    const raw = typeof getComputedStyle === 'function' ? getComputedStyle(document.documentElement).getPropertyValue(`--motion-spring-${name}-easing`).trim() : '';
+    if (raw && (typeof CSS === 'undefined' || CSS.supports?.('animation-timing-function', raw))) ease = raw;
+  } catch { /* keep the cubic */ }
+  springCache.set(name, ease);
+  return ease;
+}
+function numericValue(text) {
+  if (text == null) return NaN;
+  const digits = String(text).replace(/[^\d.-]/g, '');
+  return digits ? parseFloat(digits) : NaN;
+}
+function makeNumberNode(ch) {
+  const outer = document.createElement('span');
+  outer.setAttribute('aria-hidden', 'true');
+  if (/\d/.test(ch)) {
+    outer.className = 'ds-number__digit';
+    const glyph = document.createElement('span');
+    glyph.style.setProperty('--d', ch);
+    glyph.textContent = ch;
+    outer.append(glyph);
+  } else {
+    outer.className = 'ds-number__char';
+    outer.textContent = ch;
+  }
+  return outer;
+}
+function markNumberEnter(node) {
+  node.classList.add('ds-number__enter');
+  const clear = () => node.classList.remove('ds-number__enter');
+  node.addEventListener?.('animationend', clear, { once: true });
+  setTimeout(clear, 700);
+}
+/** Rolls one digit column to `ch`: the old glyph leaves as a ghost, the live glyph slides in from the other side. */
+function rollDigit(col, ch, dir, delay, motion, el) {
+  const glyph = col.firstElementChild;
+  if (!glyph) return false;
+  const old = glyph.textContent;
+  glyph.style.setProperty('--d', ch);
+  if (old === ch) return false;
+  glyph.textContent = ch;
+  if (!motion) return true;
+  for (const a of col._dsRoll || []) { try { a.cancel(); } catch { /* ignore */ } }
+  col.querySelectorAll(':scope > .ds-number__ghost').forEach((g) => g.remove());
+  const ghost = document.createElement('span');
+  ghost.className = 'ds-number__ghost';
+  ghost.textContent = old;
+  col.append(ghost);
+  const up = dir >= 0;
+  const outMs = Math.max(120, Math.round(msVar(el, '--ds-quick', 360) * 0.8));
+  const inMs = Math.max(160, Math.round(msVar(el, '--ds-standard', 510) * 0.9));
+  try {
+    const out = ghost.animate(
+      [
+        { transform: 'translateY(0)', opacity: 1, filter: 'blur(0px)' },
+        { transform: `translateY(${up ? '-' : ''}${NUMBER_SHIFT})`, opacity: 0, filter: 'blur(3px)' },
+      ],
+      { duration: outMs, delay, easing: 'cubic-bezier(0.4, 0, 0.7, 1)', fill: 'both' },
+    );
+    const enter = glyph.animate(
+      [
+        { transform: `translateY(${up ? '' : '-'}${NUMBER_SHIFT})`, opacity: 0, filter: 'blur(3px)' },
+        { transform: 'translateY(0)', opacity: 1, filter: 'blur(0px)' },
+      ],
+      { duration: inMs, delay, easing: springEase('standard'), fill: 'backwards' },
+    );
+    const drop = () => ghost.remove();
+    out.finished.then(drop, drop);
+    col._dsRoll = [out, enter];
+  } catch {
+    ghost.remove();
+  }
+  return true;
+}
+
+/**
+ * Shows `text` in a .ds-number. Only the digits that change move: the old glyph slides out with a 3px micro-blur and the new
+ * one slides in (up when the value grows, down when it shrinks; `direction: 'up' | 'down'` forces it), 28ms apart left to
+ * right. Shape-aware: when the digit count or separators change (9 -> 10, $99 -> $100, 8:56 AM -> 10:05 AM) digit columns
+ * stay anchored right to left and keep their DOM identity, added columns ease in and removed ones ease out in width.
+ * Screen readers read only a visually hidden copy of the final value.
+ */
+export function number(el, text, { direction = 'auto', stagger = 28 } = {}) {
+  text = String(text);
+  const chars = [...text];
+  // Clear any in-flight leaving columns so rapid updates never accumulate dead nodes.
+  el.querySelectorAll(':scope > .ds-number__leaving').forEach((n) => n.remove());
+  let label = el.querySelector(':scope > .ds-sr');
+  const kids = [...el.children].filter((k) => k !== label);
+  const prev = el._dsNumberText ?? (kids.length ? el.dataset.value : undefined);
+  if (!label) { label = document.createElement('span'); label.className = 'ds-sr'; }
+  label.textContent = text;
+  el.dataset.value = text;
+  el._dsNumberText = text;
+  if (!kids.length) {
+    el.replaceChildren(label, ...chars.map(makeNumberNode));
+    return;
+  }
+  const motion = !reduce() && typeof el.animate === 'function';
+  let dir = direction === 'up' ? 1 : direction === 'down' ? -1 : 0;
+  if (!dir) {
+    const a = numericValue(prev);
+    const b = numericValue(text);
+    dir = Number.isFinite(a) && Number.isFinite(b) && b < a ? -1 : 1;
+  }
+  // Reconcile digit columns right-to-left so retained columns keep their DOM identity and roll in place.
+  const oldDigits = kids.filter((k) => k.classList.contains('ds-number__digit'));
+  const newDigitTotal = chars.filter((ch) => /\d/.test(ch)).length;
+  const oldCharPool = new Map();
+  for (const k of kids) {
+    if (!k.classList.contains('ds-number__char')) continue;
+    const key = k.textContent;
+    if (!oldCharPool.has(key)) oldCharPool.set(key, []);
+    oldCharPool.get(key).push(k);
+  }
+  let seenDigits = 0;
+  const desired = [];
+  const rolls = [];
+  const entered = [];
+  for (const ch of chars) {
+    if (/\d/.test(ch)) {
+      const rightIdx = newDigitTotal - 1 - seenDigits;
+      seenDigits += 1;
+      const reuseIdx = oldDigits.length - 1 - rightIdx;
+      if (reuseIdx >= 0) {
+        const reused = oldDigits[reuseIdx];
+        desired.push(reused);
+        rolls.push([reused, ch]);
+      } else {
+        const fresh = makeNumberNode(ch);
+        desired.push(fresh);
+        entered.push(fresh);
+      }
+    } else {
+      const bucket = oldCharPool.get(ch);
+      if (bucket && bucket.length) {
+        desired.push(bucket.shift());
+      } else {
+        const fresh = makeNumberNode(ch);
+        desired.push(fresh);
+        entered.push(fresh);
+      }
+    }
+  }
+  const kept = new Set([label, ...desired]);
+  const enteredSet = new Set(entered);
+  const prevCenters = new Map();
+  if (motion && typeof el.getBoundingClientRect === 'function') {
+    const elLeft = el.getBoundingClientRect().left;
+    for (const node of desired) {
+      if (enteredSet.has(node) || typeof node.getBoundingClientRect !== 'function') continue;
+      const r = node.getBoundingClientRect();
+      if (r.width > 0) prevCenters.set(node, (r.left - elLeft) + r.width / 2);
+      try { node._dsNumShift?.cancel(); } catch { /* ignore */ }
+      node._dsNumShift = null;
+    }
+  }
+  const leaving = [];
+  for (const k of kids) {
+    if (!kept.has(k)) {
+      k.className = 'ds-number__leaving';
+      k.setAttribute('aria-hidden', 'true');
+      leaving.push(k);
+    }
+  }
+  if (el.firstChild !== label) el.insertBefore(label, el.firstChild);
+  let cursor = label.nextSibling;
+  for (const node of desired) {
+    while (cursor && cursor.classList?.contains('ds-number__leaving')) cursor = cursor.nextSibling;
+    if (node === cursor) cursor = cursor.nextSibling;
+    else el.insertBefore(node, cursor);
+  }
+  if (motion && prevCenters.size) {
+    const nextLeft = el.getBoundingClientRect().left;
+    const shiftDur = msVar(el, '--ds-standard', 510);
+    const shiftEase = springEase('standard');
+    for (const [node, prevCenter] of prevCenters) {
+      const r = node.getBoundingClientRect();
+      const nextCenter = (r.left - nextLeft) + r.width / 2;
+      const dx = prevCenter - nextCenter;
+      if (Math.abs(dx) >= 0.5 && typeof node.animate === 'function') {
+        try {
+          node._dsNumShift = node.animate(
+            [{ transform: `translateX(${dx.toFixed(2)}px)` }, { transform: 'none' }],
+            { duration: shiftDur, easing: shiftEase },
+          );
+        } catch { /* ignore */ }
+      }
+    }
+  }
+  let order = 0;
+  for (const [node, ch] of rolls) {
+    if (rollDigit(node, ch, dir, order * stagger, motion, el)) order += 1;
+  }
+  if (motion) for (const node of entered) markNumberEnter(node);
+  for (const node of leaving) {
+    if (!motion) { node.remove(); continue; }
+    const done = () => node.remove();
+    node.addEventListener?.('animationend', done, { once: true });
+    setTimeout(done, Math.round(msVar(el, '--ds-quick-exit', 260)) + 60);
+  }
+}
+
+// ---------- shake ----------
+
+/** One short shake of a refused value (nothing with reduced motion: say what was wrong in words as well). */
+export function shake(el) {
+  if (reduce()) return;
+  el.classList.remove('ds-shake');
+  void el.offsetWidth;
+  el.classList.add('ds-shake');
+  el.addEventListener('animationend', () => el.classList.remove('ds-shake'), { once: true });
+}
+
+// ---------- stage recession & pointer gesture helpers ----------
+
+const stageRefs = new WeakMap();
+
+function resolveStage(stageOpt) {
+  if (stageOpt === false || stageOpt === 'false' || typeof document === 'undefined') return null;
+  let el = null;
+  if (typeof stageOpt === 'string') {
+    const sel = stageOpt.trim();
+    if (!sel) el = document.querySelector('[data-ds-drawer-stage]');
+    else { try { el = document.querySelector(sel); } catch { return null; } }
+  } else if (stageOpt && typeof stageOpt === 'object' && stageOpt.nodeType === 1) {
+    el = stageOpt;
+  } else {
+    el = document.querySelector('[data-ds-drawer-stage]');
+  }
+  if (!el || el === document.body || el === document.documentElement || el.classList?.contains('ds-page')) return null;
+  return el;
+}
+
+function stageAcquire(stage) {
+  if (!stage) return;
+  const next = (stageRefs.get(stage) || 0) + 1;
+  stageRefs.set(stage, next);
+  if (reduce()) return;
+  stage.removeAttribute('data-ds-stage-dragging');
+  stage.dataset.dsStageReceded = 'true';
+  stage.style.transform = 'scale(0.985)';
+  stage.style.borderRadius = '14px';
+}
+
+function stageScrub(stage, progress) {
+  if (!stage || reduce()) return;
+  const p = Math.max(0, Math.min(1, progress));
+  const sc = 0.985 + 0.015 * p;
+  const rad = 14 * (1 - p);
+  stage.dataset.dsStageDragging = 'true';
+  stage.style.transform = `scale(${sc.toFixed(4)})`;
+  stage.style.borderRadius = `${rad.toFixed(2)}px`;
+}
+
+function stageEndDrag(stage, restoredOpen) {
+  if (!stage) return;
+  stage.removeAttribute('data-ds-stage-dragging');
+  if (restoredOpen && !reduce()) {
+    stage.dataset.dsStageReceded = 'true';
+    stage.style.transform = 'scale(0.985)';
+    stage.style.borderRadius = '14px';
+  }
+}
+
+function stageRelease(stage) {
+  if (!stage) return;
+  const cur = stageRefs.get(stage) || 0;
+  if (cur <= 1) {
+    stageRefs.delete(stage);
+    stage.removeAttribute('data-ds-stage-receded');
+    stage.removeAttribute('data-ds-stage-dragging');
+    stage.style.transform = '';
+    stage.style.borderRadius = '';
+  } else {
+    stageRefs.set(stage, cur - 1);
+    stageEndDrag(stage, true);
+  }
+}
+
+function pushPointerSample(samples, pos, t) {
+  samples.push({ pos, t });
+  const cutoff = t - 80;
+  while (samples.length > 2 && samples[0].t < cutoff) samples.shift();
+}
+
+function recentPointerVelocity(samples, fallbackPos, now) {
+  if (!samples.length) return 0;
+  const last = samples[samples.length - 1];
+  const cutoff = now - 80;
+  let first = samples[0];
+  for (let i = samples.length - 1; i >= 0; i -= 1) {
+    first = samples[i];
+    if (first.t <= cutoff) break;
+  }
+  const dt = Math.max(1, (now > last.t ? now : last.t) - first.t);
+  const endPos = now > last.t ? fallbackPos : last.pos;
+  return (endPos - first.pos) / dt;
+}
+
+function isScrollableAxis(el, axis) {
+  if (typeof getComputedStyle !== 'function') return true;
+  const ov = getComputedStyle(el)[axis === 'x' ? 'overflowX' : 'overflowY'];
+  return ov === 'auto' || ov === 'scroll' || ov === 'overlay';
+}
+
+function hasScrollTopAbove(target, boundary) {
+  let cur = target;
+  while (cur && cur.nodeType === 1) {
+    if (isScrollableAxis(cur, 'y') && cur.scrollHeight > cur.clientHeight + 1 && cur.scrollTop > 0) return true;
+    if (cur === boundary) break;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+function hasVerticalOverflow(target, boundary) {
+  let cur = target;
+  while (cur && cur.nodeType === 1) {
+    if (isScrollableAxis(cur, 'y') && cur.scrollHeight > cur.clientHeight + 1) return true;
+    if (cur === boundary) break;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+function canScrollHorizontally(target, boundary, dragDeltaX) {
+  let cur = target;
+  while (cur && cur.nodeType === 1) {
+    if (isScrollableAxis(cur, 'x') && cur.scrollWidth > cur.clientWidth + 1) {
+      if (dragDeltaX > 0 && cur.scrollLeft > 0) return true;
+      if (dragDeltaX < 0 && cur.scrollLeft + cur.clientWidth < cur.scrollWidth - 1) return true;
+    }
+    if (cur === boundary) break;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+// ---------- sheet ----------
+
+/** Opens a dialog.ds-sheet as a modal and remembers what opened it; focus goes to its [autofocus] element or title. */
+export function openSheet(sheet, trigger = document.activeElement) {
+  if (typeof sheet === 'string') sheet = document.querySelector(sheet);
+  if (!sheet || sheet.open) return;
+  wireSheet(sheet);
+  sheet._dsTrigger = trigger;
+  sheet.style.transform = '';
+  sheet.showModal();
+  const stage = resolveStage(sheet.dataset.dsStage);
+  sheet._dsActiveStage = stage;
+  stageAcquire(stage);
+  const first = sheet.querySelector('[autofocus]') || sheet.querySelector('.ds-sheet__title');
+  if (first) { if (!first.hasAttribute('tabindex') && !first.matches('button, input, select, textarea, a[href]')) first.tabIndex = -1; first.focus({ preventScroll: true }); }
+}
+
+/** Closes a sheet with its motion back down; focus returns to the element that opened it. */
+export function closeSheet(sheet) {
+  if (typeof sheet === 'string') sheet = document.querySelector(sheet);
+  if (!sheet?.open) return;
+  sheet.removeAttribute('data-dragging');
+  sheet.style.transform = '';
+  if (sheet._dsActiveStage) {
+    stageRelease(sheet._dsActiveStage);
+    sheet._dsActiveStage = null;
+  }
+  sheet.close();
+  sheet._dsTrigger?.focus?.({ preventScroll: true });
+}
+
+function wireSheet(sheet) {
+  if (sheet._dsWired) return;
+  sheet._dsWired = true;
+  let composing = false;
+  sheet.addEventListener('compositionstart', () => { composing = true; });
+  sheet.addEventListener('compositionend', () => { composing = false; });
+  sheet.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && (composing || e.isComposing || e.keyCode === 229)) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  });
+  // A tap on the dimmed page (the dialog's own box outside its content) closes it.
+  sheet.addEventListener('click', (e) => {
+    if (e.target !== sheet) return;
+    const r = sheet.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeSheet(sheet);
+  });
+  sheet.addEventListener('cancel', (e) => {
+    e.preventDefault();
+    if (composing) return;
+    closeSheet(sheet);
+  });
+  sheet.addEventListener('close', () => {
+    if (sheet._dsActiveStage) {
+      stageRelease(sheet._dsActiveStage);
+      sheet._dsActiveStage = null;
+    }
+  });
+  // Drag down from the top (Vaul-style): nonlinear over-pull rubber-band on handle/no-overflow, recent-window velocity flick >= 0.40 px/ms + >= 16px closes.
+  let y0 = null, dy = 0, id = null, fromHandle = false, noOverflow = false, engagedDown = false;
+  const samples = [];
+  sheet.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('button, a, input, select, textarea, label, [role="switch"]')) return;
+    if (e.target === sheet) {
+      const r = sheet.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
+    }
+    if (hasScrollTopAbove(e.target, sheet)) return;
+    y0 = e.clientY;
+    dy = 0;
+    id = e.pointerId;
+    fromHandle = Boolean(e.target.closest('.ds-sheet__grabber, [data-ds-sheet-handle]'));
+    noOverflow = !hasVerticalOverflow(e.target, sheet);
+    engagedDown = false;
+    samples.length = 0;
+    pushPointerSample(samples, 0, e.timeStamp);
+  });
+  sheet.addEventListener('pointermove', (e) => {
+    if (y0 === null || e.pointerId !== id) return;
+    const d = e.clientY - y0;
+    const dragging = sheet.hasAttribute('data-dragging');
+    if (!dragging) {
+      if (d >= 6) {
+        engagedDown = true;
+      } else if (d <= -6 && (fromHandle || noOverflow)) {
+        // Allowed upward over-pull only from grabber/handle or when content has no vertical overflow.
+      } else {
+        return;
+      }
+      sheet.setAttribute('data-dragging', '');
+      try { sheet.setPointerCapture(id); } catch { /* ignore */ }
+    }
+    pushPointerSample(samples, d, e.timeStamp);
+    if (d >= 0) {
+      engagedDown = true;
+      dy = d;
+      sheet.style.transform = `translateY(${dy.toFixed(1)}px)`;
+      stageScrub(sheet._dsActiveStage, dy / Math.max(200, sheet.offsetHeight || 400));
+    } else if (fromHandle || engagedDown || noOverflow) {
+      dy = -12 * Math.log1p(-d / 12);
+      sheet.style.transform = `translateY(${dy.toFixed(2)}px)`;
+      stageScrub(sheet._dsActiveStage, 0);
+    } else {
+      dy = 0;
+      sheet.style.transform = 'translateY(0px)';
+    }
+  });
+  const up = (e) => {
+    if (y0 === null || e.pointerId !== id) return;
+    const rawD = e.clientY - y0;
+    const v = recentPointerVelocity(samples, rawD, e.timeStamp);
+    y0 = null;
+    if (!sheet.hasAttribute('data-dragging')) return;
+    sheet.removeAttribute('data-dragging');
+    if (e.type === 'pointerup' && (dy > 90 || (dy >= 16 && v > 0.4))) closeSheet(sheet);
+    else {
+      sheet.style.transform = '';
+      stageEndDrag(sheet._dsActiveStage, true);
+    }
+  };
+  sheet.addEventListener('pointerup', up);
+  sheet.addEventListener('pointercancel', up);
+}
+
+// ---------- menu ----------
+
+/** Closes an open details.ds-menu with its motion back into the trigger (faster than it opened). */
+export async function closeMenu(menu, { focus = false } = {}) {
+  if (!menu.open || menu.hasAttribute('data-closing')) return;
+  menu.setAttribute('data-closing', '');
+  const panel = menu.querySelector('.ds-menu__panel');
+  if (panel) await settle(panel, msVar(menu, '--ds-standard-exit', 350));
+  menu.removeAttribute('data-closing');
+  menu.open = false;
+  if (focus) menu.querySelector('summary')?.focus({ preventScroll: true });
+}
+
+function wireMenu(menu) {
+  if (menu._dsWired) return;
+  menu._dsWired = true;
+  const summary = menu.querySelector('summary');
+  summary?.addEventListener('click', (e) => { if (menu.open) { e.preventDefault(); closeMenu(menu); } });
+  menu.addEventListener('click', (e) => { if (e.target.closest('.ds-menu__item')) closeMenu(menu); });
+  menu.addEventListener('keydown', (e) => { if (e.key === 'Escape' && menu.open) { e.preventDefault(); closeMenu(menu, { focus: true }); } });
+  document.addEventListener('pointerdown', (e) => { if (menu.open && !menu.contains(e.target)) closeMenu(menu); });
+}
+
+// ---------- expanding card ----------
+
+function wireExpand(box) {
+  if (box._dsWired) return;
+  box._dsWired = true;
+  const card = box.querySelector('.ds-expand__card');
+  // Closed, the card is one button; open, it is a panel whose own collapse button takes the focus (no button inside a button).
+  const set = (open) => {
+    box.dataset.open = String(open);
+    if (card) {
+      if (open) { card.removeAttribute('role'); card.removeAttribute('tabindex'); card.removeAttribute('aria-expanded'); }
+      else { card.setAttribute('role', 'button'); card.tabIndex = 0; card.setAttribute('aria-expanded', 'false'); }
+    }
+    (open ? box.querySelector('[data-ds-collapse]') : card)?.focus({ preventScroll: true });
+  };
+  box.addEventListener('click', (e) => {
+    if (e.target.closest('[data-ds-collapse]')) { e.stopPropagation(); set(false); return; }
+    if (box.dataset.open !== 'true' && e.target.closest('.ds-expand__card')) set(true);
+  });
+  box.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && box.dataset.open === 'true') { set(false); return; }
+    if ((e.key === 'Enter' || e.key === ' ') && e.target === card && box.dataset.open !== 'true') { e.preventDefault(); set(true); }
+  });
+}
+
+// ---------- toast ----------
+
+let toastEl = null;
+let toastBack = null;
+let toastSeq = 0;
+let activeToast = null;
+const deferredToasts = [];
+
+function clearToastTimer(entry) {
+  if (!entry || !entry.timer) return;
+  clearTimeout(entry.timer);
+  entry.timer = 0;
+}
+
+function settleToast(entry, reason) {
+  if (!entry || entry.settled) return;
+  entry.settled = true;
+  clearToastTimer(entry);
+  if (typeof entry.onDismiss === 'function') entry.onDismiss(reason);
+}
+
+function flushDeferredToast() {
+  if (activeToast || !deferredToasts.length) return;
+  const next = deferredToasts.shift();
+  toast(next.message, next.options);
+}
+
+function toastNode() {
+  if (toastEl) return toastEl;
+  toastEl = document.createElement('div');
+  toastEl.className = 'ds-toast';
+  toastEl.setAttribute('role', 'status');
+  toastEl.setAttribute('aria-live', 'polite');
+  if ('popover' in HTMLElement.prototype) toastEl.popover = 'manual';
+  document.body.append(toastEl);
+  const pause = () => {
+    const cur = activeToast;
+    if (!cur || !cur.timer) return;
+    clearToastTimer(cur);
+    cur.left -= performance.now() - cur.started;
+  };
+  const resume = () => {
+    const cur = activeToast;
+    if (!cur || cur.timer || !isOpen()) return;
+    cur.started = performance.now();
+    cur.timer = setTimeout(() => hideToast('timeout', cur.id), Math.max(cur.left, 1500));
+  };
+  toastEl.addEventListener('pointerenter', pause);
+  toastEl.addEventListener('pointerleave', resume);
+  toastEl.addEventListener('focusin', pause);
+  toastEl.addEventListener('focusout', resume);
+  // Remember where a keyboard user came from, so closing the toast (an undo pressed with Enter) hands the focus back there.
+  toastEl.addEventListener('focusin', (e) => { if (!toastEl.contains(e.relatedTarget)) toastBack = e.relatedTarget; });
+  // Swipe down: 1:1 downward, a rubber band upward; past 30 px or a flick and it goes.
+  let y0 = null, t0 = 0, dy = 0;
+  toastEl.addEventListener('pointerdown', (e) => { if (e.target.closest('button')) return; y0 = e.clientY; t0 = e.timeStamp; dy = 0; toastEl.setPointerCapture(e.pointerId); toastEl.setAttribute('data-dragging', ''); });
+  toastEl.addEventListener('pointermove', (e) => {
+    if (y0 === null) return;
+    const d = e.clientY - y0;
+    dy = d >= 0 ? d : -24 * (1 - 1 / (-d / 48 + 1));
+    toastEl.style.transform = `translate(-50%, ${dy}px)`;
+  });
+  const up = (e) => {
+    if (y0 === null) return;
+    const v = (dy / Math.max(1, e.timeStamp - t0)) * 1000;
+    y0 = null;
+    toastEl.removeAttribute('data-dragging');
+    toastEl.style.transform = '';
+    if (dy > 30 || (dy > 0 && v > 400)) hideToast('swipe');
+  };
+  toastEl.addEventListener('pointerup', up);
+  toastEl.addEventListener('pointercancel', up);
+  return toastEl;
+}
+let popoverShown = false;
+function isPopoverOpen(el) {
+  if (!el || typeof el.showPopover !== 'function') return false;
+  try {
+    return !!el.matches?.(':popover-open');
+  } catch {
+    return false;
+  }
+}
+const isOpen = () => !!toastEl && (popoverShown || isPopoverOpen(toastEl) || toastEl.hasAttribute('data-open'));
+
+/**
+ * Shows one short message at the bottom; each toast owns its own timer and settlement callback so re-entrant calls
+ * inside `onDismiss('replace')` never clobber the newer toast. `action: { label, run }` adds a button (defaulting to
+ * 5 s vs 4 s for plain toasts); `preserveUndo: true` queues this toast behind an active Undo toast instead of
+ * interrupting it. Returns the toast id.
+ */
+export function toast(message, { action, symbol, duration, onDismiss, preserveUndo = false, isUndo = false, stack = false } = {}) {
+  if (stack) {
+    return getDefaultToastStack().push(message, { action, symbol, duration, onDismiss });
+  }
+  if (preserveUndo && activeToast?.isUndo && !activeToast.settled) {
+    deferredToasts.push({ message, options: { action, symbol, duration, onDismiss, preserveUndo: false, isUndo } });
+    return 0;
+  }
+  const prev = activeToast;
+  if (prev) clearToastTimer(prev);
+
+  const el = toastNode();
+  el.replaceChildren();
+  if (symbol instanceof Node) el.append(symbol.cloneNode(true));
+  const text = document.createElement('span');
+  text.className = 'ds-toast__message';
+  text.textContent = message;
+  el.append(text);
+
+  const left = duration ?? (action ? 5000 : msVar(document.documentElement, '--component-toast-duration', 4000));
+  const entry = {
+    id: ++toastSeq,
+    onDismiss: typeof onDismiss === 'function' ? onDismiss : null,
+    settled: false,
+    isUndo: !!isUndo,
+    left,
+    started: performance.now(),
+    timer: 0,
+  };
+  activeToast = entry;
+
+  if (action) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ds-toast__action';
+    b.textContent = action.label;
+    b.addEventListener('click', () => {
+      hideToast('action', entry.id, { flushDeferred: false });
+      action.run?.();
+      if (!activeToast) flushDeferredToast();
+    });
+    el.append(b);
+  }
+  if (!isOpen()) {
+    el.setAttribute('data-open', '');
+    if (typeof el.showPopover === 'function') {
+      try { el.showPopover(); popoverShown = true; } catch { popoverShown = false; }
+    }
+  }
+  entry.timer = setTimeout(() => hideToast('timeout', entry.id), entry.left);
+
+  // Settle previous toast AFTER the new entry is live so re-entrant toast()/undoAction() calls cannot be overwritten.
+  if (prev) settleToast(prev, 'replace');
+  return entry.id;
+}
+
+export function hideToast(reason = 'hide', targetId = null, { flushDeferred = true } = {}) {
+  const cur = activeToast;
+  if (targetId !== null && cur?.id !== targetId) return;
+  activeToast = null;
+  if (cur) clearToastTimer(cur);
+  if (isOpen()) {
+    const hadFocus = toastEl.contains(document.activeElement);
+    if (typeof toastEl.hidePopover === 'function' && (popoverShown || isPopoverOpen(toastEl))) {
+      try { toastEl.hidePopover(); } catch {}
+    }
+    popoverShown = false;
+    toastEl.removeAttribute('data-open');
+    if (hadFocus && toastBack?.isConnected) toastBack.focus({ preventScroll: true });
+  }
+  if (cur) settleToast(cur, reason);
+  if (flushDeferred && !activeToast && reason !== 'replace') flushDeferredToast();
+}
+
+// ---------- confirm ----------
+
+/**
+ * Asks before something that cannot be taken back. Builds a dialog.ds-confirm with a plain question (`title`), one or two
+ * sentences on what goes and what stays (`message`), the action named by what it does (`action`, e.g. "Clear 3") and one
+ * `cancel`. Resolves true for the action and false for cancel, Escape or a tap outside. A destructive one (the default) starts
+ * with the focus on cancel; focus goes back to what had it before. All text is set as text.
+ */
+export function confirm({ title, message = '', action, cancel = 'Cancel', danger = true } = {}) {
+  return new Promise((resolve) => {
+    const back = document.activeElement;
+    const d = document.createElement('dialog');
+    d.className = 'ds-confirm';
+    d.setAttribute('role', 'alertdialog');
+    const id = `ds-confirm-${Math.random().toString(36).slice(2, 8)}`;
+    d.setAttribute('aria-labelledby', `${id}-t`);
+    const h = document.createElement('h2');
+    h.className = 'ds-confirm__title';
+    h.id = `${id}-t`;
+    h.textContent = title;
+    d.append(h);
+    if (message) {
+      const p = document.createElement('p');
+      p.className = 'ds-confirm__message';
+      p.id = `${id}-m`;
+      p.textContent = message;
+      d.setAttribute('aria-describedby', p.id);
+      d.append(p);
+    }
+    const row = document.createElement('div');
+    row.className = 'ds-confirm__actions';
+    const make = (label, cls) => { const b = document.createElement('button'); b.type = 'button'; b.className = cls; b.textContent = label; return b; };
+    const yes = make(action, danger ? 'ds-btn ds-btn--danger' : 'ds-btn ds-btn--primary');
+    const no = make(cancel, 'ds-btn');
+    row.append(yes, no);
+    d.append(row);
+    let done = false;
+    const finish = async (answer) => {
+      if (done) return;
+      done = true;
+      d.close();
+      back?.focus?.({ preventScroll: true });
+      resolve(answer);
+      await settle(d, msVar(d, '--ds-quick', 360));
+      d.remove();
+    };
+    yes.addEventListener('click', () => finish(true));
+    no.addEventListener('click', () => finish(false));
+    d.addEventListener('cancel', (e) => { e.preventDefault(); finish(false); });
+    d.addEventListener('click', (e) => {
+      if (e.target !== d) return;
+      const r = d.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) finish(false);
+    });
+    document.body.append(d);
+    d.showModal();
+    (danger ? no : yes).focus({ preventScroll: true });
+  });
+}
+
+// ---------- busy ----------
+
+/**
+ * Marks a button as sent and waiting while `work` (a promise or a function returning one) runs: dimmed, not tappable, read
+ * as busy. It comes back as it was when the work ends, also when it fails (the error is thrown on to the caller).
+ */
+export async function busy(button, work) {
+  const was = button.disabled;
+  button.setAttribute('aria-busy', 'true');
+  if ('disabled' in button) button.disabled = true;
+  try {
+    return await (typeof work === 'function' ? work() : work);
+  } finally {
+    button.removeAttribute('aria-busy');
+    if ('disabled' in button) button.disabled = was;
+  }
+}
+
+// ---------- copy ----------
+
+/**
+ * Copies the text of a .ds-copy box (its <pre>) and shows a tick on its button for a moment; resolves false if it could not.
+ * A panel with code split into .ds-copy__ln lines gets a text-selection sweep; a .ds-copy__label swaps to "Copied".
+ * Where the async clipboard is missing or refused, the copy command still works inside the click; when that fails too the
+ * text is left selected, so a manual copy takes it in one go.
+ */
+export async function copy(box, { write = true } = {}) {
+  const btn = box.querySelector('.ds-copy__btn');
+  const pre = box.querySelector('pre') || box;
+  const pendingSwap = pre.matches?.('[data-ds-swap-target]') ? pre : pre.querySelector?.('[data-ds-swap-target]');
+  const raw = box.dataset.copyText ?? pre.dataset.copyText ?? pendingSwap?.dataset.dsSwapTarget ?? pre.innerText;
+  const text = String(raw).replace(/\n$/, '');
+  // write: false plays only the feedback (an autoplaying demo must never overwrite someone's clipboard).
+  if (write && !(await writeText(text))) {
+    const range = document.createRange();
+    range.selectNodeContents(pre);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    toast('Selected; press copy to copy manually');
+    return false;
+  }
+  if (btn) {
+    clearTimeout(btn._dsCopied);
+    const label = btn.querySelector('.ds-copy__label');
+    if (label) {
+      // A visible label ("Copy" -> "Copied") speaks for itself; it swaps with the micro-blur and comes back after 1.6s.
+      if (!btn.dataset.idleLabel) btn.dataset.idleLabel = label.textContent;
+      btn.setAttribute('data-copied', '');
+      swapText(label, btn.dataset.copiedLabel || 'Copied', { duration: 200 });
+      btn._dsCopied = setTimeout(() => { btn.removeAttribute('data-copied'); swapText(label, btn.dataset.idleLabel, { duration: 200 }); }, 1600);
+    } else {
+      if (!btn.dataset.label) btn.dataset.label = btn.getAttribute('aria-label') || 'Copy';
+      btn.setAttribute('data-copied', '');
+      btn.setAttribute('aria-label', 'Copied');
+      btn._dsCopied = setTimeout(() => { btn.removeAttribute('data-copied'); btn.setAttribute('aria-label', btn.dataset.label); }, 1600);
+    }
+  }
+  if (!reduce()) {
+    const seq = (box._dsSweepSeq || 0) + 1;
+    box._dsSweepSeq = seq;
+    clearTimeout(box._dsSweepTimer);
+    delete box.dataset.swept;
+    void box.offsetWidth;
+    box.dataset.swept = 'true';
+    // Line-by-line selection sweeps hold the highlight a beat before fading; the plain gradient is gone in 460ms.
+    const hold = box.querySelector('.ds-copy__ln') ? 1700 : 460;
+    box._dsSweepTimer = setTimeout(() => {
+      if (box._dsSweepSeq === seq) delete box.dataset.swept;
+    }, hold);
+  }
+  return true;
+}
+
+async function writeText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const back = document.activeElement;
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.cssText = 'position: fixed; top: 0; left: 0; opacity: 0; pointer-events: none;';
+    document.body.append(area);
+    area.select();
+    area.setSelectionRange(0, text.length);
+    let done = false;
+    try { done = document.execCommand('copy'); } catch { /* not supported */ }
+    area.remove();
+    back?.focus?.({ preventScroll: true });
+    return done;
+  }
+}
+
+// ---------- keyboard ----------
+
+/** Motion a key started runs shorter (motion.keyboard-scale): the page is marked on a key press, unmarked on a pointer press. */
+function watchInput() {
+  const root = document.documentElement;
+  const KEYS = new Set(['Enter', ' ', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown']);
+  document.addEventListener('keydown', (e) => { if (KEYS.has(e.key)) root.dataset.dsInput = 'keyboard'; }, true);
+  document.addEventListener('pointerdown', () => { if (root.dataset.dsInput) delete root.dataset.dsInput; }, true);
+}
+
+// ---------- press ----------
+
+/**
+ * A press answers at once, from where the finger went down (docs/04): an action card grows around that point and a menu opened
+ * by a tap grows out of it; from a key, a menu grows out of its corner. iOS Safari shows :active only on a page that listens for
+ * touches, hence the empty listener.
+ */
+function watchPress() {
+  document.addEventListener('touchstart', () => {}, { passive: true });
+  document.addEventListener('pointerdown', (e) => {
+    const card = e.target.closest?.('.ds-card--action');
+    if (card) {
+      const r = card.getBoundingClientRect();
+      card.style.setProperty('--ds-press-origin', `${e.clientX - r.left}px ${e.clientY - r.top}px`);
+    }
+    const menu = e.target.closest?.('.ds-menu > summary')?.parentElement;
+    if (menu && !menu.open) {
+      // The panel hangs var(--space-6) below the menu's box, from its right edge (or its left one with .ds-menu--start).
+      const r = menu.getBoundingClientRect();
+      const x = menu.classList.contains('ds-menu--start') ? `${e.clientX - r.left}px` : `calc(100% - ${r.right - e.clientX}px)`;
+      menu.style.setProperty('--ds-menu-origin', `${x} calc(${e.clientY - r.bottom}px - var(--space-6))`);
+    }
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    const menu = e.target.closest?.('.ds-menu');
+    if (menu && !menu.open) menu.style.removeProperty('--ds-menu-origin');
+    e.target.closest?.('.ds-card--action')?.style.removeProperty('--ds-press-origin');
+  }, true);
+}
+
+// ---------- spotlight & iridescent button ----------
+
+const SPOTLIGHT_FLIP_COOLDOWN_MS = 120;
+const FOCUSABLE_SELECTOR = 'button:not([disabled]), a[href], area[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function cancelSpotlightFlip(badge) {
+  if (!badge) return;
+  badge._dsFlipSeq = (badge._dsFlipSeq || 0) + 1;
+  badge._dsFlipCleanup?.();
+  badge._dsFlipCleanup = null;
+  delete badge.dataset.flipping;
+  badge._dsFlipUntil = 0;
+}
+
+function getLinkedSpotlight(btn) {
+  return btn.dataset.dsSpotlightTarget
+    ? document.querySelector(btn.dataset.dsSpotlightTarget)
+    : btn.closest('.ds-spotlight');
+}
+
+/**
+ * Triggers one crisp 360° 3D flip on a spotlight emblem (or the badge inside a .ds-spotlight card).
+ * Uses a generational re-entry lock bound to this flip's own CSSAnimation instance and a short
+ * cooldown so sliding across the primary button or rapidly closing and reopening never jitters
+ * or lets a stale animationcancel end a newer flip.
+ * Does nothing when prefers-reduced-motion: reduce is active.
+ */
+export function triggerSpotlightFlip(target) {
+  if (!target || reduce()) return false;
+  const badge = target.classList?.contains('ds-spotlight__badge')
+    ? target
+    : target.querySelector?.('.ds-spotlight__badge') || target.querySelector?.('.ds-spotlight__emblem') || target;
+  if (!badge || badge.dataset.flipping === 'true') return false;
+  const now = performance.now();
+  if (now < (badge._dsFlipUntil || 0)) return false;
+  const seq = (badge._dsFlipSeq || 0) + 1;
+  badge._dsFlipSeq = seq;
+  badge._dsFlipCleanup?.();
+  delete badge.dataset.flipping;
+  void badge.offsetWidth;
+  badge.dataset.flipping = 'true';
+  const scale = msVar(badge, '--motion-scale', 1);
+  const maxMs = Math.round(680 * scale) + 80;
+  let timer = 0;
+  const finish = () => {
+    if (badge._dsFlipSeq !== seq) return;
+    cleanup();
+    delete badge.dataset.flipping;
+    badge._dsFlipUntil = performance.now() + SPOTLIGHT_FLIP_COOLDOWN_MS;
+  };
+  const cleanup = () => {
+    clearTimeout(timer);
+    if (badge._dsFlipCleanup === cleanup) badge._dsFlipCleanup = null;
+  };
+  timer = setTimeout(finish, maxMs);
+  badge._dsFlipCleanup = cleanup;
+  // Bind exclusively to this flip's own CSSAnimation instance; when Web Animations is unavailable,
+  // rely solely on the generational timeout so stale DOM animationcancel events can never end a newer flip.
+  const anim = badge.getAnimations?.().find((a) => a.animationName === 'ds-spotlight-flip');
+  if (anim) anim.finished.then(finish, finish);
+  return true;
+}
+
+/** Opens a dialog.ds-spotlight as a modal; focus goes to [autofocus] or the title and returns to trigger on close. */
+export function openSpotlight(dialog, trigger = document.activeElement) {
+  if (typeof dialog === 'string') dialog = document.querySelector(dialog);
+  if (!dialog || dialog.open) return;
+  wireSpotlight(dialog);
+  dialog._dsTrigger = trigger;
+  cancelSpotlightFlip(dialog.querySelector('.ds-spotlight__badge'));
+  dialog.showModal();
+  const first = dialog.querySelector('[autofocus]') || dialog.querySelector('.ds-spotlight__title');
+  if (first) {
+    if (!first.hasAttribute('tabindex') && !first.matches('button, input, select, textarea, a[href]')) first.tabIndex = -1;
+    first.focus({ preventScroll: true });
+  }
+  dialog.scrollTop = 0;
+  if (first) {
+    const dlgRect = dialog.getBoundingClientRect();
+    const firstRect = first.getBoundingClientRect();
+    if (firstRect.bottom > dlgRect.bottom || firstRect.top < dlgRect.top) {
+      first.scrollIntoView({ block: 'nearest' });
+    }
+  }
+}
+
+/** Closes a dialog.ds-spotlight cleanly and hands focus back to the element that opened it. */
+export function closeSpotlight(dialog) {
+  if (typeof dialog === 'string') dialog = document.querySelector(dialog);
+  if (!dialog?.open) return;
+  cancelSpotlightFlip(dialog.querySelector('.ds-spotlight__badge'));
+  dialog.close();
+  dialog._dsTrigger?.focus?.({ preventScroll: true });
+}
+
+function wireSpotlight(dialog) {
+  if (dialog._dsWired) return;
+  dialog._dsWired = true;
+  dialog.addEventListener('click', (e) => {
+    if (e.target !== dialog) return;
+    const r = dialog.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeSpotlight(dialog);
+  });
+  dialog.addEventListener('cancel', (e) => { e.preventDefault(); closeSpotlight(dialog); });
+  dialog.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab' || !dialog.open) return;
+    const focusables = [...dialog.querySelectorAll(FOCUSABLE_SELECTOR)].filter((el) => (
+      !el.hidden && el.getAttribute('aria-disabled') !== 'true' && !el.closest('[inert]') && el.getClientRects().length > 0
+    ));
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    if (e.shiftKey) {
+      if (active === first || active === dialog || !dialog.contains(active) || active?.tabIndex === -1) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (active === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  });
+}
+
+function wireIridescent(btn) {
+  if (btn._dsIridescentWired) return;
+  btn._dsIridescentWired = true;
+  const updateSpot = (e) => {
+    if (reduce()) return;
+    const r = btn.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    const x = Math.min(100, Math.max(0, ((e.clientX - r.left) / r.width) * 100));
+    const y = Math.min(100, Math.max(0, ((e.clientY - r.top) / r.height) * 100));
+    btn.style.setProperty('--ds-spot-x', `${x.toFixed(1)}%`);
+    btn.style.setProperty('--ds-spot-y', `${y.toFixed(1)}%`);
+  };
+  btn.addEventListener('pointerenter', (e) => {
+    if (e.pointerType === 'touch') return;
+    updateSpot(e);
+    const linked = getLinkedSpotlight(btn);
+    if (linked) triggerSpotlightFlip(linked);
+  });
+  btn.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'touch') return;
+    updateSpot(e);
+  });
+  btn.addEventListener('focus', () => {
+    let keyboardFocus = false;
+    try { keyboardFocus = btn.matches(':focus-visible'); } catch { keyboardFocus = document.documentElement.dataset.dsInput === 'keyboard'; }
+    if (!keyboardFocus) return;
+    if (!reduce()) {
+      btn.style.setProperty('--ds-spot-x', '50%');
+      btn.style.setProperty('--ds-spot-y', '50%');
+    }
+    const linked = getLinkedSpotlight(btn);
+    if (linked) triggerSpotlightFlip(linked);
+  });
+}
+
+// ---------- shortcuts, optimistic updates, undo & command palette (docs/18) ----------
+
+function isEditableNode(el) {
+  if (!el || typeof el !== 'object') return false;
+  if (el.isContentEditable) return true;
+  const tag = (el.tagName || '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (typeof el.closest === 'function') {
+    return !!el.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]');
+  }
+  return false;
+}
+
+function isEditableEvent(e) {
+  if (typeof e?.composedPath === 'function') {
+    for (const node of e.composedPath()) {
+      if (isEditableNode(node)) return true;
+    }
+    return false;
+  }
+  return isEditableNode(e?.target);
+}
+
+function parseShortcut(spec) {
+  const parts = String(spec).toLowerCase().split('+').map((s) => s.trim()).filter(Boolean);
+  const key = parts.pop() || '';
+  const mods = new Set(parts);
+  return {
+    key: key === 'esc' ? 'escape' : key === 'space' ? ' ' : key,
+    mod: mods.has('mod'),
+    ctrl: mods.has('ctrl'),
+    meta: mods.has('meta') || mods.has('cmd'),
+    alt: mods.has('alt') || mods.has('option'),
+    shift: mods.has('shift'),
+  };
+}
+
+function matchesShortcut(e, parsed) {
+  const key = (e.key || '').toLowerCase();
+  if (key !== parsed.key) return false;
+  if (parsed.mod) {
+    if (!(e.metaKey || e.ctrlKey)) return false;
+  } else {
+    if (!!e.ctrlKey !== parsed.ctrl) return false;
+    if (!!e.metaKey !== parsed.meta) return false;
+  }
+  if (!!e.altKey !== parsed.alt) return false;
+  // Shifted punctuation ("?", "/") reports shiftKey=true on many layouts; enforce shift for letters/named keys or explicit shift+.
+  if (parsed.shift && !e.shiftKey) return false;
+  if (!parsed.shift && e.shiftKey && (/^[a-z]$/.test(parsed.key) || parsed.key.length > 1)) return false;
+  return true;
+}
+
+/**
+ * Registers keyboard shortcuts with automatic editable-field and IME composition protection.
+ * Binding keys support `mod+k`, `/`, `j`, `k`, `Escape`, `mod+Enter`, etc.; values may be a function or
+ * `{ run, allowInInput }`. Single-key shortcuts and plain `mod+z` are skipped inside inputs unless `allowInInput: true`.
+ * Returns an unbind function.
+ */
+export function shortcuts(bindings, { target = typeof document !== 'undefined' ? document : null } = {}) {
+  if (!target || !bindings) return () => {};
+  const list = Object.entries(bindings).map(([spec, entry]) => {
+    const parsed = parseShortcut(spec);
+    const fn = typeof entry === 'function' ? entry : entry?.run;
+    const allowInInput = typeof entry === 'object' && entry !== null ? !!entry.allowInInput : false;
+    return { parsed, fn, allowInInput };
+  }).filter((item) => typeof item.fn === 'function');
+
+  const onKey = (e) => {
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+    const inEditable = isEditableEvent(e);
+    for (const item of list) {
+      if (!matchesShortcut(e, item.parsed)) continue;
+      if (inEditable && !item.allowInInput && item.parsed.key !== 'escape') continue;
+      const res = item.fn(e);
+      if (res !== false && typeof e.preventDefault === 'function') e.preventDefault();
+      return;
+    }
+  };
+  target.addEventListener('keydown', onKey);
+  return () => target.removeEventListener('keydown', onKey);
+}
+
+const optimisticStates = new Map();
+
+function getOptimisticState(key) {
+  let st = optimisticStates.get(key);
+  if (!st) {
+    st = { version: 0, hasBaseline: false, baseline: undefined, entries: new Map(), pending: new Map() };
+    optimisticStates.set(key, st);
+  }
+  return st;
+}
+
+/**
+ * Runs an optimistic UI update keyed by resource (`key`, defaulting to `'__default__'`).
+ * Invokes `apply()` immediately (returning a rollback snapshot), awaits `commit(snapshot)`, and keeps UI aligned
+ * with confirmed server state across all overlap orderings (including B failing before A succeeds) while blocking
+ * stale rollbacks and stale retries.
+ */
+export async function optimistic({
+  key = '__default__',
+  apply,
+  commit,
+  rollback,
+  errorMessage = 'Could not save; restored previous state',
+  retryLabel = 'Retry',
+} = {}) {
+  const st = getOptimisticState(key);
+  const version = ++st.version;
+  const snapshot = typeof apply === 'function' ? apply() : undefined;
+  if (!st.hasBaseline) {
+    st.baseline = snapshot;
+    st.hasBaseline = true;
+  }
+  st.entries.set(version, snapshot);
+
+  let settleDone;
+  const donePromise = new Promise((r) => { settleDone = r; });
+  st.pending.set(version, donePromise);
+
+  try {
+    const value = typeof commit === 'function' ? await commit(snapshot) : undefined;
+    const stale = st.version !== version;
+    if (!stale) {
+      st.hasBaseline = false;
+      st.baseline = undefined;
+      st.entries.clear();
+    } else if (st.entries.has(version + 1)) {
+      st.baseline = st.entries.get(version + 1);
+    }
+    st.entries.delete(version);
+    st.pending.delete(version);
+    settleDone();
+    return { ok: true, value, stale };
+  } catch (error) {
+    st.pending.delete(version);
+    settleDone();
+    if (st.version !== version) {
+      return { ok: false, error, stale: true };
+    }
+    // Wait for strictly older in-flight commits on this key so baseline reflects whether an earlier commit succeeded.
+    const older = [...st.pending.entries()].filter(([v]) => v < version).map(([, p]) => p);
+    if (older.length) await Promise.allSettled(older);
+    if (st.version !== version) {
+      return { ok: false, error, stale: true };
+    }
+    const targetRollback = st.hasBaseline ? st.baseline : snapshot;
+    st.hasBaseline = false;
+    st.baseline = undefined;
+    st.entries.clear();
+    if (typeof rollback === 'function') rollback(targetRollback, error);
+    const msg = typeof errorMessage === 'function' ? errorMessage(error) : errorMessage;
+    if (typeof document !== 'undefined' && msg) {
+      toast(msg, {
+        duration: 5000,
+        preserveUndo: true,
+        action: retryLabel
+          ? {
+              label: retryLabel,
+              run: () => {
+                if (st.version !== version) return;
+                optimistic({ key, apply, commit, rollback, errorMessage, retryLabel });
+              },
+            }
+          : undefined,
+      });
+    }
+    return { ok: false, error, stale: false };
+  }
+}
+
+let activeUndo = null;
+const inFlightUndos = new Set();
+let pageUnloading = false;
+let unloadEpoch = 0;
+const inFlightUndoIds = new Set();
+
+const UNDO_LEASE_MS = 15000;
+const UNDO_LEASE_RENEW_MS = 5000;
+const UNDO_LOCK_RETRY_MS = 500;
+const pendingDrainTimers = new Map();
+
+function getStorage() {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : (typeof localStorage !== 'undefined' ? localStorage : null);
+  } catch {
+    return null;
+  }
+}
+
+function undoItemKey(storageKey, id) {
+  return `${storageKey}:${id}`;
+}
+
+function readLegacyStorageList(storageKey) {
+  if (!storageKey) return [];
+  const store = getStorage();
+  if (!store) return [];
+  try {
+    const raw = store.getItem(storageKey);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch { return []; }
+}
+
+function writeLegacyStorageList(storageKey, items) {
+  if (!storageKey) return false;
+  const store = getStorage();
+  if (!store) return false;
+  try {
+    if (!items.length) store.removeItem(storageKey);
+    else store.setItem(storageKey, JSON.stringify(items));
+    return true;
+  } catch { return false; }
+}
+
+function readAllStorageEntries(storageKey) {
+  if (!storageKey) return [];
+  const store = getStorage();
+  if (!store) return [];
+  const entries = [];
+  const prefix = `${storageKey}:`;
+  try {
+    const keys = [];
+    for (let i = 0; i < store.length; i += 1) {
+      const k = store.key(i);
+      if (k && k.startsWith(prefix)) keys.push(k);
+    }
+    for (const k of keys) {
+      try {
+        const parsed = JSON.parse(store.getItem(k) || 'null');
+        if (parsed && parsed.id) entries.push({ source: 'item', item: parsed });
+      } catch { /* ignore malformed entry */ }
+    }
+  } catch { /* ignore storage enumeration error */ }
+  for (const item of readLegacyStorageList(storageKey)) {
+    if (item && item.id) entries.push({ source: 'legacy', item });
+  }
+  return entries;
+}
+
+function writePersistedItem(storageKey, id, payload, readyAt) {
+  if (!storageKey || !id) return false;
+  const store = getStorage();
+  if (!store) return false;
+  try {
+    store.setItem(undoItemKey(storageKey, id), JSON.stringify({ id, payload, readyAt }));
+    return true;
+  } catch { return false; }
+}
+
+function readPersistedItem(storageKey, id, source = 'both') {
+  if (!storageKey || !id) return null;
+  const store = getStorage();
+  if (!store) return null;
+  if (source === 'item' || source === 'both') {
+    try {
+      const raw = store.getItem(undoItemKey(storageKey, id));
+      if (raw !== null) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.id === id) return parsed;
+      }
+    } catch { /* ignore */ }
+  }
+  if (source === 'legacy' || source === 'both') {
+    const found = readLegacyStorageList(storageKey).find((it) => it && it.id === id);
+    if (found) return found;
+  }
+  return null;
+}
+
+function readPersistedPresence(storageKey, id) {
+  if (!storageKey || !id) return 'missing';
+  const store = getStorage();
+  if (!store) return 'unavailable';
+  try {
+    if (store.getItem(undoItemKey(storageKey, id)) !== null) return 'present';
+    if (readLegacyStorageList(storageKey).some((it) => it && it.id === id)) return 'present';
+    return 'missing';
+  } catch { return 'unavailable'; }
+}
+
+function updatePersistedReadyAt(storageKey, id, readyAt) {
+  if (!storageKey || !id) return false;
+  const store = getStorage();
+  if (!store) return false;
+  const k = undoItemKey(storageKey, id);
+  try {
+    const raw = store.getItem(k);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    if (!parsed || parsed.id !== id) return false;
+    parsed.readyAt = readyAt;
+    store.setItem(k, JSON.stringify(parsed));
+    return true;
+  } catch { return false; }
+}
+
+function removePersistedItem(storageKey, id, source = 'both') {
+  if (!storageKey || !id) return false;
+  const store = getStorage();
+  if (!store) return false;
+  let ok = false;
+  if (source === 'item' || source === 'both') {
+    try { store.removeItem(undoItemKey(storageKey, id)); ok = true; } catch { /* ignore */ }
+  }
+  if (source === 'legacy' || source === 'both') {
+    const legacy = readLegacyStorageList(storageKey);
+    if (legacy.length) {
+      ok = writeLegacyStorageList(storageKey, legacy.filter((it) => it && it.id !== id)) || ok;
+    }
+  }
+  return ok;
+}
+
+async function withDrainLock(lockKey, fn) {
+  if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+    let executed = false;
+    try {
+      await navigator.locks.request(lockKey, { ifAvailable: true }, async (lock) => {
+        if (!lock) return;
+        executed = true;
+        await fn();
+      });
+      return executed;
+    } catch (err) {
+      if (executed) throw err;
+      // Opaque origins (e.g. file://) reject navigator.locks with SecurityError; fall back to in-tab lock.
+    }
+  }
+  await fn();
+  return true;
+}
+
+function scheduleDrainRetry(storageKey, commit, targetMs) {
+  if (typeof setTimeout !== 'function') return;
+  const existing = pendingDrainTimers.get(storageKey);
+  if (existing) {
+    clearTimeout(existing);
+    pendingDrainTimers.delete(storageKey);
+  }
+  const waitMs = Math.max(50, targetMs - Date.now() + 50);
+  const t = setTimeout(() => {
+    if (pendingDrainTimers.get(storageKey) === t) pendingDrainTimers.delete(storageKey);
+    drainPendingUndos(storageKey, commit);
+  }, waitMs);
+  t.unref?.();
+  pendingDrainTimers.set(storageKey, t);
+}
+
+/**
+ * Replays any pending undoAction intents that were persisted under `storageKey` before an unload or crash.
+ * Stores each record under its own per-item key (`${storageKey}:${id}`), never mutates an item's lease from a
+ * drainer (so a failed drain can never clobber a renewed owner lease), serializes cross-tab commits with the
+ * Web Locks API (`navigator.locks`) when available, re-reads each record's live lease (`readyAt`) immediately
+ * before committing, and schedules at most one deduplicated follow-up retry when active leases expire.
+ */
+export async function drainPendingUndos(storageKey, commit) {
+  if (!storageKey || typeof commit !== 'function') return 0;
+  const prevTimer = pendingDrainTimers.get(storageKey);
+  if (prevTimer) { clearTimeout(prevTimer); pendingDrainTimers.delete(storageKey); }
+  const snapshotEntries = readAllStorageEntries(storageKey);
+  if (!snapshotEntries.length) return 0;
+  let done = 0;
+  const skippedFutureIds = new Set();
+  const busyLockIds = new Set();
+  const failedIds = new Set();
+  for (const { source, item } of snapshotEntries) {
+    if (!item || !item.id) continue;
+    const lockKey = `${storageKey}:${item.id}`;
+    if (inFlightUndoIds.has(lockKey)) continue;
+    inFlightUndoIds.add(lockKey);
+    try {
+      const acquired = await withDrainLock(lockKey, async () => {
+        // Always re-read live record inside the lock right before committing so a renewed lease is respected.
+        const live = readPersistedItem(storageKey, item.id, source);
+        if (!live) return;
+        if (typeof live.readyAt === 'number' && live.readyAt > Date.now()) {
+          skippedFutureIds.add(item.id);
+          return;
+        }
+        try {
+          await commit(live.payload);
+          removePersistedItem(storageKey, item.id, source);
+          done += 1;
+        } catch {
+          failedIds.add(item.id);
+          // Leave the stored record untouched so we never overwrite a newer owner lease.
+        }
+      });
+      if (!acquired) busyLockIds.add(item.id);
+    } finally {
+      inFlightUndoIds.delete(lockKey);
+    }
+  }
+  let nextRetryAt = Infinity;
+  const nowAfter = Date.now();
+  for (const { item } of readAllStorageEntries(storageKey)) {
+    if (!item || !item.id || failedIds.has(item.id)) continue;
+    const lockKey = `${storageKey}:${item.id}`;
+    if (inFlightUndoIds.has(lockKey)) continue;
+    if (typeof item.readyAt === 'number' && item.readyAt > nowAfter) {
+      if (item.readyAt < nextRetryAt) nextRetryAt = item.readyAt;
+    } else if (skippedFutureIds.has(item.id)) {
+      nextRetryAt = Math.min(nextRetryAt, nowAfter);
+    } else if (busyLockIds.has(item.id)) {
+      nextRetryAt = Math.min(nextRetryAt, nowAfter + UNDO_LOCK_RETRY_MS);
+    }
+  }
+  if (nextRetryAt < Infinity) {
+    scheduleDrainRetry(storageKey, commit, nextRetryAt);
+  }
+  return done;
+}
+
+/**
+ * Executes a reversible action immediately and presents an Undo toast instead of a blocking confirm dialog.
+ * Commits once the toast dismisses (timeout, swipe, replacement) or on `pagehide` (passing `{ unloading: true }` so
+ * callers can use `keepalive: true` / `sendBeacon`). Pass `storageKey` + `payload` to persist each pending commit
+ * under its own key (`${storageKey}:${id}`) with a renewing cross-tab lease (`readyAt`), preventing other open tabs
+ * from stealing an active Undo window or clobbering sibling deletions while recovering after an abrupt mobile kill.
+ * Async commit errors queue behind any newer active Undo toast.
+ */
+export function undoAction({
+  apply,
+  commit,
+  undo,
+  message = 'Done',
+  undoLabel = 'Undo',
+  undoneMessage = 'Undone',
+  errorMessage = 'Action failed; restored previous state',
+  delay = 5000,
+  storageKey,
+  payload,
+} = {}) {
+  if (activeUndo) activeUndo.flush({ replacing: true });
+
+  const snapshot = typeof apply === 'function' ? apply() : undefined;
+  let state = 'pending'; // pending | undone | committed
+  let toastId = 0;
+  let nodeTimer = 0;
+  let leaseTimer = 0;
+  const persistId = storageKey ? `${Date.now()}-${Math.random().toString(36).slice(2, 8)}` : null;
+  const lockKey = persistId ? `${storageKey}:${persistId}` : null;
+
+  const stopLease = () => {
+    if (leaseTimer) { clearInterval(leaseTimer); leaseTimer = 0; }
+  };
+
+  let persisted = false;
+  if (persistId) {
+    persisted = writePersistedItem(
+      storageKey,
+      persistId,
+      payload !== undefined ? payload : snapshot,
+      Date.now() + UNDO_LEASE_MS,
+    );
+    if (persisted && typeof setInterval === 'function') {
+      leaseTimer = setInterval(() => {
+        if (!persisted || pageUnloading) { stopLease(); return; }
+        updatePersistedReadyAt(storageKey, persistId, Date.now() + UNDO_LEASE_MS);
+      }, UNDO_LEASE_RENEW_MS);
+      leaseTimer.unref?.();
+    }
+  }
+
+  const releaseLeaseForUnload = () => {
+    stopLease();
+    if (persisted && persistId) {
+      updatePersistedReadyAt(storageKey, persistId, 0);
+    }
+  };
+  const clearPersisted = () => {
+    stopLease();
+    if (persisted && persistId) {
+      removePersistedItem(storageKey, persistId, 'item');
+      persisted = false;
+    }
+  };
+
+  const runCommit = (meta = {}) => {
+    if (state !== 'pending') return Promise.resolve(false);
+    state = 'committed';
+    if (nodeTimer) { clearTimeout(nodeTimer); nodeTimer = 0; }
+    if (activeUndo === handle) activeUndo = null;
+    if (typeof document !== 'undefined' && toastId) {
+      hideToast('flush', toastId, { flushDeferred: !meta.replacing });
+    }
+    if (typeof commit !== 'function') {
+      clearPersisted();
+      return Promise.resolve(true);
+    }
+    const unloadingNow = !!(meta.unloading || pageUnloading);
+    if (unloadingNow) releaseLeaseForUnload();
+    // Skip only when we can confirm storage is accessible and another drain already removed our key;
+    // storage SecurityError/unavailability must never trick flush() into skipping commit().
+    const presence = persisted && lockKey ? readPersistedPresence(storageKey, persistId) : 'unavailable';
+    if (persisted && lockKey && (inFlightUndoIds.has(lockKey) || presence === 'missing')) {
+      stopLease();
+      persisted = false;
+      return Promise.resolve(true);
+    }
+    const startEpoch = unloadEpoch;
+    const flight = { releaseLeaseForUnload };
+    inFlightUndos.add(flight);
+    if (lockKey) inFlightUndoIds.add(lockKey);
+    const releaseFlight = () => {
+      inFlightUndos.delete(flight);
+      if (lockKey) inFlightUndoIds.delete(lockKey);
+    };
+    const onFail = (error) => {
+      releaseFlight();
+      stopLease();
+      if (meta.unloading || pageUnloading || unloadEpoch !== startEpoch) {
+        return false;
+      }
+      clearPersisted();
+      try {
+        if (typeof undo === 'function') undo(snapshot, error);
+      } finally {
+        if (typeof document !== 'undefined' && errorMessage) {
+          toast(typeof errorMessage === 'function' ? errorMessage(error) : errorMessage, {
+            duration: 5000,
+            preserveUndo: true,
+          });
+        }
+      }
+      return false;
+    };
+    let result;
+    try {
+      result = commit(snapshot, { unloading: unloadingNow });
+    } catch (error) {
+      return Promise.resolve(onFail(error));
+    }
+    return Promise.resolve(result)
+      .then(() => { releaseFlight(); clearPersisted(); return true; })
+      .catch(onFail);
+  };
+
+  const runUndo = () => {
+    if (state !== 'pending') return false;
+    state = 'undone';
+    if (nodeTimer) { clearTimeout(nodeTimer); nodeTimer = 0; }
+    if (activeUndo === handle) activeUndo = null;
+    clearPersisted();
+    if (typeof document !== 'undefined' && toastId) hideToast('action', toastId, { flushDeferred: false });
+    if (typeof undo === 'function') undo(snapshot);
+    if (typeof document !== 'undefined' && undoneMessage) toast(undoneMessage, { duration: 2400 });
+    else if (typeof document !== 'undefined' && !activeToast) flushDeferredToast();
+    return true;
+  };
+
+  const handle = {
+    get state() { return state; },
+    undo: runUndo,
+    flush: runCommit,
+  };
+  activeUndo = handle;
+
+  if (typeof document !== 'undefined') {
+    toastId = toast(message, {
+      duration: delay,
+      isUndo: true,
+      action: { label: undoLabel, run: runUndo },
+      onDismiss: (reason) => {
+        if (reason !== 'action' && reason !== 'flush') runCommit();
+      },
+    });
+  } else {
+    nodeTimer = setTimeout(() => runCommit(), delay);
+  }
+
+  return handle;
+}
+
+/**
+ * Wires a keyboard-first command palette (`dialog.ds-cmd`) with live filtering, arrow navigation, Enter execution,
+ * and Escape focus restoration. `items` may be an array or a function returning context-aware items on each open:
+ * `{ label, group?, keywords?, shortcut?, hint?, run }`.
+ */
+export function commandPalette({
+  dialog: existingDialog,
+  items = [],
+  placeholder = 'Search commands or pages…',
+  emptyText = 'No matching commands',
+  shortcut = 'mod+k',
+  trigger,
+} = {}) {
+  const idBase = `ds-cmd-${Math.random().toString(36).slice(2, 8)}`;
+  const d = existingDialog || document.createElement('dialog');
+  d.classList.add('ds-cmd');
+  d.setAttribute('aria-label', placeholder);
+
+  let input = d.querySelector('.ds-cmd__input');
+  let listEl = d.querySelector('.ds-cmd__list');
+  if (!input || !listEl) {
+    d.replaceChildren();
+    const head = document.createElement('div');
+    head.className = 'ds-cmd__head';
+    head.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>';
+    input = document.createElement('input');
+    input.type = 'search';
+    input.className = 'ds-cmd__input';
+    input.placeholder = placeholder;
+    input.setAttribute('aria-label', placeholder);
+    input.autocomplete = 'off';
+    input.setAttribute('role', 'combobox');
+    input.setAttribute('aria-autocomplete', 'list');
+    input.setAttribute('aria-expanded', 'true');
+    input.setAttribute('aria-controls', `${idBase}-list`);
+    const esc = document.createElement('kbd');
+    esc.className = 'ds-kbd ds-kbd--desktop';
+    esc.textContent = 'Esc';
+    head.append(input, esc);
+    listEl = document.createElement('div');
+    listEl.id = `${idBase}-list`;
+    listEl.className = 'ds-cmd__list';
+    listEl.setAttribute('role', 'listbox');
+    d.append(head, listEl);
+    if (!d.isConnected) document.body.append(d);
+  } else {
+    if (!listEl.id) listEl.id = `${idBase}-list`;
+    if (!input.getAttribute('aria-label')) input.setAttribute('aria-label', placeholder);
+    input.setAttribute('role', 'combobox');
+    input.setAttribute('aria-autocomplete', 'list');
+    input.setAttribute('aria-expanded', 'true');
+    input.setAttribute('aria-controls', listEl.id);
+    listEl.setAttribute('role', 'listbox');
+  }
+
+  let back = null;
+  let visible = [];
+  let active = 0;
+  let destroyed = false;
+
+  const resolveItems = () => (typeof items === 'function' ? items() : items) || [];
+
+  const updateActive = (next) => {
+    if (destroyed) return;
+    const btns = [...listEl.querySelectorAll('.ds-cmd__item')];
+    if (!btns.length) {
+      active = 0;
+      input.removeAttribute('aria-activedescendant');
+      return;
+    }
+    active = ((next % btns.length) + btns.length) % btns.length;
+    btns.forEach((b, idx) => {
+      const sel = idx === active;
+      b.setAttribute('aria-selected', sel ? 'true' : 'false');
+      if (sel) {
+        input.setAttribute('aria-activedescendant', b.id);
+        b.scrollIntoView?.({ block: 'nearest' });
+      }
+    });
+  };
+
+  const close = () => {
+    if (!d.open) return;
+    if (document.activeElement && d.contains(document.activeElement)) {
+      document.activeElement.blur?.();
+    }
+    d.close();
+    if (back?.isConnected && back !== document.body && back !== document.documentElement && !d.contains(back)) {
+      back.focus?.({ preventScroll: true });
+    }
+    back = null;
+  };
+
+  const runItem = (item) => {
+    if (destroyed) return;
+    close();
+    item?.run?.();
+  };
+
+  const render = () => {
+    if (destroyed) return;
+    const q = input.value.trim().toLowerCase();
+    const all = resolveItems();
+    visible = q
+      ? all.filter((it) => `${it.label || ''} ${it.group || ''} ${it.keywords || ''}`.toLowerCase().includes(q))
+      : all.slice();
+    listEl.replaceChildren();
+    if (!visible.length) {
+      const empty = document.createElement('div');
+      empty.className = 'ds-cmd__empty';
+      empty.setAttribute('role', 'status');
+      empty.setAttribute('aria-live', 'polite');
+      empty.textContent = emptyText;
+      listEl.append(empty);
+      input.removeAttribute('aria-activedescendant');
+      return;
+    }
+    let lastGroup = null;
+    visible.forEach((it, idx) => {
+      if (it.group && it.group !== lastGroup) {
+        lastGroup = it.group;
+        const g = document.createElement('div');
+        g.className = 'ds-cmd__group';
+        g.textContent = it.group;
+        listEl.append(g);
+      }
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.tabIndex = -1;
+      btn.id = `${idBase}-opt-${idx}`;
+      btn.className = 'ds-cmd__item';
+      btn.setAttribute('role', 'option');
+      btn.setAttribute('aria-selected', idx === 0 ? 'true' : 'false');
+      const label = document.createElement('span');
+      label.textContent = it.label;
+      btn.append(label);
+      if (it.shortcut || it.hint) {
+        const meta = document.createElement('span');
+        meta.className = 'ds-cmd__meta';
+        if (it.hint) {
+          const h = document.createElement('span');
+          h.textContent = it.hint;
+          meta.append(h);
+        }
+        if (it.shortcut) {
+          const k = document.createElement('kbd');
+          k.className = 'ds-kbd ds-kbd--desktop';
+          k.textContent = it.shortcut;
+          meta.append(k);
+        }
+        btn.append(meta);
+      }
+      btn.addEventListener('pointerenter', () => updateActive(idx));
+      btn.addEventListener('click', () => runItem(it));
+      listEl.append(btn);
+    });
+    updateActive(0);
+  };
+
+  const open = (from) => {
+    if (destroyed) return;
+    if (d.open) { input.focus({ preventScroll: true }); return; }
+    back = from || document.activeElement;
+    input.value = '';
+    render();
+    d.showModal();
+    input.focus({ preventScroll: true });
+  };
+
+  const toggle = (from) => { if (destroyed) return; if (d.open) close(); else open(from); };
+
+  const onInput = () => render();
+  const onInputKey = (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); updateActive(active + 1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); updateActive(active - 1); }
+    else if (e.key === 'Home') { e.preventDefault(); updateActive(0); }
+    else if (e.key === 'End') { e.preventDefault(); updateActive(visible.length - 1); }
+    else if (e.key === 'Enter' && visible[active]) { e.preventDefault(); runItem(visible[active]); }
+  };
+  const onCancel = (e) => { e.preventDefault(); close(); };
+  const onDialogClick = (e) => {
+    if (e.target !== d) return;
+    const r = d.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) close();
+  };
+
+  input.addEventListener('input', onInput);
+  input.addEventListener('keydown', onInputKey);
+  d.addEventListener('cancel', onCancel);
+  d.addEventListener('click', onDialogClick);
+
+  const cleanups = [
+    () => input.removeEventListener('input', onInput),
+    () => input.removeEventListener('keydown', onInputKey),
+    () => d.removeEventListener('cancel', onCancel),
+    () => d.removeEventListener('click', onDialogClick),
+  ];
+  if (shortcut) {
+    cleanups.push(shortcuts({ [shortcut]: { allowInInput: true, run: () => toggle() } }));
+  }
+  const triggers = trigger ? (Array.isArray(trigger) ? trigger : [trigger]) : [];
+  triggers.forEach((t) => {
+    const onClick = () => open(t);
+    t.addEventListener('click', onClick);
+    cleanups.push(() => t.removeEventListener('click', onClick));
+  });
+
+  return {
+    dialog: d,
+    open,
+    toggle,
+    close,
+    destroy: () => {
+      destroyed = true;
+      close();
+      cleanups.forEach((fn) => fn());
+      listEl.replaceChildren();
+      input.removeAttribute('aria-activedescendant');
+      if (!existingDialog && d.isConnected) d.remove();
+    },
+  };
+}
+
+// ---------- craft micro-interactions (Ref-05) ----------
+
+/**
+ * Swaps short label/status text in place with a crisp 2-3px micro-blur cross-dissolve (default 180ms).
+ * Generational lock captures the live visual frame before cancelling so mid-flight interruptions hand off
+ * seamlessly without jumping back to opacity 1 or reverting to stale text. Records `data-ds-swap-target`
+ * synchronously so actions like `ds.copy` read the latest value even mid-animation.
+ */
+export async function swapText(el, nextText, { duration } = {}) {
+  if (!el) return false;
+  const target = String(nextText);
+  if (el.textContent === target && !el._dsSwapPending) return false;
+  const seq = (el._dsSwapSeq || 0) + 1;
+  el._dsSwapSeq = seq;
+  el._dsSwapPending = true;
+  el.dataset.dsSwapTarget = target;
+
+  // Snapshot live interpolated visual state before cancelling an active animation for smooth mid-flight handoff.
+  let startOpacity = 1;
+  let startFilter = 'blur(0px)';
+  let startTransform = 'translateY(0px)';
+  if (el._dsSwapAnim && typeof getComputedStyle === 'function') {
+    const cs = getComputedStyle(el);
+    const op = parseFloat(cs.opacity);
+    if (Number.isFinite(op)) startOpacity = op;
+    if (cs.filter && cs.filter !== 'none') startFilter = cs.filter;
+    if (cs.transform && cs.transform !== 'none') startTransform = cs.transform;
+  }
+  try { el._dsSwapAnim?.cancel?.(); } catch { /* ignore */ }
+  el._dsSwapAnim = null;
+
+  if (reduce() || typeof el.animate !== 'function') {
+    el.textContent = target;
+    delete el.dataset.dsSwapTarget;
+    el._dsSwapPending = false;
+    if (typeof el.animate === 'function') {
+      try {
+        el._dsSwapAnim = el.animate([{ opacity: 0.35 }, { opacity: 1 }], { duration: 150, easing: 'ease-in-out' });
+      } catch { /* ignore */ }
+    }
+    return true;
+  }
+
+  const totalBase = duration ?? 180;
+  const scale = msVar(el, '--motion-scale', 1);
+  const outMs = Math.max(30, Math.round(totalBase * 0.39 * scale));
+  const inMs = Math.max(50, Math.round(totalBase * 0.61 * scale));
+
+  try {
+    const outAnim = el.animate(
+      [
+        { opacity: startOpacity, filter: startFilter, transform: startTransform },
+        { opacity: 0, filter: 'blur(2.5px)', transform: 'translateY(-4px)' },
+      ],
+      { duration: outMs, easing: 'ease-in', fill: 'forwards' },
+    );
+    el._dsSwapAnim = outAnim;
+    await outAnim.finished.catch(() => {});
+  } catch { /* ignore */ }
+
+  if (el._dsSwapSeq !== seq) return false;
+  el.textContent = target;
+
+  try {
+    const inAnim = el.animate(
+      [
+        { opacity: 0, filter: 'blur(2.5px)', transform: 'translateY(4px)' },
+        { opacity: 1, filter: 'blur(0px)', transform: 'translateY(0)' },
+      ],
+      { duration: inMs, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'both' },
+    );
+    el._dsSwapAnim = inAnim;
+    await inAnim.finished.catch(() => {});
+    if (el._dsSwapSeq === seq) inAnim.cancel?.();
+  } catch { /* ignore */ }
+
+  if (el._dsSwapSeq === seq) {
+    delete el.dataset.dsSwapTarget;
+    el._dsSwapPending = false;
+    el._dsSwapAnim = null;
+  }
+  return true;
+}
+
+/**
+ * In-place button state morph: idle -> busy -> done / error without layout jumps or focus loss: the width eases between
+ * labels and the label swaps with a micro-blur. Busy keeps keyboard focus via aria-busy + aria-disabled + a capture guard
+ * instead of native disabled.
+ */
+export function morphButton(btn, { state = 'idle', label, disabled } = {}) {
+  if (!btn) return null;
+  btn.classList.add('ds-btn--morph');
+  if (!btn._dsMorphGuard) {
+    const guard = (e) => {
+      if (btn.dataset.state === 'busy' || btn.getAttribute('aria-disabled') === 'true') {
+        if (e.type === 'click' || e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+      }
+    };
+    btn.addEventListener('click', guard, true);
+    btn.addEventListener('keydown', guard, true);
+    btn._dsMorphGuard = guard;
+  }
+  let indicator = btn.querySelector(':scope > .ds-btn__indicator');
+  let labelEl = btn.querySelector(':scope > .ds-btn__label');
+  if (!labelEl) {
+    const initial = btn.textContent;
+    btn.textContent = '';
+    indicator = document.createElement('span');
+    indicator.className = 'ds-btn__indicator';
+    indicator.setAttribute('aria-hidden', 'true');
+    labelEl = document.createElement('span');
+    labelEl.className = 'ds-btn__label ds-blur-swap';
+    labelEl.textContent = initial;
+    btn.append(indicator, labelEl);
+  } else if (!indicator) {
+    indicator = document.createElement('span');
+    indicator.className = 'ds-btn__indicator';
+    indicator.setAttribute('aria-hidden', 'true');
+    btn.prepend(indicator);
+  }
+  const nextLabel = label !== undefined ? String(label) : null;
+  const widthFrom = nextLabel !== null && nextLabel !== (labelEl.dataset.dsSwapTarget ?? labelEl.textContent);
+  if (widthFrom) {
+    // Capture current visual width, cancel any in-flight width animation so we measure the true target width, then ease into it.
+    const from = btn.getBoundingClientRect().width;
+    try { btn._dsWidthAnim?.cancel(); } catch { /* ignore */ }
+    btn._dsWidthAnim = null;
+    btn.dataset.state = state;
+    const prevText = labelEl.textContent;
+    labelEl.textContent = nextLabel;
+    const to = btn.getBoundingClientRect().width;
+    labelEl.textContent = prevText;
+    if (!reduce() && typeof btn.animate === 'function' && from && to && Math.abs(to - from) >= 1) {
+      btn._dsWidthAnim = btn.animate([{ width: `${from}px` }, { width: `${to}px` }], {
+        duration: msVar(btn, '--ds-quick', 360),
+        easing: springEase('quick'),
+      });
+    }
+  }
+  btn.dataset.state = state;
+  if (state === 'busy') {
+    btn.setAttribute('aria-busy', 'true');
+    btn.setAttribute('aria-disabled', 'true');
+    // Keep keyboard focus on the button while busy instead of dropping focus to BODY via native disabled.
+    if ('disabled' in btn && disabled === undefined) btn.disabled = false;
+  } else {
+    btn.removeAttribute('aria-busy');
+    if (disabled === true) {
+      btn.setAttribute('aria-disabled', 'true');
+      if ('disabled' in btn && state !== 'done') btn.disabled = true;
+      else if ('disabled' in btn) btn.disabled = false;
+    } else {
+      btn.removeAttribute('aria-disabled');
+      if ('disabled' in btn) btn.disabled = false;
+    }
+  }
+  if (nextLabel !== null) swapText(labelEl, nextLabel);
+  if (state === 'error') shake(btn);
+  return { state, label: nextLabel ?? labelEl.textContent };
+}
+
+/**
+ * Toggles an in-place API secret (.ds-secret-mask) between plaintext and a middle folded into dots. The first call splits
+ * the middle into chars that collapse from the centre outwards (12ms apart), so prefix and suffix never jump.
+ */
+export function toggleSecretMask(el, revealed) {
+  if (!el) return false;
+  const next = revealed === undefined ? el.dataset.revealed !== 'true' : Boolean(revealed);
+  const raw = el.querySelector('.ds-secret-mask__raw');
+  const dots = el.querySelector('.ds-secret-mask__dots');
+  if (raw && !raw.dataset.split) {
+    const inner = raw.firstElementChild || raw;
+    const text = inner.textContent || '';
+    const mid = (text.length - 1) / 2;
+    const chars = [...text].map((c, i) => {
+      const s = document.createElement('span');
+      s.className = 'ds-secret-mask__c';
+      s.textContent = c;
+      s.style.setProperty('--cd', `${Math.round(Math.abs(i - mid) * 12)}ms`);
+      return s;
+    });
+    inner.replaceChildren(...chars);
+    raw.dataset.split = 'true';
+  }
+  el.dataset.revealed = String(next);
+  if (raw) {
+    if (next) raw.removeAttribute('aria-hidden');
+    else raw.setAttribute('aria-hidden', 'true');
+  }
+  if (dots) {
+    if (next) dots.setAttribute('aria-hidden', 'true');
+    else {
+      dots.removeAttribute('aria-hidden');
+      if (!dots.getAttribute('aria-label')) dots.setAttribute('aria-label', 'Hidden');
+    }
+  }
+  return next;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const svgEl = (tag, attrs = {}) => {
+  const n = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+  return n;
+};
+
+/**
+ * Status ring (.ds-check-ring): 'todo' dashed circle, 'busy' green arc that grows while it spins, 'done' filled disc with
+ * a drawn tick. Builds its SVG once; returns the state.
+ */
+export function checkRing(el, state) {
+  if (!el) return null;
+  el.classList.add('ds-check-ring');
+  if (!el.querySelector(':scope > svg')) {
+    const svg = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true', focusable: 'false' });
+    svg.append(
+      svgEl('circle', { class: 'ds-check-ring__dash', cx: 12, cy: 12, r: 10.2 }),
+      svgEl('circle', { class: 'ds-check-ring__arc', cx: 12, cy: 12, r: 10.2, pathLength: 100 }),
+      svgEl('circle', { class: 'ds-check-ring__disc', cx: 12, cy: 12, r: 11.2 }),
+      svgEl('path', { class: 'ds-check-ring__tick', d: 'M7.6 12.4l3 3 5.9-6.2', pathLength: 20 }),
+    );
+    el.replaceChildren(svg);
+  }
+  if (state) el.dataset.state = state;
+  else if (!el.dataset.state) el.dataset.state = 'todo';
+  return el.dataset.state;
+}
+
+/**
+ * Segmented progress ring (.ds-ring): N arcs with real gaps; finished arcs draw in green; at N/N the gaps close and the
+ * ring turns into a filled check. Writes per-arc --len / --off / --full / --off-full for the CSS.
+ */
+export function progressRing(el, { value = 0, total = 1 } = {}) {
+  if (!el) return { value: 0, total: 1, complete: false };
+  const t = Math.max(1, Math.round(Number(total) || 1));
+  const v = Math.max(0, Math.min(t, Math.round(Number(value) || 0)));
+  el.classList.add('ds-ring');
+
+  if (el.dataset.total !== String(t) || !el.querySelector('svg .ds-ring__seg')) {
+    const svg = svgEl('svg', { viewBox: '0 0 40 40', 'aria-hidden': 'true', focusable: 'false' });
+    const r = 17;
+    const c = 2 * Math.PI * r;
+    const step = c / t;
+    const gap = t > 1 ? Math.min(7.2, step * 0.36) : 0;
+    const len = Math.max(0.5, step - gap);
+    for (let i = 0; i < t; i += 1) {
+      for (const cls of ['ds-ring__track', 'ds-ring__seg']) {
+        const arc = svgEl('circle', { class: cls, cx: 20, cy: 20, r });
+        arc.style.setProperty('--len', len.toFixed(2));
+        arc.style.setProperty('--off', (-(i * step + gap / 2)).toFixed(2));
+        arc.style.setProperty('--full', (step + 0.02).toFixed(2));
+        arc.style.setProperty('--off-full', (-(i * step)).toFixed(2));
+        svg.append(arc);
+      }
+    }
+    const check = document.createElement('span');
+    check.className = 'ds-ring__check';
+    check.setAttribute('aria-hidden', 'true');
+    const tick = svgEl('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 3, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
+    tick.append(svgEl('path', { d: 'M5 12.5l4.5 4.5L19 7.5', pathLength: 24 }));
+    check.append(tick);
+    el.replaceChildren(svg, check);
+    el.dataset.total = String(t);
+  }
+
+  el.querySelectorAll('.ds-ring__seg').forEach((seg, idx) => { seg.dataset.filled = idx < v ? 'true' : 'false'; });
+  const complete = v >= t;
+  el.dataset.value = String(v);
+  el.dataset.complete = String(complete);
+  el.setAttribute('role', 'progressbar');
+  el.setAttribute('aria-valuemin', '0');
+  el.setAttribute('aria-valuemax', String(t));
+  el.setAttribute('aria-valuenow', String(v));
+  return { value: v, total: t, complete };
+}
+
+/**
+ * Dispatches one small particle from `fromEl` to `toEl` along a soft arc (causal completion feedback). `at: [fx, fy]` lands
+ * it on a point of the target box (e.g. the arc a ring is about to fill) instead of its centre. No-op under reduced motion.
+ */
+export async function flyDot(fromEl, toEl, { color = 'var(--craft-green, var(--color-success))', duration = 460, size = 8, at } = {}) {
+  if (reduce() || !fromEl || !toEl || typeof document === 'undefined' || !document.body) return false;
+  const a = fromEl.getBoundingClientRect?.();
+  const b = toEl.getBoundingClientRect?.();
+  if (!a || !b || (!a.width && !a.height) || (!b.width && !b.height)) return false;
+  const x0 = a.left + a.width / 2;
+  const y0 = a.top + a.height / 2;
+  const x1 = b.left + b.width * (at ? at[0] : 0.5);
+  const y1 = b.top + b.height * (at ? at[1] : 0.5);
+  const cx = (x0 + x1) / 2 - Math.min(60, Math.abs(x1 - x0) * 0.12);
+  const cy = Math.min(y0, y1) - Math.min(56, Math.max(18, Math.hypot(x1 - x0, y1 - y0) * 0.2));
+
+  const dot = document.createElement('span');
+  dot.setAttribute('aria-hidden', 'true');
+  dot.style.cssText = `position:fixed;top:0;left:0;width:${size}px;height:${size}px;margin:${-size / 2}px 0 0 ${-size / 2}px;border-radius:50%;pointer-events:none;z-index:9999;background:${color};will-change:transform,opacity;`;
+  document.body.append(dot);
+  if (typeof dot.animate !== 'function') { dot.remove(); return false; }
+
+  const steps = 10;
+  const frames = [];
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps;
+    const inv = 1 - t;
+    const x = inv * inv * x0 + 2 * inv * t * cx + t * t * x1;
+    const y = inv * inv * y0 + 2 * inv * t * cy + t * t * y1;
+    const sc = i === 0 ? 1.4 : i === steps ? 0.6 : 1;
+    frames.push({ transform: `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${sc})`, opacity: i === steps ? 0 : 1 });
+  }
+  const scale = typeof getComputedStyle === 'function' ? msVar(document.documentElement, '--motion-scale', 1) : 1;
+  try {
+    const anim = dot.animate(frames, { duration: Math.max(200, Math.round(duration * scale)), easing: 'cubic-bezier(0.45, 0.05, 0.25, 1)' });
+    await anim.finished.catch(() => {});
+  } finally {
+    dot.remove();
+  }
+  return true;
+}
+
+const glideState = new WeakMap();
+/**
+ * Shared gliding highlight (.ds-glide): moves one layer onto `target` and keeps tracking it for `follow` ms, so it stays
+ * glued to a row that is itself growing, collapsing or sliding. Pass `null` to fade it out. Reduced motion: it snaps.
+ */
+export function glide(layer, target, { duration, follow = 760 } = {}) {
+  if (!layer) return null;
+  const host = layer.offsetParent || layer.parentElement;
+  const st = glideState.get(layer) || { raf: 0, box: null };
+  glideState.set(layer, st);
+  cancelAnimationFrame(st.raf);
+  if (!target || !host) {
+    layer.dataset.visible = 'false';
+    st.box = null;
+    return null;
+  }
+  const read = () => {
+    const h = host.getBoundingClientRect();
+    const r = target.getBoundingClientRect();
+    return { x: r.left - h.left - host.clientLeft + host.scrollLeft, y: r.top - h.top - host.clientTop + host.scrollTop, w: r.width, h: r.height };
+  };
+  const paint = (b) => {
+    layer.style.transform = `translate(${b.x.toFixed(2)}px, ${b.y.toFixed(2)}px)`;
+    layer.style.width = `${b.w.toFixed(2)}px`;
+    layer.style.height = `${b.h.toFixed(2)}px`;
+    st.box = b;
+  };
+  const dur = duration ?? msVar(layer, '--ds-standard', 510);
+  const start = st.box;
+  const snap = reduce() || !start || layer.dataset.visible !== 'true';
+  layer.dataset.visible = 'true';
+  const t0 = performance.now();
+  const ease = (p) => 1 - Math.pow(1 - p, 3.4);
+  const tick = (now) => {
+    const live = read();
+    const p = snap ? 1 : Math.min(1, (now - t0) / dur);
+    if (p >= 1) paint(live);
+    else {
+      const e = ease(p);
+      paint({ x: start.x + (live.x - start.x) * e, y: start.y + (live.y - start.y) * e, w: start.w + (live.w - start.w) * e, h: start.h + (live.h - start.h) * e });
+    }
+    if (now - t0 < dur + follow) st.raf = requestAnimationFrame(tick);
+  };
+  tick(t0);
+  return { sync: () => paint(read()) };
+}
+
+const flipRuns = new WeakMap();
+const flipSeq = new WeakMap();
+const flipAborts = new WeakMap();
+
+function parseCornerRadius(raw, boxW, boxH) {
+  const tokens = String(raw || '0px').trim().split(/\s+/);
+  const parseAxis = (tok, ref) => {
+    if (!tok) return 0;
+    const v = parseFloat(tok) || 0;
+    return tok.endsWith('%') ? (v / 100) * ref : v;
+  };
+  const rx = parseAxis(tokens[0], boxW);
+  const ry = tokens.length > 1 ? parseAxis(tokens[1], boxH) : parseAxis(tokens[0], boxH);
+  return [Math.max(0, rx), Math.max(0, ry)];
+}
+
+function compensatedRadiusKeyframes(el, box, sx, sy) {
+  if (typeof getComputedStyle !== 'function') return null;
+  const cs = getComputedStyle(el);
+  const corners = [
+    parseCornerRadius(cs.borderTopLeftRadius, box.width, box.height),
+    parseCornerRadius(cs.borderTopRightRadius, box.width, box.height),
+    parseCornerRadius(cs.borderBottomRightRadius, box.width, box.height),
+    parseCornerRadius(cs.borderBottomLeftRadius, box.width, box.height),
+  ];
+  // CSS Backgrounds Level 3 §5.5 uniform proportional corner clamping so pills (999px) and circles (50%) stay exact.
+  const [tl, tr, br, bl] = corners;
+  const ratios = [1];
+  if (tl[0] + tr[0] > 0) ratios.push(box.width / (tl[0] + tr[0]));
+  if (bl[0] + br[0] > 0) ratios.push(box.width / (bl[0] + br[0]));
+  if (tl[1] + bl[1] > 0) ratios.push(box.height / (tl[1] + bl[1]));
+  if (tr[1] + br[1] > 0) ratios.push(box.height / (tr[1] + br[1]));
+  const f = Math.min(...ratios);
+  const fmt = (n) => `${Number(n.toFixed(2))}px`;
+  const endX = [];
+  const endY = [];
+  const startX = [];
+  const startY = [];
+  let anyRadius = false;
+  for (const [rawX, rawY] of corners) {
+    const rx = rawX * f;
+    const ry = rawY * f;
+    if (rx > 0.1 || ry > 0.1) anyRadius = true;
+    endX.push(fmt(rx));
+    endY.push(fmt(ry));
+    startX.push(fmt(rx > 0.1 ? rx / sx : 0));
+    startY.push(fmt(ry > 0.1 ? ry / sy : 0));
+  }
+  if (!anyRadius) return null;
+  return {
+    start: `${startX.join(' ')} / ${startY.join(' ')}`,
+    end: `${endX.join(' ')} / ${endY.join(' ')}`,
+  };
+}
+
+function directFlipKeepChildren(el, targetSet) {
+  const found = el.querySelectorAll('[data-ds-flip-keep]');
+  const out = [];
+  for (const child of found) {
+    let nested = false;
+    let cur = child.parentElement;
+    while (cur && cur !== el) {
+      if (cur.hasAttribute('data-ds-flip-keep') || targetSet.has(cur)) {
+        nested = true;
+        break;
+      }
+      cur = cur.parentElement;
+    }
+    if (!nested) out.push(child);
+  }
+  return out;
+}
+
+/**
+ * FLIP: records where `targets` are, runs `mutate({ signal })` (sync or async), then animates each one from its old box to
+ * its new one with the standard spring. Interruptible: a second flip cancels the prior run's signal and skips animations for
+ * any element claimed by a newer flip. When `scale && scaleCorrect`, compensates 4-corner border-radius (clamped for pills)
+ * and inverse-scales direct `[data-ds-flip-keep]` children so text and corners never distort.
+ */
+export async function flip(targets, mutate, { duration, easing, scale = true, scaleCorrect = true, stagger = 0 } = {}) {
+  const els = [...(targets || [])].filter(Boolean);
+  const targetSet = new Set(els);
+  const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const first = new Map();
+  const tokens = new Map();
+  for (const el of els) {
+    first.set(el, el.getBoundingClientRect());
+    try { flipAborts.get(el)?.abort(); } catch { /* ignore */ }
+    if (ac) flipAborts.set(el, ac);
+    const nextSeq = (flipSeq.get(el) || 0) + 1;
+    flipSeq.set(el, nextSeq);
+    tokens.set(el, nextSeq);
+  }
+  for (const el of els) {
+    const prevAnims = flipRuns.get(el);
+    if (Array.isArray(prevAnims)) {
+      for (const a of prevAnims) { try { a.cancel(); } catch { /* ignore */ } }
+    } else if (prevAnims) {
+      try { prevAnims.cancel(); } catch { /* ignore */ }
+    }
+    flipRuns.delete(el);
+  }
+  try {
+    await mutate?.({ signal: ac?.signal });
+  } catch (err) {
+    if (ac?.signal.aborted && err?.name === 'AbortError') return false;
+    throw err;
+  }
+  if (ac?.signal.aborted) return false;
+  if (reduce() || typeof Element === 'undefined' || typeof Element.prototype.animate !== 'function') return false;
+  const dur = duration ?? msVar(document.documentElement, '--ds-standard', 510);
+  const ease = easing ?? springEase('standard');
+  const runs = [];
+  els.forEach((el, i) => {
+    if (flipSeq.get(el) !== tokens.get(el)) return;
+    const a = first.get(el);
+    if (!el.isConnected || !a) return;
+    const b = el.getBoundingClientRect();
+    if (!a.width || !a.height || !b.width || !b.height) return;
+    const dx = a.left - b.left;
+    const dy = a.top - b.top;
+    const sx = scale ? a.width / b.width : 1;
+    const sy = scale ? a.height / b.height : 1;
+    const scaled = scale && (Math.abs(sx - 1) >= 0.004 || Math.abs(sy - 1) >= 0.004);
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && !scaled) return;
+    const fromFrame = { transformOrigin: '0 0', transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})` };
+    const toFrame = { transformOrigin: '0 0', transform: 'none' };
+    if (scaled && scaleCorrect) {
+      const radii = compensatedRadiusKeyframes(el, b, sx, sy);
+      if (radii) {
+        fromFrame.borderRadius = radii.start;
+        toFrame.borderRadius = radii.end;
+      }
+    }
+    const animOpts = { duration: dur, easing: ease, delay: i * stagger, fill: 'backwards' };
+    const anim = el.animate([fromFrame, toFrame], animOpts);
+    const activeList = [anim];
+    runs.push(anim.finished.catch(() => {}));
+    if (scaled && scaleCorrect) {
+      const invX = 1 / sx;
+      const invY = 1 / sy;
+      for (const child of directFlipKeepChildren(el, targetSet)) {
+        if (typeof child.animate !== 'function') continue;
+        try {
+          const childAnim = child.animate(
+            [
+              { transformOrigin: '0 0', transform: `scale(${invX.toFixed(4)}, ${invY.toFixed(4)})` },
+              { transformOrigin: '0 0', transform: 'scale(1, 1)' },
+            ],
+            { ...animOpts, composite: 'add' },
+          );
+          activeList.push(childAnim);
+          runs.push(childAnim.finished.catch(() => {}));
+        } catch { /* ignore */ }
+      }
+    }
+    flipRuns.set(el, activeList);
+  });
+  await Promise.all(runs);
+  return true;
+}
+
+/**
+ * Pill tabs (.ds-pill-tabs with .ds-pill-tabs__tab buttons, role="tab" or role="radio"): one white pill glides to the
+ * chosen option; arrows / Home / End move and choose (focus follows), click chooses. onChange(index, value, tab).
+ */
+export function pillTabs(root, { onChange, select } = {}) {
+  if (!root) return null;
+  if (root._dsPillTabs) {
+    if (onChange) root._dsPillTabs._setHandler(onChange);
+    if (select !== undefined) root._dsPillTabs.select(select, { silent: true });
+    return root._dsPillTabs;
+  }
+  const tabs = [...root.querySelectorAll('.ds-pill-tabs__tab')];
+  let thumb = root.querySelector(':scope > .ds-pill-tabs__thumb');
+  if (!thumb) {
+    thumb = document.createElement('span');
+    thumb.className = 'ds-pill-tabs__thumb';
+    thumb.setAttribute('aria-hidden', 'true');
+    root.prepend(thumb);
+  }
+  const attrOf = (tab) => (tab.getAttribute('role') === 'radio' ? 'aria-checked' : 'aria-selected');
+  let idx = Math.max(0, tabs.findIndex((tab) => tab.getAttribute(attrOf(tab)) === 'true'));
+  let handler = typeof onChange === 'function' ? onChange : null;
+  const paint = () => {
+    const tab = tabs[idx];
+    if (!tab) return;
+    root.style.setProperty('--tx', `${tab.offsetLeft}px`);
+    root.style.setProperty('--ty', `${tab.offsetTop}px`);
+    root.style.setProperty('--tw', `${tab.offsetWidth}px`);
+    root.style.setProperty('--th', `${tab.offsetHeight}px`);
+  };
+  const apply = (i, { silent = false, focus = false } = {}) => {
+    const n = tabs.length;
+    if (!n) return -1;
+    const next = ((i % n) + n) % n;
+    const changed = next !== idx;
+    idx = next;
+    tabs.forEach((tab, k) => {
+      tab.setAttribute(attrOf(tab), String(k === idx));
+      tab.tabIndex = k === idx ? 0 : -1;
+    });
+    paint();
+    if (focus) tabs[idx].focus({ preventScroll: true });
+    if (changed && !silent) handler?.(idx, tabs[idx].dataset.value ?? tabs[idx].textContent.trim(), tabs[idx]);
+    return idx;
+  };
+  const onClick = (e) => {
+    const tab = e.target.closest?.('.ds-pill-tabs__tab');
+    if (!tab || !root.contains(tab)) return;
+    const k = tabs.indexOf(tab);
+    if (k >= 0) apply(k);
+  };
+  const onKey = (e) => {
+    const k = tabs.indexOf(e.target.closest?.('.ds-pill-tabs__tab'));
+    if (k < 0) return;
+    let next = null;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = k + 1;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = k - 1;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = tabs.length - 1;
+    if (next === null) return;
+    e.preventDefault();
+    apply(next, { focus: true });
+  };
+  root.addEventListener('click', onClick);
+  root.addEventListener('keydown', onKey);
+  let ro = null;
+  if (typeof ResizeObserver !== 'undefined') {
+    ro = new ResizeObserver(() => paint());
+    ro.observe(root);
+  }
+  apply(select ?? idx, { silent: true });
+  requestAnimationFrame(() => requestAnimationFrame(() => { root.dataset.ready = 'true'; }));
+  const api = {
+    select: (i, opts) => apply(i, opts),
+    get: () => idx,
+    value: () => tabs[idx]?.dataset.value ?? tabs[idx]?.textContent.trim(),
+    sync: paint,
+    _setHandler: (fn) => { handler = typeof fn === 'function' ? fn : null; },
+    destroy: () => {
+      root.removeEventListener('click', onClick);
+      root.removeEventListener('keydown', onKey);
+      ro?.disconnect();
+      delete root._dsPillTabs;
+    },
+  };
+  root._dsPillTabs = api;
+  return api;
+}
+
+/**
+ * Wires a 6-slot (or N-slot) OTP input (.ds-otp) with typing, paste, backspace, arrow navigation, one focus ring that slides
+ * between slots (.ds-otp__caret), a blur-in for each typed digit, the 40ms staggered verification wave, generational
+ * stale-result protection, ok / error states, and seal(label): the slots fill, close their gaps and merge into one pill.
+ */
+export function otp(root, { onComplete, onChange } = {}) {
+  if (!root) return null;
+  if (root._dsOtp) return root._dsOtp;
+  const slots = [...root.querySelectorAll('.ds-otp__slot')];
+  const slotsWrap = root.querySelector('.ds-otp__slots') || root;
+  const msgEl = root.querySelector('.ds-otp__msg');
+  const caret = root.querySelector('.ds-otp__caret');
+  slots.forEach((slot, i) => slot.style.setProperty('--i', String(i)));
+
+  let verifySeq = 0;
+  let destroyed = false;
+  const getValue = () => slots.map((s) => s.value || '').join('');
+  const placeCaret = (slot) => {
+    if (!caret || !slot) return;
+    caret.style.setProperty('--caret-x', `${slot.offsetLeft}px`);
+    caret.style.setProperty('--caret-w', `${slot.offsetWidth}px`);
+    slotsWrap.toggleAttribute('data-focus-filled', Boolean(slot.value));
+  };
+  const invalidate = () => {
+    if (destroyed) return verifySeq;
+    verifySeq += 1;
+    if (root.dataset.state === 'verifying' || root.dataset.state === 'error' || root.dataset.state === 'ok') {
+      root.dataset.state = 'idle';
+      if (msgEl) msgEl.textContent = '';
+      slots.forEach((s) => s.removeAttribute('aria-invalid'));
+    }
+    return verifySeq;
+  };
+  const setResult = (state, message = '', { seq, expectedValue } = {}) => {
+    if (destroyed) return false;
+    if (seq !== undefined && seq !== verifySeq) return false;
+    if (expectedValue !== undefined && getValue() !== String(expectedValue)) return false;
+    if (state === 'ok' && (slots.length === 0 || getValue().length !== slots.length || !slots.every((s) => /^\d$/.test(s.value)))) {
+      return false;
+    }
+    root.dataset.state = state;
+    if (msgEl) msgEl.textContent = message;
+    slots.forEach((s) => {
+      if (state === 'error') s.setAttribute('aria-invalid', 'true');
+      else s.removeAttribute('aria-invalid');
+    });
+    if (state === 'error') shake(slotsWrap);
+    return true;
+  };
+  const wave = () => {
+    if (destroyed) return false;
+    delete root.dataset.state;
+    void root.offsetWidth;
+    root.dataset.state = 'verifying';
+    return true;
+  };
+  const typed = (slot) => {
+    if (!slot.value || reduce()) return;
+    slot.classList.remove('is-typed');
+    void slot.offsetWidth;
+    slot.classList.add('is-typed');
+  };
+  const emit = () => {
+    if (destroyed) return;
+    const seq = ++verifySeq;
+    const val = getValue();
+    onChange?.(val, { seq });
+    if (slots.length > 0 && val.length === slots.length && slots.every((s) => /^\d$/.test(s.value))) {
+      onComplete?.(val, { seq, isCurrent: () => !destroyed && seq === verifySeq && getValue() === val });
+    }
+  };
+  const unseal = () => {
+    if (root.dataset.sealed !== 'true') return;
+    delete root.dataset.sealed;
+    slots.forEach((s) => { s.readOnly = false; s.removeAttribute('tabindex'); });
+  };
+  const setValue = (str, { silent = false } = {}) => {
+    if (destroyed) return '';
+    invalidate();
+    unseal();
+    const digits = String(str || '').replace(/\D/g, '').slice(0, slots.length);
+    let changed = 0;
+    slots.forEach((s, i) => {
+      const before = s.value;
+      s.value = digits[i] || '';
+      if (!s.value || s.value === before) return;
+      // Stagger only across the digits this call adds: one new digit lands at once, a pasted code ripples in.
+      const delay = changed * 45;
+      changed += 1;
+      if (delay) setTimeout(() => typed(s), delay); else typed(s);
+    });
+    if (!silent) emit();
+    return getValue();
+  };
+  const clear = ({ focus = false } = {}) => {
+    if (destroyed) return;
+    verifySeq += 1;
+    unseal();
+    slots.forEach((s) => { s.value = ''; s.removeAttribute('aria-invalid'); s.classList.remove('is-typed'); });
+    root.dataset.state = 'idle';
+    if (msgEl) msgEl.textContent = '';
+    if (focus) slots[0]?.focus?.({ preventScroll: true });
+    onChange?.('', { seq: verifySeq });
+  };
+  const seal = (label = 'Verified') => {
+    if (destroyed) return false;
+    let pill = root.querySelector('.ds-otp__seal');
+    if (!pill) {
+      pill = document.createElement('span');
+      pill.className = 'ds-otp__seal';
+      pill.setAttribute('aria-hidden', 'true');
+      const tick = svgEl('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 3, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
+      tick.append(svgEl('path', { d: 'M5 12.5l4.5 4.5L19 7.5' }));
+      pill.append(tick, document.createElement('span'));
+      slotsWrap.append(pill);
+    }
+    pill.lastElementChild.textContent = label;
+    const hadFocus = slotsWrap.contains(document.activeElement);
+    root.dataset.sealed = 'true';
+    slotsWrap.removeAttribute('data-focus');
+    slots.forEach((s) => { s.readOnly = true; s.tabIndex = -1; });
+    if (hadFocus) {
+      if (!root.hasAttribute('tabindex')) root.tabIndex = -1;
+      root.focus({ preventScroll: true });
+    }
+    return true;
+  };
+
+  const cleanups = [];
+  slots.forEach((slot, idx) => {
+    const onInput = () => {
+      const digits = slot.value.replace(/\D/g, '');
+      invalidate();
+      if (digits.length > 1) {
+        for (let k = 0; k < digits.length && idx + k < slots.length; k += 1) {
+          slots[idx + k].value = digits[k];
+          typed(slots[idx + k]);
+        }
+        const nextIdx = Math.min(slots.length - 1, idx + digits.length);
+        slots[nextIdx]?.focus?.({ preventScroll: true });
+      } else {
+        slot.value = digits.slice(-1);
+        typed(slot);
+        if (slot.value && idx + 1 < slots.length) slots[idx + 1]?.focus?.({ preventScroll: true });
+      }
+      placeCaret(document.activeElement && slots.includes(document.activeElement) ? document.activeElement : slot);
+      emit();
+    };
+    const onKeyDown = (e) => {
+      if (slot.readOnly) return;
+      if (e.key === 'Backspace') {
+        if (!slot.value && idx > 0) {
+          e.preventDefault();
+          invalidate();
+          slots[idx - 1].value = '';
+          slots[idx - 1].focus?.({ preventScroll: true });
+          emit();
+        } else if (slot.value) {
+          invalidate();
+        }
+      } else if (e.key === 'ArrowLeft' && idx > 0) {
+        e.preventDefault();
+        slots[idx - 1].focus?.({ preventScroll: true });
+      } else if (e.key === 'ArrowRight' && idx + 1 < slots.length) {
+        e.preventDefault();
+        slots[idx + 1].focus?.({ preventScroll: true });
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        slots[0]?.focus?.({ preventScroll: true });
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        slots[slots.length - 1]?.focus?.({ preventScroll: true });
+      }
+    };
+    const onPaste = (e) => {
+      const raw = e.clipboardData?.getData('text') || '';
+      const digits = raw.replace(/\D/g, '');
+      if (!digits || slot.readOnly) return;
+      e.preventDefault();
+      invalidate();
+      const start = digits.length >= slots.length ? 0 : idx;
+      for (let k = 0; k < digits.length && start + k < slots.length; k += 1) {
+        slots[start + k].value = digits[k];
+        setTimeout(() => typed(slots[start + k]), k * 40);
+      }
+      const focusIdx = Math.min(slots.length - 1, start + digits.length);
+      slots[focusIdx]?.focus?.({ preventScroll: true });
+      emit();
+    };
+    const onFocus = () => {
+      if (root.dataset.sealed === 'true') return;
+      slotsWrap.dataset.focus = String(idx);
+      placeCaret(slot);
+      // Select the digit so typing replaces it.
+      try { slot.select(); } catch { /* ignore */ }
+    };
+    const onBlur = (e) => {
+      if (e.relatedTarget && slots.includes(e.relatedTarget)) return;
+      slotsWrap.removeAttribute('data-focus');
+    };
+    slot.addEventListener('input', onInput);
+    slot.addEventListener('keydown', onKeyDown);
+    slot.addEventListener('paste', onPaste);
+    slot.addEventListener('focus', onFocus);
+    slot.addEventListener('blur', onBlur);
+    cleanups.push(() => {
+      slot.removeEventListener('input', onInput);
+      slot.removeEventListener('keydown', onKeyDown);
+      slot.removeEventListener('paste', onPaste);
+      slot.removeEventListener('focus', onFocus);
+      slot.removeEventListener('blur', onBlur);
+    });
+  });
+  if (typeof ResizeObserver !== 'undefined' && caret) {
+    const ro = new ResizeObserver(() => {
+      const i = Number(slotsWrap.dataset.focus);
+      if (Number.isFinite(i) && slots[i]) placeCaret(slots[i]);
+    });
+    ro.observe(slotsWrap);
+    cleanups.push(() => ro.disconnect());
+  }
+
+  const api = {
+    getValue,
+    getSeq: () => verifySeq,
+    setValue,
+    clear,
+    wave,
+    seal,
+    setResult,
+    destroy: () => {
+      destroyed = true;
+      verifySeq += 1;
+      cleanups.forEach((fn) => fn());
+      delete root._dsOtp;
+    },
+  };
+  root._dsOtp = api;
+  return api;
+}
+
+/**
+ * Shared-frame accordion (.ds-accordion): one rounded stone frame glides and resizes via clip-path around whichever item is
+ * open, interruptible mid-flight with full keyboard navigation. Explicit options passed after `init()` update the live
+ * controller cleanly. The frame's final height uses the open body padding from --ds-acc-pad.
+ */
+export function wireAccordion(root, options) {
+  if (!root) return null;
+  if (root._dsAccordion) {
+    if (options && typeof options === 'object') root._dsAccordion._configure(options);
+    return root._dsAccordion;
+  }
+  const cfg = {
+    collapsible: Boolean(options?.collapsible),
+    onChange: typeof options?.onChange === 'function' ? options.onChange : null,
+  };
+  let frame = root.querySelector(':scope > .ds-accordion__frame');
+  if (!frame) {
+    frame = document.createElement('div');
+    frame.className = 'ds-accordion__frame';
+    frame.setAttribute('aria-hidden', 'true');
+    root.prepend(frame);
+  }
+  const items = [...root.querySelectorAll(':scope > .ds-accordion__item')];
+  const triggers = items.map((item) => item.querySelector('.ds-accordion__trigger'));
+  let openIdx = items.findIndex((it) => it.dataset.open === 'true');
+
+  const syncFrame = () => {
+    if (openIdx < 0 || !items[openIdx]) {
+      frame.dataset.visible = 'false';
+      return;
+    }
+    const cs = typeof getComputedStyle === 'function' ? getComputedStyle(root) : null;
+    const gap = cs ? (parseFloat(cs.rowGap) || parseFloat(cs.gap) || 0) : 0;
+    const padTop = cs ? (parseFloat(cs.paddingTop) || 0) : 0;
+    const padVar = cs ? parseFloat(cs.getPropertyValue('--ds-acc-pad')) : NaN;
+    const finalPad = Number.isFinite(padVar) ? padVar : 12;
+    let y = padTop;
+    let canProject = true;
+    for (let i = 0; i < openIdx; i += 1) {
+      const h = triggers[i]?.offsetHeight || 0;
+      if (!h) { canProject = false; break; }
+      y += h + gap;
+    }
+    const active = items[openIdx];
+    const activeTrig = triggers[openIdx];
+    const body = active.querySelector('.ds-accordion__body');
+    let top = active.offsetTop || 0;
+    let height = active.offsetHeight || 0;
+    if (canProject && activeTrig?.offsetHeight) {
+      top = y;
+      const bodyH = body ? (body.scrollHeight || body.offsetHeight || 0) : 0;
+      const bodyCs = body && typeof getComputedStyle === 'function' ? getComputedStyle(body) : null;
+      const livePad = bodyCs ? (parseFloat(bodyCs.paddingBottom) || 0) : 0;
+      height = activeTrig.offsetHeight + (body ? Math.max(0, bodyH - livePad) + finalPad : 0);
+    }
+    frame.style.setProperty('--f-top', `${top}px`);
+    frame.style.setProperty('--f-bottom-y', `${top + height}px`);
+    frame.dataset.visible = 'true';
+  };
+
+  const applyOpen = (idx, { silent = false } = {}) => {
+    let next = idx;
+    if (next >= items.length) next = items.length - 1;
+    if (next < -1) next = -1;
+    openIdx = next;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    items.forEach((item, i) => {
+      const isOpen = i === openIdx;
+      const panel = item.querySelector('.ds-accordion__panel');
+      if (!isOpen && panel && activeEl && panel.contains(activeEl)) {
+        const targetTrigger = (openIdx >= 0 ? triggers[openIdx] : triggers[i]) || triggers[0];
+        targetTrigger?.focus?.({ preventScroll: true });
+      }
+      item.dataset.open = String(isOpen);
+      const trig = triggers[i];
+      if (trig) trig.setAttribute('aria-expanded', String(isOpen));
+      if (panel) panel.inert = !isOpen;
+    });
+    syncFrame();
+    if (!silent) cfg.onChange?.(openIdx);
+    return openIdx;
+  };
+
+  const toggle = (idx, opts) => {
+    const next = (idx === openIdx && cfg.collapsible) ? -1 : idx;
+    return applyOpen(next, opts);
+  };
+
+  const cleanups = [];
+  triggers.forEach((trig, i) => {
+    if (!trig) return;
+    const onClick = () => toggle(i);
+    const onKeyDown = (e) => {
+      if (e.key === 'ArrowDown') { e.preventDefault(); triggers[(i + 1) % triggers.length]?.focus?.({ preventScroll: true }); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); triggers[(i - 1 + triggers.length) % triggers.length]?.focus?.({ preventScroll: true }); }
+      else if (e.key === 'Home') { e.preventDefault(); triggers[0]?.focus?.({ preventScroll: true }); }
+      else if (e.key === 'End') { e.preventDefault(); triggers[triggers.length - 1]?.focus?.({ preventScroll: true }); }
+    };
+    trig.addEventListener('click', onClick);
+    trig.addEventListener('keydown', onKeyDown);
+    cleanups.push(() => {
+      trig.removeEventListener('click', onClick);
+      trig.removeEventListener('keydown', onKeyDown);
+    });
+  });
+
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(() => syncFrame());
+    ro.observe(root);
+    cleanups.push(() => ro.disconnect());
+  }
+
+  applyOpen(openIdx, { silent: true });
+
+  const api = {
+    open: (idx, opts) => applyOpen(idx, opts),
+    toggle,
+    getOpenIndex: () => openIdx,
+    sync: syncFrame,
+    _configure: (nextOpts) => {
+      if (nextOpts.collapsible !== undefined) cfg.collapsible = Boolean(nextOpts.collapsible);
+      if (nextOpts.onChange !== undefined) cfg.onChange = typeof nextOpts.onChange === 'function' ? nextOpts.onChange : null;
+    },
+    destroy: () => {
+      cleanups.forEach((fn) => fn());
+      delete root._dsAccordion;
+    },
+  };
+  root._dsAccordion = api;
+  return api;
+}
+
+/**
+ * Updates a range grid (.ds-range-grid) so its single outline glides and stretches across [startIdx, endIdx].
+ * Computes physical LTR/RTL-safe bounds across the cells and observes both root and cells for layout changes.
+ */
+export function setRange(root, startIdx, endIdx = startIdx) {
+  if (!root) return null;
+  const cells = [...root.querySelectorAll('.ds-range-grid__cell')];
+  if (!cells.length) return null;
+  let pill = root.querySelector(':scope > .ds-range-grid__pill');
+  if (!pill) {
+    pill = document.createElement('div');
+    pill.className = 'ds-range-grid__pill';
+    pill.setAttribute('aria-hidden', 'true');
+    root.prepend(pill);
+  }
+  const a = Math.max(0, Math.min(cells.length - 1, Math.round(Number(startIdx) || 0)));
+  const b = Math.max(0, Math.min(cells.length - 1, Math.round(Number(endIdx) || 0)));
+  const lo = Math.min(a, b);
+  const hi = Math.max(a, b);
+  root.dataset.range = `${lo},${hi}`;
+
+  cells.forEach((cell, i) => {
+    const inRange = i >= lo && i <= hi;
+    cell.dataset.inRange = String(inRange);
+    cell.setAttribute('aria-pressed', String(inRange));
+    if (!inRange) delete cell.dataset.edge;
+    else if (lo === hi) cell.dataset.edge = 'single';
+    else if (i === lo) cell.dataset.edge = 'start';
+    else if (i === hi) cell.dataset.edge = 'end';
+    else cell.dataset.edge = 'mid';
+  });
+
+  const syncPill = () => {
+    const liveCells = [...root.querySelectorAll('.ds-range-grid__cell')];
+    const parts = (root.dataset.range || `${lo},${hi}`).split(',').map(Number);
+    const s = Math.max(0, Math.min(liveCells.length - 1, Number.isFinite(parts[0]) ? parts[0] : lo));
+    const e = Math.max(0, Math.min(liveCells.length - 1, Number.isFinite(parts[1]) ? parts[1] : hi));
+    const spanCells = liveCells.slice(Math.min(s, e), Math.max(s, e) + 1);
+    if (!spanCells.length) return;
+    const rootRect = root.getBoundingClientRect?.();
+    let left = Infinity;
+    let top = Infinity;
+    let right = -Infinity;
+    let bottom = -Infinity;
+    if (rootRect && (rootRect.width || rootRect.height)) {
+      for (const cell of spanCells) {
+        const r = cell.getBoundingClientRect();
+        left = Math.min(left, r.left - rootRect.left);
+        top = Math.min(top, r.top - rootRect.top);
+        right = Math.max(right, r.right - rootRect.left);
+        bottom = Math.max(bottom, r.bottom - rootRect.top);
+      }
+    } else {
+      for (const cell of spanCells) {
+        left = Math.min(left, cell.offsetLeft);
+        top = Math.min(top, cell.offsetTop);
+        right = Math.max(right, cell.offsetLeft + cell.offsetWidth);
+        bottom = Math.max(bottom, cell.offsetTop + cell.offsetHeight);
+      }
+    }
+    if (!Number.isFinite(left) || !Number.isFinite(right)) return;
+    pill.style.setProperty('--r-left', `${left}px`);
+    pill.style.setProperty('--r-top', `${top}px`);
+    pill.style.setProperty('--r-right', `${right}px`);
+    pill.style.setProperty('--r-bottom', `${bottom}px`);
+    pill.dataset.visible = 'true';
+  };
+  syncPill();
+  if (!root.dataset.ready) requestAnimationFrame(() => requestAnimationFrame(() => { root.dataset.ready = 'true'; }));
+
+  if (typeof ResizeObserver !== 'undefined') {
+    if (!root._dsRangeRo) {
+      const ro = new ResizeObserver(() => syncPill());
+      ro.observe(root);
+      root._dsRangeRo = ro;
+      root._dsRangeObserved = new WeakSet([root]);
+    }
+    for (const cell of cells) {
+      if (!root._dsRangeObserved.has(cell)) {
+        root._dsRangeRo.observe(cell);
+        root._dsRangeObserved.add(cell);
+      }
+    }
+  }
+  const destroy = () => {
+    root._dsRangeRo?.disconnect?.();
+    delete root._dsRangeRo;
+    delete root._dsRangeObserved;
+    delete root._dsRangeDestroy;
+  };
+  root._dsRangeDestroy = destroy;
+  return { start: lo, end: hi, sync: syncPill, destroy };
+}
+
+const inlineUndoStack = [];
+let unbindGlobalInlineUndo = null;
+
+function registerInlineUndo(item) {
+  const idx = inlineUndoStack.indexOf(item);
+  if (idx >= 0) inlineUndoStack.splice(idx, 1);
+  inlineUndoStack.push(item);
+  if (!unbindGlobalInlineUndo && typeof document !== 'undefined') {
+    unbindGlobalInlineUndo = shortcuts({
+      'mod+z': () => {
+        if (!inlineUndoStack.length) return false;
+        const activeEl = document.activeElement;
+        // Prefer the bar holding focus if any, else the most recently shown undo bar (LIFO).
+        for (let i = inlineUndoStack.length - 1; i >= 0; i -= 1) {
+          if (activeEl && inlineUndoStack[i].root.contains(activeEl)) {
+            inlineUndoStack[i].undo();
+            return true;
+          }
+        }
+        inlineUndoStack[inlineUndoStack.length - 1].undo();
+        return true;
+      },
+    });
+  }
+}
+
+function unregisterInlineUndo(item) {
+  const idx = inlineUndoStack.indexOf(item);
+  if (idx >= 0) inlineUndoStack.splice(idx, 1);
+  if (!inlineUndoStack.length && unbindGlobalInlineUndo) {
+    unbindGlobalInlineUndo();
+    unbindGlobalInlineUndo = null;
+  }
+}
+
+/**
+ * In-place contextual header bar (.ds-inline-bar) that morphs between default, selection, and a local high-contrast undo
+ * capsule. Each undo entry owns its timer and handle; a shared LIFO stack routes mod+z to the focused or most recently
+ * shown bar; destroy() blocks re-entrant showUndo. showUndo({ message, detail, stack }) shows "3 files" + muted "deleted"
+ * and a deck edge for what folded in; a [data-inline-commit] button in the capsule commits at once.
+ */
+export function inlineBar(root, { undoDuration = 5000 } = {}) {
+  if (!root) return null;
+  if (root._dsInlineBar) return root._dsInlineBar;
+  const defLayer = root.querySelector('.ds-inline-bar__default');
+  const selLayer = root.querySelector('.ds-inline-bar__selection');
+  const undoLayer = root.querySelector('.ds-inline-bar__undo');
+  const msgEl = undoLayer?.querySelector('.ds-inline-bar__msg');
+  const undoBtn = undoLayer?.querySelector('.ds-inline-bar__undo-btn');
+  const commitBtn = undoLayer?.querySelector('[data-inline-commit]');
+  const countEl = selLayer?.querySelector('.ds-inline-bar__count');
+
+  let active = null;
+  let hovered = false;
+  let focused = false;
+  let destroyed = false;
+  let barSeq = 0;
+
+  const focusFirstIn = (layer) => {
+    const target = layer?.querySelector?.(FOCUSABLE_SELECTOR);
+    if (target) { target.focus({ preventScroll: true }); return; }
+    if (!root.hasAttribute('tabindex')) root.tabIndex = -1;
+    root.focus({ preventScroll: true });
+  };
+
+  const setMode = (mode) => {
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const hadFocusInBar = Boolean(activeEl && root.contains(activeEl));
+    let keyboardFocus = typeof document !== 'undefined' && document.documentElement?.dataset.dsInput === 'keyboard';
+    if (!keyboardFocus && activeEl) {
+      try { keyboardFocus = Boolean(activeEl.matches?.(':focus-visible')); } catch { /* ignore */ }
+    }
+    root.dataset.mode = mode;
+    if (defLayer) defLayer.hidden = mode !== 'default';
+    if (selLayer) selLayer.hidden = mode !== 'selection';
+    if (undoLayer) undoLayer.hidden = mode !== 'undo';
+    if (hadFocusInBar) {
+      const nextLayer = mode === 'undo' ? undoLayer : (mode === 'selection' ? selLayer : defLayer);
+      if (!nextLayer || !nextLayer.contains(activeEl)) {
+        if (keyboardFocus) {
+          focusFirstIn(nextLayer);
+        } else {
+          activeEl.blur?.();
+          focused = false;
+        }
+      }
+    }
+  };
+
+  const clearEntryTimers = (entry) => {
+    if (!entry) return;
+    if (entry.timer) { clearTimeout(entry.timer); entry.timer = 0; }
+    if (entry.stackToken) {
+      unregisterInlineUndo(entry.stackToken);
+      entry.stackToken = null;
+    }
+  };
+
+  const startTimer = (entry) => {
+    if (destroyed || !entry || entry.settled || entry.timer || hovered || focused || active !== entry) return;
+    entry.started = performance.now();
+    const wait = entry.everStarted ? Math.max(entry.left, 1200) : entry.left;
+    entry.everStarted = true;
+    entry.timer = setTimeout(() => settleEntry(entry, 'timeout'), wait);
+  };
+
+  const pauseEntry = (entry) => {
+    if (!entry || entry.settled || !entry.timer) return;
+    clearTimeout(entry.timer);
+    entry.timer = 0;
+    entry.left = Math.max(0, entry.left - (performance.now() - entry.started));
+  };
+
+  const settleEntry = (entry, outcome, { runCallback = true } = {}) => {
+    if (!entry || entry.settled) return false;
+    entry.settled = true;
+    clearEntryTimers(entry);
+    const wasActive = active === entry;
+    if (wasActive) active = null;
+    if (wasActive && (outcome === 'undo' || outcome === 'timeout' || outcome === 'destroy')) {
+      setMode('default');
+    }
+    if (!runCallback) return true;
+    if (outcome === 'undo') entry.onUndo?.();
+    else entry.onCommit?.();
+    return true;
+  };
+
+  const onPointerEnter = () => { hovered = true; pauseEntry(active); };
+  const onPointerLeave = () => { hovered = false; if (!focused) startTimer(active); };
+  const onFocusIn = () => { focused = true; pauseEntry(active); };
+  const onFocusOut = (e) => {
+    if (e.relatedTarget && root.contains(e.relatedTarget)) return;
+    focused = false;
+    if (!hovered) startTimer(active);
+  };
+  const onUndoClick = () => settleEntry(active, 'undo');
+  const onCommitClick = () => settleEntry(active, 'timeout');
+
+  undoBtn?.addEventListener('click', onUndoClick);
+  commitBtn?.addEventListener('click', onCommitClick);
+  root.addEventListener('pointerenter', onPointerEnter);
+  root.addEventListener('pointerleave', onPointerLeave);
+  root.addEventListener('focusin', onFocusIn);
+  root.addEventListener('focusout', onFocusOut);
+
+  const setDefault = () => {
+    if (destroyed) return;
+    const prev = active;
+    if (prev) clearEntryTimers(prev);
+    active = null;
+    setMode('default');
+    if (prev && !prev.settled) settleEntry(prev, 'replace');
+  };
+
+  const setSelection = (count, text) => {
+    if (destroyed) return;
+    const prev = active;
+    if (prev) clearEntryTimers(prev);
+    active = null;
+    if (count <= 0) {
+      setMode('default');
+    } else {
+      setMode('selection');
+      if (countEl) {
+        const display = text !== undefined ? String(text) : String(count);
+        if (countEl.classList.contains('ds-number')) number(countEl, display);
+        else countEl.textContent = display;
+      }
+    }
+    if (prev && !prev.settled) settleEntry(prev, 'replace');
+  };
+
+  const showUndo = ({ message, detail, undoLabel = 'Undo', duration = undoDuration, stack, onUndo, onCommit } = {}) => {
+    if (destroyed) return { undo: () => false, commit: () => false };
+    const prev = active;
+    if (prev) clearEntryTimers(prev);
+
+    const entry = {
+      id: ++barSeq,
+      settled: false,
+      everStarted: false,
+      left: Math.max(400, Number(duration) || undoDuration),
+      started: 0,
+      timer: 0,
+      stackToken: null,
+      onUndo,
+      onCommit,
+    };
+    active = entry;
+    if (msgEl) {
+      msgEl.textContent = message || 'Applied';
+      if (detail) {
+        const muted = document.createElement('span');
+        muted.className = 'ds-inline-bar__msg-2';
+        muted.textContent = ` ${detail}`;
+        msgEl.append(muted);
+      }
+    }
+    if (undoBtn) undoBtn.textContent = undoLabel;
+    if (undoLayer) {
+      if (stack) undoLayer.dataset.stack = String(stack);
+      else delete undoLayer.dataset.stack;
+    }
+    setMode('undo');
+
+    try { if (root.matches?.(':hover')) hovered = true; } catch { /* ignore */ }
+    if (typeof document !== 'undefined' && document.activeElement && root.contains(document.activeElement)) focused = true;
+
+    entry.stackToken = { root, undo: () => settleEntry(entry, 'undo') };
+    registerInlineUndo(entry.stackToken);
+    startTimer(entry);
+
+    if (prev && !prev.settled) {
+      prev.settled = true;
+      prev.onCommit?.();
+    }
+
+    return {
+      undo: () => settleEntry(entry, 'undo'),
+      commit: () => settleEntry(entry, 'timeout'),
+    };
+  };
+
+  setMode(root.dataset.mode || 'default');
+
+  const api = {
+    setDefault,
+    setSelection,
+    showUndo,
+    getMode: () => root.dataset.mode || 'default',
+    destroy: ({ commit = true } = {}) => {
+      if (destroyed) return;
+      destroyed = true;
+      const pending = active;
+      active = null;
+      if (pending) clearEntryTimers(pending);
+      undoBtn?.removeEventListener('click', onUndoClick);
+      commitBtn?.removeEventListener('click', onCommitClick);
+      root.removeEventListener('pointerenter', onPointerEnter);
+      root.removeEventListener('pointerleave', onPointerLeave);
+      root.removeEventListener('focusin', onFocusIn);
+      root.removeEventListener('focusout', onFocusOut);
+      delete root._dsInlineBar;
+      setMode('default');
+      if (pending && !pending.settled) {
+        pending.settled = true;
+        if (commit) pending.onCommit?.();
+      }
+    },
+  };
+  root._dsInlineBar = api;
+  return api;
+}
+
+/**
+ * 1:1 direct-manipulation scrubber (.ds-scrub): zero lag while pointer drags, standard spring settle on release,
+ * clean cancellation on pointercancel / lostpointercapture / destroy, and exact min/max endpoint reachability.
+ */
+export function scrub(root, { min = 0, max = 100, step = 1, value = min, formatValue, onInput, onCommit } = {}) {
+  if (!root) return null;
+  if (root._dsScrub) return root._dsScrub;
+  const lo = Number.isFinite(Number(min)) ? Number(min) : 0;
+  const hi = Number.isFinite(Number(max)) && Number(max) > lo ? Number(max) : lo + 100;
+  const st = Math.max(1e-6, Number.isFinite(Number(step)) && Number(step) > 0 ? Number(step) : 1);
+  const span = Math.max(1e-6, hi - lo);
+  let cur = lo;
+  const clamp = (v) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return cur;
+    if (n <= lo) return lo;
+    if (n >= hi) return hi;
+    const snapped = lo + Math.round((n - lo) / st) * st;
+    return Math.max(lo, Math.min(hi, Number(snapped.toFixed(6))));
+  };
+
+  cur = clamp(value);
+  let pointerId = null;
+
+  root.setAttribute('role', 'slider');
+  if (!root.hasAttribute('tabindex')) root.tabIndex = 0;
+  root.setAttribute('aria-valuemin', String(lo));
+  root.setAttribute('aria-valuemax', String(hi));
+
+  const paint = () => {
+    const ratio = (cur - lo) / span;
+    root.style.setProperty('--scrub-p', ratio.toFixed(4));
+    root.setAttribute('aria-valuenow', String(cur));
+    if (typeof formatValue === 'function') root.setAttribute('aria-valuetext', String(formatValue(cur)));
+    return ratio;
+  };
+
+  const setValue = (next, { silent = false, commit = false } = {}) => {
+    const clamped = clamp(next);
+    const changed = clamped !== cur;
+    cur = clamped;
+    const ratio = paint();
+    if (!silent && changed) onInput?.(cur, ratio);
+    if (!silent && commit) onCommit?.(cur, ratio);
+    return cur;
+  };
+
+  const fromClientX = (clientX) => {
+    const r = root.getBoundingClientRect();
+    if (!r.width) return cur;
+    const ratio = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
+    return lo + ratio * span;
+  };
+
+  const endDrag = ({ commit = false } = {}) => {
+    if (pointerId === null) return;
+    const pid = pointerId;
+    pointerId = null;
+    delete root.dataset.dragging;
+    try {
+      if (root.hasPointerCapture?.(pid)) root.releasePointerCapture(pid);
+    } catch { /* ignore */ }
+    if (commit) onCommit?.(cur, (cur - lo) / span);
+  };
+
+  const onPointerDown = (e) => {
+    if (pointerId !== null) return;
+    if (e.button !== undefined && e.button !== 0) return;
+    pointerId = e.pointerId ?? 1;
+    root.dataset.dragging = 'true';
+    try { root.setPointerCapture?.(pointerId); } catch { /* ignore */ }
+    root.focus?.({ preventScroll: true });
+    setValue(fromClientX(e.clientX));
+  };
+  const onPointerMove = (e) => {
+    if (pointerId === null || (e.pointerId !== undefined && e.pointerId !== pointerId)) return;
+    setValue(fromClientX(e.clientX));
+  };
+  const onPointerUp = (e) => {
+    if (pointerId === null || (e.pointerId !== undefined && e.pointerId !== pointerId)) return;
+    endDrag({ commit: true });
+  };
+  const onPointerCancel = (e) => {
+    if (pointerId === null || (e.pointerId !== undefined && e.pointerId !== pointerId)) return;
+    endDrag({ commit: false });
+  };
+  const onKeyDown = (e) => {
+    let next = null;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') next = cur + st;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') next = cur - st;
+    else if (e.key === 'PageUp') next = cur + st * 5;
+    else if (e.key === 'PageDown') next = cur - st * 5;
+    else if (e.key === 'Home') next = lo;
+    else if (e.key === 'End') next = hi;
+    if (next === null) return;
+    e.preventDefault();
+    setValue(next, { commit: true });
+  };
+
+  root.addEventListener('pointerdown', onPointerDown);
+  root.addEventListener('pointermove', onPointerMove);
+  root.addEventListener('pointerup', onPointerUp);
+  root.addEventListener('pointercancel', onPointerCancel);
+  root.addEventListener('lostpointercapture', onPointerCancel);
+  root.addEventListener('keydown', onKeyDown);
+  paint();
+
+  const api = {
+    getValue: () => cur,
+    setValue,
+    destroy: () => {
+      endDrag({ commit: false });
+      root.removeEventListener('pointerdown', onPointerDown);
+      root.removeEventListener('pointermove', onPointerMove);
+      root.removeEventListener('pointerup', onPointerUp);
+      root.removeEventListener('pointercancel', onPointerCancel);
+      root.removeEventListener('lostpointercapture', onPointerCancel);
+      root.removeEventListener('keydown', onKeyDown);
+      delete root._dsScrub;
+    },
+  };
+  root._dsScrub = api;
+  return api;
+}
+
+/**
+ * Curve scrubber (.ds-curve): a ds.scrub whose value rides a smooth curve y = fn(value). Draws the path (sampled, Catmull-Rom
+ * smoothed), and keeps a stem, a glowing dot and a glass tip glued to the value 1:1 (--cx / --cy). Same keyboard, ARIA and
+ * pointer rules as ds.scrub; `pad` keeps the curve inside the box.
+ */
+export function curveScrub(root, { min = 0, max = 100, step = 1, value = min, fn = () => 0, formatValue, onInput, onCommit, samples = 72, pad = [18, 18] } = {}) {
+  if (!root) return null;
+  if (root._dsCurve) return root._dsCurve;
+  root.classList.add('ds-curve');
+  let svg = root.querySelector(':scope > .ds-curve__svg');
+  if (!svg) {
+    svg = svgEl('svg', { class: 'ds-curve__svg', 'aria-hidden': 'true', focusable: 'false', preserveAspectRatio: 'none' });
+    svg.append(svgEl('path', { class: 'ds-curve__path' }));
+    root.prepend(svg);
+  }
+  const path = svg.querySelector('.ds-curve__path');
+  const ensure = (cls) => {
+    let n = root.querySelector(`:scope > .${cls}`);
+    if (!n) { n = document.createElement('span'); n.className = cls; n.setAttribute('aria-hidden', 'true'); root.append(n); }
+    return n;
+  };
+  ensure('ds-curve__stem');
+  ensure('ds-curve__dot');
+  const tip = ensure('ds-curve__tip');
+  const span = Math.max(1e-6, max - min);
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (let k = 0; k <= samples; k += 1) {
+    const y = fn(min + (span * k) / samples);
+    lo = Math.min(lo, y);
+    hi = Math.max(hi, y);
+  }
+  if (hi - lo < 1e-6) hi = lo + 1;
+  let w = 0;
+  let h = 0;
+  const yOf = (v) => {
+    const t = (fn(v) - lo) / (hi - lo);
+    return pad[0] + (1 - t) * Math.max(0, h - pad[0] - pad[1]);
+  };
+  const xOf = (v) => ((v - min) / span) * w;
+  const layout = () => {
+    w = root.clientWidth;
+    h = root.clientHeight;
+    if (!w || !h) return;
+    svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    const pts = [];
+    for (let k = 0; k <= samples; k += 1) {
+      const v = min + (span * k) / samples;
+      pts.push([xOf(v), yOf(v)]);
+    }
+    let d = `M${pts[0][0].toFixed(2)} ${pts[0][1].toFixed(2)}`;
+    for (let k = 0; k < pts.length - 1; k += 1) {
+      const p0 = pts[Math.max(0, k - 1)];
+      const p1 = pts[k];
+      const p2 = pts[k + 1];
+      const p3 = pts[Math.min(pts.length - 1, k + 2)];
+      const c1 = [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6];
+      const c2 = [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6];
+      d += ` C${c1[0].toFixed(2)} ${c1[1].toFixed(2)} ${c2[0].toFixed(2)} ${c2[1].toFixed(2)} ${p2[0].toFixed(2)} ${p2[1].toFixed(2)}`;
+    }
+    path.setAttribute('d', d);
+  };
+  const place = (v) => {
+    const cx = xOf(v);
+    root.style.setProperty('--cx', `${cx.toFixed(2)}px`);
+    root.style.setProperty('--cy', `${yOf(v).toFixed(2)}px`);
+    tip.textContent = typeof formatValue === 'function' ? String(formatValue(v)) : String(v);
+    const half = (tip.offsetWidth || 56) / 2;
+    const tx = w > half * 2 ? Math.max(half, Math.min(w - half, cx)) : w / 2;
+    root.style.setProperty('--tip-x', `${tx.toFixed(2)}px`);
+  };
+  layout();
+  const sc = scrub(root, {
+    min, max, step, value, formatValue,
+    onInput: (v, ratio) => { place(v); onInput?.(v, ratio); },
+    onCommit,
+  });
+  place(sc.getValue());
+  let ro = null;
+  if (typeof ResizeObserver !== 'undefined') {
+    ro = new ResizeObserver(() => { layout(); place(sc.getValue()); });
+    ro.observe(root);
+  }
+  const api = {
+    getValue: sc.getValue,
+    setValue: (v, opts) => { const out = sc.setValue(v, opts); place(out); return out; },
+    layout: () => { layout(); place(sc.getValue()); },
+    destroy: () => {
+      ro?.disconnect();
+      sc.destroy();
+      delete root._dsCurve;
+    },
+  };
+  root._dsCurve = api;
+  return api;
+}
+
+const FRESH_INK = ['#3f9d6c', '#2f9a8f', '#3b88b5', '#5f78d0', '#8a68c6', '#b0619f', '#c0715a'];
+/**
+ * Streams an answer into `box`: words land blurred in a fresh tint and settle into ink (.ds-stream-word), citations bloom in
+ * place as .ds-cite-pill buttons ({ cite: { label, letter, bg, fg } }); onCite(pill, cite) lets the page fly a source avatar
+ * in. Generational: a newer stream on the same box stops the old one. Reduced motion writes it all at once.
+ */
+export function streamText(box, parts, { interval = 38, onCite, onDone } = {}) {
+  if (!box) return Promise.resolve(false);
+  box._dsStreamCancel?.();
+  clearTimeout(box._dsStreamTimer);
+  const seq = (box._dsStreamSeq || 0) + 1;
+  box._dsStreamSeq = seq;
+  box.replaceChildren();
+  const instant = reduce();
+  const queue = [];
+  for (const part of parts || []) {
+    if (part && part.cite) queue.push({ cite: part.cite });
+    else for (const w of String(part?.text ?? part ?? '').split(/(\s+)/)) if (w) queue.push({ word: w });
+  }
+  let words = 0;
+  const makeCite = (cite) => {
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'ds-cite-pill';
+    if (cite.id) pill.dataset.source = cite.id;
+    const av = document.createElement('span');
+    av.className = 'ds-av';
+    av.setAttribute('aria-hidden', 'true');
+    av.textContent = cite.letter || (cite.label || '?').slice(0, 1).toUpperCase();
+    if (cite.bg) av.style.setProperty('--av-bg', cite.bg);
+    if (cite.fg) av.style.setProperty('--av-fg', cite.fg);
+    pill.append(av, document.createTextNode(cite.label || ''));
+    if (cite.title) pill.title = cite.title;
+    return pill;
+  };
+  const appendWord = (target, text) => {
+    const w = document.createElement('span');
+    w.className = 'ds-stream-word';
+    w.textContent = text;
+    w.style.setProperty('--fresh', FRESH_INK[Math.floor(words / 3) % FRESH_INK.length]);
+    words += 1;
+    target.append(w);
+  };
+  if (instant) {
+    const frag = document.createDocumentFragment();
+    const pendingCites = [];
+    for (const item of queue) {
+      if (item.word !== undefined) {
+        if (/^\s+$/.test(item.word)) frag.append(document.createTextNode(item.word));
+        else appendWord(frag, item.word);
+      } else {
+        const pill = makeCite(item.cite);
+        frag.append(pill);
+        pendingCites.push([pill, item.cite]);
+      }
+    }
+    box.append(frag);
+    for (const [pill, cite] of pendingCites) {
+      if (box._dsStreamSeq !== seq) return Promise.resolve(false);
+      onCite?.(pill, cite);
+    }
+    if (box._dsStreamSeq !== seq) return Promise.resolve(false);
+    onDone?.();
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      if (box._dsStreamSeq === seq) {
+        clearTimeout(box._dsStreamTimer);
+        box._dsStreamTimer = null;
+        box._dsStreamCancel = null;
+      }
+      resolve(ok);
+    };
+    box._dsStreamCancel = () => {
+      if (box._dsStreamSeq === seq) box._dsStreamSeq = seq + 1;
+      clearTimeout(box._dsStreamTimer);
+      box._dsStreamTimer = null;
+      box._dsStreamCancel = null;
+      finish(false);
+    };
+    let i = 0;
+    const step = () => {
+      if (box._dsStreamSeq !== seq) { finish(false); return; }
+      while (i < queue.length && queue[i].word !== undefined && /^\s+$/.test(queue[i].word)) {
+        box.append(document.createTextNode(queue[i++].word));
+      }
+      if (i >= queue.length) { onDone?.(); finish(true); return; }
+      const item = queue[i++];
+      if (item.word !== undefined) {
+        appendWord(box, item.word);
+      } else {
+        const pill = makeCite(item.cite);
+        box.append(pill);
+        onCite?.(pill, item.cite);
+      }
+      if (settled || box._dsStreamSeq !== seq) return;
+      box._dsStreamTimer = setTimeout(step, item.cite ? interval * 3 : interval);
+    };
+    step();
+  });
+}
+
+// ---------- AI & agent visualizations (Ref-12) ----------
+
+// One active controller per (root, kind): re-initializing tears down the prior binding first.
+// destroy() flushes any pending undoAction commit and isolates destroyed instances from mutating DOM.
+const agentVizInstances = new WeakMap();
+function registerAgentViz(el, kind, destroy) {
+  let map = agentVizInstances.get(el);
+  if (!map) { map = new Map(); agentVizInstances.set(el, map); }
+  const prev = map.get(kind);
+  if (prev) prev();
+  const teardown = () => {
+    if (map.get(kind) === teardown) map.delete(kind);
+    destroy();
+  };
+  map.set(kind, teardown);
+  return teardown;
+}
+
+/**
+ * Wires a `.ds-wait-lanes` blocked-on-you swimlane timeline: clicking a waiting span opens the in-place drawer,
+ * Escape closes and restores focus to the trigger span, and approving resolves the wait through `undoAction` (5 s undo).
+ */
+export function waitLanes(root, { onResolve, undoDelay = 5000 } = {}) {
+  const el = typeof root === 'string' ? document.querySelector(root) : root;
+  if (!el) return null;
+  const drawer = el.querySelector('.ds-wait-lanes__drawer');
+  const titleEl = el.querySelector('[data-ds-wait-title]');
+  const descEl = el.querySelector('[data-ds-wait-desc]');
+  const approveBtn = el.querySelector('[data-ds-wait-approve]');
+  const closeBtn = el.querySelector('[data-ds-wait-close]');
+  const countEl = el.querySelector('[data-ds-wait-count]');
+  const totalEl = el.querySelector('[data-ds-wait-total]');
+  let activeId = null;
+  let lastTrigger = null;
+  let destroyed = false;
+  let pendingHandle = null;
+
+  const formatMins = (mins) => {
+    if (!mins) return 'Clear';
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return h ? `Total ${h}h ${m}m` : `Total ${m}m`;
+  };
+
+  const syncSummary = () => {
+    const openSpans = [...el.querySelectorAll('.ds-wait-lanes__span--wait:not([data-resolved="true"])')];
+    if (countEl) {
+      countEl.textContent = openSpans.length ? `${openSpans.length} waiting` : 'All clear';
+      countEl.classList.toggle('ds-tint-you', openSpans.length > 0);
+      countEl.classList.toggle('ds-tint-done', openSpans.length === 0);
+    }
+    if (totalEl) {
+      const mins = openSpans.reduce((sum, s) => sum + Math.max(0, Number(s.dataset.waitMins || 0)), 0);
+      totalEl.textContent = formatMins(mins);
+    }
+  };
+
+  const closeDrawer = ({ restoreFocus = false } = {}) => {
+    activeId = null;
+    el.querySelectorAll('.ds-wait-lanes__span--wait').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+    const shouldFocus = restoreFocus || (drawer && drawer.contains(document.activeElement));
+    if (drawer) drawer.hidden = true;
+    if (shouldFocus && lastTrigger && lastTrigger.isConnected) lastTrigger.focus();
+  };
+
+  const close = (opts) => {
+    if (destroyed) return;
+    closeDrawer(opts);
+  };
+
+  const findWait = (id) => [...el.querySelectorAll('.ds-wait-lanes__span--wait')].find((b) => b.dataset.waitId === id);
+  const findTotal = (id) => [...el.querySelectorAll('[data-wait-total-for]')].find((b) => b.dataset.waitTotalFor === id);
+
+  const open = (id) => {
+    if (destroyed) return false;
+    const btn = findWait(id);
+    if (!btn || btn.dataset.resolved === 'true') return false;
+    activeId = id;
+    lastTrigger = btn;
+    el.querySelectorAll('.ds-wait-lanes__span--wait').forEach((b) => b.setAttribute('aria-expanded', String(b === btn)));
+    if (titleEl) titleEl.textContent = btn.dataset.waitTitle || btn.textContent.trim();
+    if (descEl) descEl.textContent = btn.dataset.waitDesc || '';
+    if (drawer) drawer.hidden = false;
+    (approveBtn || closeBtn)?.focus();
+    return true;
+  };
+
+  const resolve = (id) => {
+    if (destroyed) return false;
+    const btn = findWait(id);
+    if (!btn || btn.dataset.resolved === 'true') return false;
+    const tot = findTotal(id);
+    if (activeId === id) {
+      lastTrigger = btn;
+      close({ restoreFocus: true });
+    }
+    let handle;
+    handle = undoAction({
+      message: btn.dataset.waitResolvedToast || 'Approved, continuing',
+      undoneMessage: 'Restored waiting state',
+      delay: undoDelay,
+      apply: () => {
+        const snap = { html: btn.innerHTML, live: btn.dataset.live || '', totText: tot?.textContent || '' };
+        btn.dataset.resolved = 'true';
+        delete btn.dataset.live;
+        btn.innerHTML = '<span>✓ Approved</span>';
+        if (tot) tot.textContent = 'Resolved';
+        syncSummary();
+        return snap;
+      },
+      commit: () => {
+        if (pendingHandle === handle) pendingHandle = null;
+        return onResolve?.(id);
+      },
+      undo: (snap) => {
+        if (pendingHandle === handle) pendingHandle = null;
+        if (destroyed || !btn.isConnected) return;
+        delete btn.dataset.resolved;
+        if (snap.live) btn.dataset.live = snap.live;
+        btn.innerHTML = snap.html;
+        if (tot) tot.textContent = snap.totText;
+        syncSummary();
+      },
+    });
+    pendingHandle = handle;
+    return true;
+  };
+
+  const onClick = (e) => {
+    if (destroyed) return;
+    const waitBtn = e.target.closest('.ds-wait-lanes__span--wait');
+    if (waitBtn && el.contains(waitBtn)) {
+      const id = waitBtn.dataset.waitId;
+      if (activeId === id) close({ restoreFocus: true });
+      else open(id);
+      return;
+    }
+    if (approveBtn && e.target.closest('[data-ds-wait-approve]') === approveBtn && activeId) {
+      resolve(activeId);
+      return;
+    }
+    if (closeBtn && e.target.closest('[data-ds-wait-close]') === closeBtn) {
+      close({ restoreFocus: true });
+    }
+  };
+
+  const onKeydown = (e) => {
+    if (!destroyed && e.key === 'Escape' && activeId) {
+      e.preventDefault();
+      close({ restoreFocus: true });
+    }
+  };
+
+  const destroy = registerAgentViz(el, 'waitLanes', () => {
+    if (activeId) closeDrawer({ restoreFocus: false });
+    destroyed = true;
+    el.removeEventListener('click', onClick);
+    el.removeEventListener('keydown', onKeydown);
+    const pending = pendingHandle;
+    pendingHandle = null;
+    if (pending?.state === 'pending') pending.flush();
+  });
+
+  el.addEventListener('click', onClick);
+  el.addEventListener('keydown', onKeydown);
+  syncSummary();
+  return { open, close, resolve, destroy };
+}
+
+/**
+ * Wires a `.ds-decision-inbox`: choosing an answer transitions the row to a compact green confirmation and folds it
+ * away, backed by `undoAction` (5 s undo) so accidental taps recover cleanly without a confirmation dialog.
+ */
+export function decisionInbox(root, { onDecide, undoDelay = 5000 } = {}) {
+  const el = typeof root === 'string' ? document.querySelector(root) : root;
+  if (!el) return null;
+  const countEl = el.querySelector('[data-ds-inbox-count]');
+  let destroyed = false;
+  let pendingHandle = null;
+
+  const syncCount = () => {
+    if (!countEl) return;
+    const left = el.querySelectorAll('.ds-decision-inbox__item:not([data-state="resolved"])').length;
+    countEl.textContent = left ? `${left} pending` : 'All handled';
+  };
+
+  const findItem = (itemId) => [...el.querySelectorAll('.ds-decision-inbox__item')].find((n) => n.dataset.decisionId === itemId);
+
+  const decide = (itemId, choice) => {
+    if (destroyed) return false;
+    const item = findItem(itemId);
+    if (!item || item.dataset.state === 'resolved') return false;
+    const doneEl = item.querySelector('.ds-decision-inbox__done');
+    const doneLabel = item.querySelector('[data-ds-decision-label]');
+    const hadFocus = item.contains(document.activeElement);
+    let handle;
+    handle = undoAction({
+      message: `Selected "${choice}"`,
+      undoneMessage: 'Restored pending item',
+      delay: undoDelay,
+      apply: () => {
+        const prevText = doneLabel?.textContent || '';
+        item.dataset.state = 'resolved';
+        if (doneLabel) doneLabel.textContent = `✓ Selected: ${choice}`;
+        if (doneEl) doneEl.hidden = false;
+        syncCount();
+        if (hadFocus) {
+          const nextBtn = el.querySelector('.ds-decision-inbox__item:not([data-state="resolved"]) [data-ds-choice]');
+          if (nextBtn) nextBtn.focus();
+          else if (doneEl) { doneEl.tabIndex = -1; doneEl.focus(); }
+        }
+        return prevText;
+      },
+      commit: () => {
+        if (pendingHandle === handle) pendingHandle = null;
+        return onDecide?.(itemId, choice);
+      },
+      undo: (prevText) => {
+        if (pendingHandle === handle) pendingHandle = null;
+        if (destroyed || !item.isConnected) return;
+        delete item.dataset.state;
+        if (doneLabel) doneLabel.textContent = prevText;
+        if (doneEl) doneEl.hidden = true;
+        syncCount();
+      },
+    });
+    pendingHandle = handle;
+    return true;
+  };
+
+  const reset = (itemId) => {
+    if (destroyed) return;
+    const item = findItem(itemId);
+    if (!item) return;
+    delete item.dataset.state;
+    const doneEl = item.querySelector('.ds-decision-inbox__done');
+    if (doneEl) doneEl.hidden = true;
+    syncCount();
+  };
+
+  const onClick = (e) => {
+    if (destroyed) return;
+    const btn = e.target.closest('[data-ds-choice]');
+    if (!btn || !el.contains(btn)) return;
+    const item = btn.closest('.ds-decision-inbox__item');
+    if (!item) return;
+    decide(item.dataset.decisionId, btn.dataset.dsChoice);
+  };
+
+  const destroy = registerAgentViz(el, 'decisionInbox', () => {
+    destroyed = true;
+    el.removeEventListener('click', onClick);
+    const pending = pendingHandle;
+    pendingHandle = null;
+    if (pending?.state === 'pending') pending.flush();
+  });
+
+  el.addEventListener('click', onClick);
+  syncCount();
+  return { decide, reset, destroy };
+}
+
+/**
+ * Wires a `.ds-ai-trail` collapsible AI thinking & tool-call rail. Supports live running state, auto-collapse on
+ * completion so the answer stays primary, per-step detail expansion and error retry callbacks.
+ */
+export function aiTrail(root, { autoCollapse = true, onRetry } = {}) {
+  const el = typeof root === 'string' ? document.querySelector(root) : root;
+  if (!el) return null;
+  const toggleBtn = el.querySelector('.ds-ai-trail__toggle');
+  const stepsEl = el.querySelector('.ds-ai-trail__steps');
+  const summaryEl = el.querySelector('.ds-ai-trail__summary');
+  const timerEl = el.querySelector('.ds-ai-trail__timer');
+  const dotEl = el.querySelector('[data-ds-trail-dot]');
+  let destroyed = false;
+
+  const setExpanded = (expanded) => {
+    if (destroyed) return;
+    if (!expanded && stepsEl?.contains(document.activeElement)) {
+      toggleBtn?.focus();
+    }
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', String(expanded));
+    if (stepsEl) {
+      stepsEl.hidden = !expanded;
+      stepsEl.inert = !expanded;
+    }
+  };
+
+  const setRunning = (label = 'Loading data…', elapsed = '0.0s') => {
+    if (destroyed) return;
+    if (summaryEl) summaryEl.textContent = label;
+    if (timerEl) timerEl.textContent = elapsed;
+    if (dotEl) {
+      dotEl.classList.remove('ds-tint-done', 'ds-tint-stop');
+      dotEl.classList.add('ds-tint-doing', 'ds-status--live');
+    }
+    setExpanded(true);
+  };
+
+  const complete = ({ summary, elapsed, hasError = false } = {}) => {
+    if (destroyed) return;
+    if (summary && summaryEl) summaryEl.textContent = summary;
+    if (elapsed && timerEl) timerEl.textContent = elapsed;
+    if (dotEl) {
+      dotEl.classList.remove('ds-status--live', 'ds-tint-doing', 'ds-tint-done', 'ds-tint-stop');
+      dotEl.classList.add(hasError ? 'ds-tint-stop' : 'ds-tint-done');
+    }
+    if (autoCollapse && !hasError) setExpanded(false);
+  };
+
+  const onClick = (e) => {
+    if (destroyed) return;
+    if (toggleBtn && e.target.closest('.ds-ai-trail__toggle') === toggleBtn) {
+      const open = toggleBtn.getAttribute('aria-expanded') === 'true';
+      setExpanded(!open);
+      return;
+    }
+    const retryBtn = e.target.closest('[data-ds-step-retry]');
+    if (retryBtn && el.contains(retryBtn)) {
+      const step = retryBtn.closest('.ds-ai-trail__step');
+      onRetry?.(step?.dataset.stepId || '', step);
+      return;
+    }
+    const detailBtn = e.target.closest('[data-ds-step-toggle]');
+    if (detailBtn && el.contains(detailBtn)) {
+      const step = detailBtn.closest('.ds-ai-trail__step');
+      const detail = step?.querySelector('.ds-ai-trail__detail');
+      if (detail) {
+        const nextOpen = detail.hidden;
+        detail.hidden = !nextOpen;
+        detailBtn.setAttribute('aria-expanded', String(nextOpen));
+      }
+    }
+  };
+
+  const destroy = registerAgentViz(el, 'aiTrail', () => {
+    destroyed = true;
+    el.removeEventListener('click', onClick);
+  });
+
+  el.addEventListener('click', onClick);
+  if (toggleBtn && stepsEl) setExpanded(toggleBtn.getAttribute('aria-expanded') === 'true');
+  return { setExpanded, setRunning, complete, destroy };
+}
+
+/**
+ * Wires a `.ds-rec-card` smart recommendation card with alternative switching, signal strength bars (1..3),
+ * and one-click accept backed by `undoAction` (5 s undo).
+ */
+export function recommendation(root, { options = [], onAccept, onUndo, undoDelay = 5000 } = {}) {
+  const el = typeof root === 'string' ? document.querySelector(root) : root;
+  if (!el || !options.length) return null;
+  const reasonEl = el.querySelector('.ds-rec-card__reason');
+  const acceptBtn = el.querySelector('[data-ds-rec-accept]');
+  const altBtn = el.querySelector('[data-ds-rec-alt]');
+  const signalEl = el.querySelector('.ds-rec-card__signal');
+  let index = 0;
+  let accepted = false;
+  let destroyed = false;
+  let pendingHandle = null;
+
+  const cancelSwap = () => {
+    if (!reasonEl) return;
+    reasonEl._dsSwapSeq = (reasonEl._dsSwapSeq || 0) + 1;
+    try { reasonEl._dsSwapAnim?.cancel?.(); } catch { /* ignore */ }
+    reasonEl._dsSwapAnim = null;
+    reasonEl._dsSwapPending = false;
+    delete reasonEl.dataset.dsSwapTarget;
+  };
+
+  const paint = (animate = false) => {
+    const opt = options[index];
+    if (!opt) return;
+    if (reasonEl) {
+      if (animate) swapText(reasonEl, opt.reason);
+      else {
+        cancelSwap();
+        reasonEl.textContent = opt.reason;
+      }
+    }
+    if (acceptBtn) {
+      acceptBtn.textContent = accepted ? `✓ Accepted: ${opt.label}` : opt.label;
+      acceptBtn.disabled = accepted;
+    }
+    if (altBtn) {
+      altBtn.hidden = options.length <= 1;
+      altBtn.disabled = accepted;
+    }
+    if (signalEl) {
+      const level = Math.max(1, Math.min(3, Number(opt.signal ?? 3)));
+      const labels = ['Suggestion', 'Moderate confidence', 'High confidence'];
+      signalEl.setAttribute('aria-label', labels[level - 1]);
+      [...signalEl.children].forEach((bar, i) => {
+        bar.dataset.off = String(i >= level);
+      });
+    }
+  };
+
+  const nextAlternative = () => {
+    if (destroyed || accepted || options.length <= 1) return index;
+    index = (index + 1) % options.length;
+    paint(true);
+    return index;
+  };
+
+  const accept = () => {
+    if (destroyed || accepted) return false;
+    const chosen = options[index];
+    let handle;
+    handle = undoAction({
+      message: `Accepted: ${chosen.label}`,
+      undoneMessage: 'Undid selection',
+      delay: undoDelay,
+      apply: () => {
+        accepted = true;
+        paint(false);
+        return chosen;
+      },
+      commit: (opt) => {
+        if (pendingHandle === handle) pendingHandle = null;
+        return onAccept?.(opt);
+      },
+      undo: (opt) => {
+        if (pendingHandle === handle) pendingHandle = null;
+        if (destroyed) return;
+        accepted = false;
+        if (el.isConnected) paint(false);
+        onUndo?.(opt);
+      },
+    });
+    pendingHandle = handle;
+    return true;
+  };
+
+  const onClick = (e) => {
+    if (destroyed) return;
+    if (acceptBtn && e.target.closest('[data-ds-rec-accept]') === acceptBtn) { accept(); return; }
+    if (altBtn && e.target.closest('[data-ds-rec-alt]') === altBtn) { nextAlternative(); }
+  };
+
+  const destroy = registerAgentViz(el, 'recommendation', () => {
+    destroyed = true;
+    cancelSwap();
+    el.removeEventListener('click', onClick);
+    const pending = pendingHandle;
+    pendingHandle = null;
+    if (pending?.state === 'pending') pending.flush();
+  });
+
+  el.addEventListener('click', onClick);
+  paint(false);
+  return {
+    nextAlternative,
+    accept,
+    current: () => options[index],
+    destroy,
+  };
+}
+
+// ---------- Continuous morphing tray (Ref-15) ----------
+
+function cancelSwapOn(node) {
+  if (!node) return;
+  node._dsSwapSeq = (node._dsSwapSeq || 0) + 1;
+  try { node._dsSwapAnim?.cancel?.(); } catch { /* ignore */ }
+  node._dsSwapAnim = null;
+  node._dsSwapPending = false;
+  delete node.dataset.dsSwapTarget;
+}
+
+/**
+ * Wires a `.ds-morph-tray` single-surface morphing container: FAB -> menu -> multi-step tray -> fullscreen -> FAB.
+ * Re-initializing on the same root automatically tears down the prior instance. Supports live backdrop coupling,
+ * gliding step indicators, in-place CTA swapText, Esc/scrim dismissal with focus restoration, and shared-element
+ * handoff flight on close (disabled cleanly under prefers-reduced-motion).
+ */
+export function morphTray(root, { initial = 'fab', backdrop, onMode, onDismiss } = {}) {
+  const el = typeof root === 'string' ? document.querySelector(root) : root;
+  if (!el) return null;
+  const surface = el.querySelector('.ds-morph-tray__surface');
+  const scrim = el.querySelector('.ds-morph-tray__scrim');
+  const fabBtn = el.querySelector('.ds-morph-tray__fab');
+  const backdropEl = typeof backdrop === 'string'
+    ? document.querySelector(backdrop)
+    : (backdrop || el.closest('.ds-morph-stage')?.querySelector('.ds-morph-backdrop') || null);
+
+  let current = initial;
+  let destroyed = false;
+  let seq = 0;
+  let activeFlights = new Set();
+  const panes = () => [...el.querySelectorAll('.ds-morph-tray__pane[data-pane]')];
+  const findPane = (name) => panes().find((p) => p.dataset.pane === name) || null;
+  const focusableIn = (node) => node?.querySelector(
+    '[autofocus], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+  ) || null;
+
+  const syncBackdrop = (mode) => {
+    if (!backdropEl) return;
+    const dimmed = mode !== initial && mode !== 'full';
+    backdropEl.dataset.dimmed = String(dimmed);
+  };
+
+  const applyMode = (nextMode, { focus = false, notify = true } = {}) => {
+    const targetPane = findPane(nextMode);
+    if (!targetPane) return false;
+    const prev = current;
+    const closing = nextMode === initial && prev !== initial;
+    seq += 1;
+    current = nextMode;
+    el.dataset.mode = nextMode;
+    el.dataset.open = String(nextMode !== initial);
+    el.dataset.closing = String(closing);
+    syncBackdrop(nextMode);
+
+    const prevHadFocus = el.contains(document.activeElement);
+    for (const p of panes()) {
+      const on = p === targetPane;
+      p.dataset.active = String(on);
+      p.inert = !on;
+      if (on) p.hidden = false;
+    }
+
+    if (focus || prevHadFocus) {
+      const nextFocus = nextMode === initial
+        ? (fabBtn && targetPane.contains(fabBtn) ? fabBtn : focusableIn(targetPane))
+        : (focusableIn(targetPane) || surface);
+      if (nextFocus) {
+        if (nextFocus === surface && !surface.hasAttribute('tabindex')) surface.tabIndex = -1;
+        nextFocus.focus({ preventScroll: true });
+      }
+    }
+
+    if (notify && prev !== nextMode) {
+      onMode?.(nextMode, prev);
+      if (closing) onDismiss?.(prev);
+    }
+    return true;
+  };
+
+  const go = (nextMode, opts = {}) => {
+    if (destroyed) return false;
+    return applyMode(nextMode, { focus: opts.focus !== false, notify: true });
+  };
+
+  const close = ({ restoreFocus = true } = {}) => {
+    if (destroyed) return false;
+    if (current === initial) return false;
+    return applyMode(initial, { focus: restoreFocus, notify: true });
+  };
+
+  const setStep = (index) => {
+    if (destroyed) return;
+    const bars = el.querySelectorAll('.ds-morph-tray__steps');
+    bars.forEach((bar) => {
+      const dots = [...bar.children];
+      if (dots.length === 0) return;
+      const clamped = Math.max(0, Math.min(dots.length - 1, Number(index) || 0));
+      dots.forEach((dot, i) => { dot.dataset.active = String(i === clamped); });
+      bar.setAttribute('aria-label', `Step ${clamped + 1} of ${dots.length}`);
+    });
+  };
+
+  const setCta = (label, { disabled, busy, target } = {}) => {
+    if (destroyed) return;
+    const activePane = findPane(current);
+    const btn = target
+      || activePane?.querySelector('.ds-morph-tray__cta')
+      || el.querySelector('.ds-morph-tray__cta');
+    if (!btn) return;
+    if (label !== undefined) {
+      const span = btn.querySelector('.ds-blur-swap') || btn;
+      swapText(span, String(label));
+    }
+    if (disabled !== undefined) btn.disabled = Boolean(disabled);
+    if (busy !== undefined) btn.setAttribute('aria-busy', String(Boolean(busy)));
+  };
+
+  const handoff = (fromEl, toEl, { duration = 420 } = {}) => {
+    if (destroyed) return Promise.resolve(false);
+    // Cancel prior in-flight clones before measuring rects/opacity so toEl is never stuck at opacity: 0.
+    for (const f of [...activeFlights]) f.cancel();
+    activeFlights.clear();
+
+    const fromRect = fromEl?.getBoundingClientRect?.();
+    const toRect = toEl?.getBoundingClientRect?.();
+    const shouldFly = !reduce()
+      && fromEl && toEl && fromRect && toRect
+      && fromRect.width > 0 && fromRect.height > 0 && toRect.width > 0 && toRect.height > 0
+      && typeof document !== 'undefined' && typeof fromEl.cloneNode === 'function';
+
+    if (!shouldFly) {
+      close({ restoreFocus: true });
+      return Promise.resolve(!destroyed);
+    }
+
+    const clone = fromEl.cloneNode(true);
+    clone.removeAttribute?.('id');
+    clone.classList.add('ds-morph-tray__fly');
+    clone.setAttribute('aria-hidden', 'true');
+    const cs = getComputedStyle(fromEl);
+    clone.style.left = `${fromRect.left}px`;
+    clone.style.top = `${fromRect.top}px`;
+    clone.style.width = `${fromRect.width}px`;
+    clone.style.height = `${fromRect.height}px`;
+    clone.style.borderRadius = cs.borderRadius;
+    clone.style.background = cs.background;
+    clone.style.color = cs.color;
+    clone.style.font = cs.font;
+    clone.style.display = cs.display;
+    clone.style.alignItems = cs.alignItems;
+    clone.style.justifyContent = cs.justifyContent;
+    clone.style.placeItems = cs.placeItems;
+
+    close({ restoreFocus: true });
+    if (destroyed) return Promise.resolve(false);
+    const runSeq = seq;
+
+    const prevOpacity = toEl.style.opacity;
+    toEl.style.opacity = '0';
+    document.body.append(clone);
+
+    const dx = (toRect.left + toRect.width / 2) - (fromRect.left + fromRect.width / 2);
+    const dy = (toRect.top + toRect.height / 2) - (fromRect.top + fromRect.height / 2);
+    const sx = toRect.width / fromRect.width;
+    const sy = toRect.height / fromRect.height;
+    const easing = springEase('standard');
+    const scale = msVar(el, '--motion-scale', 1);
+    const flightMs = Math.max(120, Math.round(duration * scale));
+
+    const finish = () => {
+      activeFlights.delete(flight);
+      clone.remove();
+      if (toEl.isConnected) toEl.style.opacity = prevOpacity;
+    };
+    let anim = null;
+    let cancelled = false;
+    const flight = {
+      cancel: () => {
+        cancelled = true;
+        try { anim?.cancel?.(); } catch { /* ignore */ }
+        finish();
+      },
+    };
+    activeFlights.add(flight);
+
+    if (typeof clone.animate !== 'function') {
+      finish();
+      return Promise.resolve(!cancelled && !destroyed && seq === runSeq);
+    }
+    try {
+      anim = clone.animate(
+        [
+          { transform: 'translate(0, 0) scale(1, 1)' },
+          { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})` },
+        ],
+        { duration: flightMs, easing, fill: 'forwards' },
+      );
+    } catch {
+      finish();
+      return Promise.resolve(false);
+    }
+    return anim.finished.catch(() => {}).then(() => {
+      if (activeFlights.has(flight)) finish();
+      return !cancelled && !destroyed && seq === runSeq;
+    });
+  };
+
+  const onClick = (e) => {
+    if (destroyed) return;
+    if (scrim && e.target === scrim) { close({ restoreFocus: true }); return; }
+    const closeBtn = e.target.closest('[data-ds-tray-close]');
+    if (closeBtn && el.contains(closeBtn)) { close({ restoreFocus: true }); return; }
+    const goBtn = e.target.closest('[data-ds-tray-go]');
+    if (goBtn && el.contains(goBtn)) { go(goBtn.dataset.dsTrayGo); }
+  };
+
+  const onKeydown = (e) => {
+    if (!destroyed && !e.isComposing && e.keyCode !== 229 && e.key === 'Escape' && current !== initial) {
+      e.preventDefault();
+      close({ restoreFocus: true });
+    }
+  };
+
+  const destroy = registerAgentViz(el, 'morphTray', () => {
+    if (destroyed) return;
+    destroyed = true;
+    el.removeEventListener('click', onClick);
+    el.removeEventListener('keydown', onKeydown);
+    for (const f of [...activeFlights]) f.cancel();
+    activeFlights.clear();
+    el.querySelectorAll('.ds-morph-tray__cta, .ds-morph-tray__cta .ds-blur-swap').forEach(cancelSwapOn);
+    if (backdropEl) backdropEl.dataset.dimmed = 'false';
+  });
+
+  el.addEventListener('click', onClick);
+  el.addEventListener('keydown', onKeydown);
+  applyMode(initial, { focus: false, notify: false });
+  return {
+    go,
+    close,
+    setStep,
+    setCta,
+    handoff,
+    mode: () => current,
+    destroy,
+  };
+}
+
+// ---------- Slide-to-confirm & Top async pill (Ref-16) ----------
+
+/**
+ * Wires a `.ds-slide-confirm` 1:1 tactile slide-to-confirm capsule (Ref-16).
+ * Supports pointer drag with spring snap-back below threshold, keyboard Enter/Space confirmation (IME-safe),
+ * direct tap activation under prefers-reduced-motion, async onConfirm resolution/error recovery, and clean re-init/destroy.
+ */
+export function slideConfirm(root, {
+  threshold = 0.72,
+  idleLabel,
+  busyLabel = 'Submitting…',
+  doneLabel = 'Done',
+  errorLabel = 'Failed, try again',
+  idleIcon = '→',
+  doneIcon = '✓',
+  errorIcon = '!',
+  resetDelay = 1600,
+  onConfirm,
+  onState,
+} = {}) {
+  const el = typeof root === 'string' ? document.querySelector(root) : root;
+  if (!el) return null;
+  const thumb = el.querySelector('.ds-slide-confirm__thumb');
+  const fill = el.querySelector('.ds-slide-confirm__fill');
+  const labelWrap = el.querySelector('.ds-slide-confirm__label');
+  const labelNode = labelWrap?.querySelector('.ds-blur-swap') || labelWrap;
+  if (!thumb) return null;
+
+  const baseIdleLabel = idleLabel ?? (labelNode?.textContent?.trim() || 'Slide to confirm');
+  const rawThreshold = Number(threshold);
+  const clampedThreshold = Math.max(0.1, Math.min(1, Number.isFinite(rawThreshold) ? rawThreshold : 0.72));
+  let state = 'idle';
+  let destroyed = false;
+  let dragging = false;
+  let pointerId = null;
+  let startX = 0;
+  let offset = 0;
+  let seq = 0;
+  let resetTimer = null;
+
+  const isInteractive = () => state === 'idle' || state === 'error';
+
+  const clearTimer = () => {
+    if (resetTimer !== null) {
+      clearTimeout(resetTimer);
+      resetTimer = null;
+    }
+  };
+
+  const releaseCapture = () => {
+    const id = pointerId;
+    pointerId = null;
+    try {
+      if (id !== null && thumb.hasPointerCapture?.(id)) {
+        thumb.releasePointerCapture(id);
+      }
+    } catch { /* ignore */ }
+  };
+
+  const maxTravel = () => Math.max(0, el.clientWidth - thumb.offsetWidth - 8);
+
+  const setTrack = (x, isDragging) => {
+    const travel = maxTravel();
+    const clamped = Math.max(0, Math.min(travel, x));
+    offset = clamped;
+    el.dataset.dragging = String(Boolean(isDragging));
+    thumb.style.transform = `translate(${clamped}px, -50%)`;
+    if (fill) {
+      fill.style.width = clamped > 0 ? `${Math.min(el.clientWidth, clamped + thumb.offsetWidth + 4)}px` : '0px';
+    }
+    if (labelWrap && isInteractive()) {
+      const progress = travel > 0 ? clamped / travel : 0;
+      labelWrap.style.opacity = String(Math.max(0.15, 1 - progress * 0.85));
+    }
+  };
+
+  const setLabel = (text) => {
+    if (!labelNode) return;
+    if (labelNode.classList?.contains('ds-blur-swap')) swapText(labelNode, String(text));
+    else {
+      cancelSwapOn(labelNode);
+      labelNode.textContent = String(text);
+    }
+  };
+
+  const setState = (next, { label, icon } = {}) => {
+    const prev = state;
+    state = next;
+    el.dataset.state = next;
+    const locked = next === 'busy' || next === 'done';
+    thumb.setAttribute('aria-disabled', String(locked));
+    el.setAttribute('aria-busy', String(next === 'busy'));
+    if (labelWrap) labelWrap.style.opacity = '1';
+    if (label !== undefined) setLabel(label);
+    if (icon !== undefined) thumb.textContent = icon;
+    if (prev !== next) onState?.(next, prev);
+  };
+
+  const reset = () => {
+    if (destroyed) return;
+    clearTimer();
+    seq += 1;
+    dragging = false;
+    releaseCapture();
+    setState('idle', { label: baseIdleLabel, icon: idleIcon });
+    setTrack(0, false);
+  };
+
+  const confirm = async () => {
+    if (destroyed || !isInteractive()) return false;
+    clearTimer();
+    const runSeq = ++seq;
+    dragging = false;
+    releaseCapture();
+    setTrack(maxTravel(), false);
+    setState('busy', { label: busyLabel, icon: '…' });
+
+    let ok = true;
+    try {
+      const res = await onConfirm?.();
+      if (res === false) ok = false;
+    } catch {
+      ok = false;
+    }
+    if (destroyed || seq !== runSeq) return false;
+
+    if (ok) {
+      setState('done', { label: doneLabel, icon: doneIcon });
+      if (resetDelay > 0) {
+        resetTimer = setTimeout(() => {
+          resetTimer = null;
+          if (!destroyed && seq === runSeq) reset();
+        }, resetDelay);
+      }
+      return true;
+    }
+
+    setState('error', { label: errorLabel, icon: errorIcon });
+    setTrack(0, false);
+    if (!reduce()) shake(el);
+    const errDelay = resetDelay > 0 ? resetDelay : 1600;
+    resetTimer = setTimeout(() => {
+      resetTimer = null;
+      if (!destroyed && seq === runSeq) reset();
+    }, errDelay);
+    return false;
+  };
+
+  const onPointerDown = (e) => {
+    if (destroyed || !isInteractive() || dragging) return;
+    if (e.button !== undefined && e.button !== 0) return;
+    if (reduce()) return; // Under Reduce Motion, click activates cleanly so pointer-out cancels.
+    dragging = true;
+    pointerId = e.pointerId;
+    startX = e.clientX;
+    offset = 0;
+    try { thumb.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
+    setTrack(0, true);
+  };
+
+  const onPointerMove = (e) => {
+    if (!dragging || destroyed || !isInteractive()) return;
+    if (pointerId !== null && e.pointerId !== pointerId) return;
+    setTrack(e.clientX - startX, true);
+  };
+
+  const finishDrag = (e, cancelled = false) => {
+    if (!dragging) return;
+    if (pointerId !== null && e.pointerId !== undefined && e.pointerId !== pointerId) return;
+    dragging = false;
+    releaseCapture();
+    if (destroyed || !isInteractive()) return;
+    const travel = maxTravel();
+    if (!cancelled && travel > 0 && offset >= travel * clampedThreshold) {
+      confirm();
+    } else {
+      setTrack(0, false);
+    }
+  };
+
+  const onPointerUp = (e) => finishDrag(e, false);
+  const onPointerCancel = (e) => finishDrag(e, true);
+
+  const onClick = (e) => {
+    if (destroyed || !isInteractive()) return;
+    // Allow direct click under Reduce Motion or synthetic assistive/keyboard activation (detail === 0).
+    if (reduce() || e.detail === 0) confirm();
+  };
+
+  const onKeydown = (e) => {
+    if (destroyed || !isInteractive()) return;
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      confirm();
+    }
+  };
+
+  const ro = typeof ResizeObserver === 'function'
+    ? new ResizeObserver(() => {
+      if (destroyed) return;
+      if (state === 'busy' || state === 'done') setTrack(maxTravel(), false);
+      else if (!dragging) setTrack(0, false);
+    })
+    : null;
+  ro?.observe(el);
+
+  const destroy = registerAgentViz(el, 'slideConfirm', () => {
+    if (destroyed) return;
+    destroyed = true;
+    clearTimer();
+    dragging = false;
+    releaseCapture();
+    ro?.disconnect();
+    thumb.removeEventListener('pointerdown', onPointerDown);
+    thumb.removeEventListener('pointermove', onPointerMove);
+    thumb.removeEventListener('pointerup', onPointerUp);
+    thumb.removeEventListener('pointercancel', onPointerCancel);
+    thumb.removeEventListener('lostpointercapture', onPointerCancel);
+    thumb.removeEventListener('click', onClick);
+    thumb.removeEventListener('keydown', onKeydown);
+    cancelSwapOn(labelNode);
+  });
+
+  thumb.addEventListener('pointerdown', onPointerDown);
+  thumb.addEventListener('pointermove', onPointerMove);
+  thumb.addEventListener('pointerup', onPointerUp);
+  thumb.addEventListener('pointercancel', onPointerCancel);
+  thumb.addEventListener('lostpointercapture', onPointerCancel);
+  thumb.addEventListener('click', onClick);
+  thumb.addEventListener('keydown', onKeydown);
+
+  el.dataset.state = 'idle';
+  el.dataset.dragging = 'false';
+  el.setAttribute('aria-busy', 'false');
+  thumb.disabled = false;
+  thumb.setAttribute('aria-disabled', 'false');
+  thumb.textContent = idleIcon;
+  setTrack(0, false);
+
+  return {
+    confirm,
+    reset,
+    state: () => state,
+    destroy,
+  };
+}
+
+/**
+ * Wires a `.ds-async-pill` top async status capsule (Ref-16): morphs in place from busy -> done/error with
+ * optional tabular-nums delta, hover/focus-paused auto-dismiss, generation-safe overlapping run(), and clean re-init.
+ */
+export function asyncPill(root, { onState } = {}) {
+  const el = typeof root === 'string' ? document.querySelector(root) : root;
+  if (!el) return null;
+  const textNode = el.querySelector('.ds-async-pill__text');
+  const deltaNode = el.querySelector('.ds-async-pill__delta');
+  if (!el.hasAttribute('role')) el.setAttribute('role', 'status');
+  if (!el.hasAttribute('aria-live')) el.setAttribute('aria-live', 'polite');
+
+  let state = 'idle';
+  let destroyed = false;
+  let seq = 0;
+  let timer = null;
+  let remainingMs = 0;
+  let timerStartedAt = 0;
+  let hovered = false;
+  let focused = false;
+
+  const clearTimer = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    remainingMs = 0;
+    timerStartedAt = 0;
+  };
+
+  const scheduleDismiss = (ms, runSeq) => {
+    clearTimer();
+    if (!(ms > 0)) return;
+    remainingMs = ms;
+    if (hovered || focused) return;
+    timerStartedAt = performance.now();
+    timer = setTimeout(() => {
+      timer = null;
+      remainingMs = 0;
+      if (!destroyed && seq === runSeq) dismiss();
+    }, ms);
+  };
+
+  const pauseTimer = () => {
+    if (timer === null) return;
+    const elapsed = Math.max(0, performance.now() - timerStartedAt);
+    remainingMs = Math.max(200, remainingMs - elapsed);
+    clearTimeout(timer);
+    timer = null;
+  };
+
+  const resumeTimer = () => {
+    if (destroyed || hovered || focused || timer !== null || remainingMs <= 0) return;
+    const runSeq = seq;
+    const ms = remainingMs;
+    timerStartedAt = performance.now();
+    timer = setTimeout(() => {
+      timer = null;
+      remainingMs = 0;
+      if (!destroyed && seq === runSeq) dismiss();
+    }, ms);
+  };
+
+  const setText = (text) => {
+    if (!textNode) return;
+    if (textNode.classList?.contains('ds-blur-swap') && state !== 'idle') {
+      swapText(textNode, String(text));
+    } else {
+      cancelSwapOn(textNode);
+      textNode.textContent = String(text);
+    }
+  };
+
+  const setDelta = (delta) => {
+    if (!deltaNode) return;
+    deltaNode.textContent = delta ? String(delta) : '';
+  };
+
+  const applyState = (next) => {
+    const prev = state;
+    state = next;
+    el.dataset.state = next;
+    el.setAttribute('aria-busy', String(next === 'busy'));
+    if (prev !== next) onState?.(next, prev);
+  };
+
+  const busy = (text) => {
+    if (destroyed) return 0;
+    clearTimer();
+    const runSeq = ++seq;
+    setText(text ?? 'Working…');
+    setDelta('');
+    applyState('busy');
+    return runSeq;
+  };
+
+  const done = (text, { delta = '', autoDismiss = 2400 } = {}) => {
+    if (destroyed) return 0;
+    clearTimer();
+    const runSeq = ++seq;
+    setText(text ?? 'Done');
+    setDelta(delta);
+    applyState('done');
+    scheduleDismiss(autoDismiss, runSeq);
+    return runSeq;
+  };
+
+  const error = (text, { autoDismiss = 3200 } = {}) => {
+    if (destroyed) return 0;
+    clearTimer();
+    const runSeq = ++seq;
+    setText(text ?? 'Action failed');
+    setDelta('');
+    applyState('error');
+    scheduleDismiss(autoDismiss, runSeq);
+    return runSeq;
+  };
+
+  const dismiss = () => {
+    if (destroyed) return;
+    clearTimer();
+    cancelSwapOn(textNode);
+    hovered = false;
+    focused = false;
+    seq += 1;
+    applyState('idle');
+  };
+
+  const run = async (busyText, taskFn, {
+    doneText = 'Done',
+    delta = '',
+    errorText = 'Action failed',
+    autoDismiss = 2400,
+  } = {}) => {
+    if (destroyed) return { ok: false };
+    const runSeq = busy(busyText);
+    try {
+      const value = await taskFn?.();
+      if (destroyed || seq !== runSeq) return { ok: false, stale: true };
+      const finalText = typeof doneText === 'function' ? doneText(value) : doneText;
+      const finalDelta = typeof delta === 'function' ? delta(value) : delta;
+      done(finalText, { delta: finalDelta, autoDismiss });
+      return { ok: true, value };
+    } catch (err) {
+      if (destroyed || seq !== runSeq) return { ok: false, stale: true };
+      const finalErr = typeof errorText === 'function' ? errorText(err) : errorText;
+      error(finalErr, { autoDismiss: autoDismiss > 0 ? Math.max(autoDismiss, 3000) : 0 });
+      return { ok: false, error: err };
+    }
+  };
+
+  const onEnter = () => { hovered = true; pauseTimer(); };
+  const onLeave = () => { hovered = false; resumeTimer(); };
+  const onFocusIn = () => { focused = true; pauseTimer(); };
+  const onFocusOut = (e) => {
+    if (e.relatedTarget instanceof Node && el.contains(e.relatedTarget)) return;
+    focused = false;
+    resumeTimer();
+  };
+
+  const destroy = registerAgentViz(el, 'asyncPill', () => {
+    if (destroyed) return;
+    destroyed = true;
+    clearTimer();
+    hovered = false;
+    focused = false;
+    el.removeEventListener('pointerenter', onEnter);
+    el.removeEventListener('pointerleave', onLeave);
+    el.removeEventListener('focusin', onFocusIn);
+    el.removeEventListener('focusout', onFocusOut);
+    cancelSwapOn(textNode);
+  });
+
+  el.addEventListener('pointerenter', onEnter);
+  el.addEventListener('pointerleave', onLeave);
+  el.addEventListener('focusin', onFocusIn);
+  el.addEventListener('focusout', onFocusOut);
+  el.dataset.state = 'idle';
+  el.setAttribute('aria-busy', 'false');
+
+  return {
+    busy,
+    done,
+    error,
+    run,
+    dismiss,
+    state: () => state,
+    destroy,
+  };
+}
+
+// ---------- Ref-17: velocity-preserving spring, two-layer autoHeight, Sonner toastStack, Vaul drawer, NumberFlow ----------
+
+const SPRING_TIER_DEFAULTS = {
+  quick: { duration: 270, bounce: 0 },
+  standard: { duration: 380, bounce: 0 },
+  pop: { duration: 450, bounce: 0.25 },
+  reveal: { duration: 600, bounce: 0 },
+};
+const SPRING_TRANSFORM_KEYS = ['x', 'y', 'scale', 'rotate'];
+const SPRING_DEFAULTS = { x: 0, y: 0, scale: 1, rotate: 0, opacity: 1 };
+const springStates = new WeakMap();
+
+function resolveSpringPhysics({ stiffness, damping, mass, duration, bounce, tier = 'standard' }) {
+  const motionScale = typeof document !== 'undefined'
+    ? Math.max(0.2, msVar(document.documentElement, '--motion-scale', 1))
+    : 1;
+  if (Number.isFinite(stiffness) || Number.isFinite(damping)) {
+    const k = Number.isFinite(stiffness) ? Math.max(1, stiffness) : 300;
+    const d = Number.isFinite(damping) ? Math.max(1, damping) : 2 * Math.sqrt(k);
+    return { stiffness: k, damping: d, mass: Number.isFinite(mass) ? Math.max(0.1, mass) : 1, timeScale: motionScale };
+  }
+  const preset = SPRING_TIER_DEFAULTS[tier] || SPRING_TIER_DEFAULTS.standard;
+  const rawDurMs = Number.isFinite(duration)
+    ? duration
+    : (typeof document !== 'undefined'
+      ? msVar(document.documentElement, `--motion-spring-${tier}-duration`, preset.duration)
+      : preset.duration);
+  const rawBounce = Number.isFinite(bounce)
+    ? bounce
+    : (typeof document !== 'undefined'
+      ? msVar(document.documentElement, `--motion-spring-${tier}-bounce`, preset.bounce)
+      : preset.bounce);
+  const durSec = Math.max(0.08, (rawDurMs * motionScale) / 1000);
+  const b = Math.max(-0.5, Math.min(0.85, rawBounce));
+  // Matches scripts/lib/tokens.mjs SwiftUI spring formula so stiffness/damping never triggers motion-dom's velocity-dropping duration mode.
+  const k = (2 * Math.PI / durSec) ** 2;
+  const d = 2 * (1 - b) * Math.sqrt(k);
+  return { stiffness: k, damping: d, mass: 1, timeScale: 1 };
+}
+
+function buildSpringTransform(vals) {
+  const parts = [];
+  if (vals.x !== 0 || vals.y !== 0) parts.push(`translate3d(${vals.x.toFixed(2)}px, ${vals.y.toFixed(2)}px, 0)`);
+  if (vals.scale !== 1) parts.push(`scale(${vals.scale.toFixed(4)})`);
+  if (vals.rotate !== 0) parts.push(`rotate(${vals.rotate.toFixed(2)}deg)`);
+  return parts.length ? parts.join(' ') : 'none';
+}
+
+function sampleSpringChannel(entry, elapsedMs) {
+  const scaledT = elapsedMs / entry.timeScale;
+  const snap = entry.gen.next(scaledT);
+  const done = Boolean(snap.done);
+  const value = done ? entry.target : Number(snap.value);
+  const velocity = done
+    ? 0
+    : (typeof entry.gen.velocity === 'function' ? Number(entry.gen.velocity(scaledT)) / entry.timeScale : 0);
+  return { value, velocity, done };
+}
+
+function measureSpringSettleMs(gen, timeScale) {
+  let t = 0;
+  while (t < 2000) {
+    const snap = gen.next(t / timeScale);
+    if (snap.done) break;
+    t += 16;
+  }
+  return Math.min(2000, Math.max(60, t));
+}
+
+function springElapsedMs(run) {
+  const raw = run?.anim?.currentTime;
+  if (raw != null) {
+    const n = Number(raw);
+    if (Number.isFinite(n)) return Math.max(0, n);
+  }
+  return Math.max(0, performance.now() - run.startTime);
+}
+
+/**
+ * Interruptible velocity-preserving spring powered by the vendored MIT `motion-dom` analytical spring solver.
+ * Animates multi-axis transform channels (`x`, `y`, `scale`, `rotate`) in one compositor-thread WAAPI animation
+ * and `opacity` independently. Mid-flight interruptions sample live compositor `currentTime` + analytical velocity
+ * and preserve momentum smoothly without jumping backward or cancelling untouched channels.
+ */
+export function spring(el, targetProps = {}, { stiffness, damping, mass, duration, bounce, tier = 'standard', velocity, onComplete } = {}) {
+  const targetEl = typeof el === 'string' ? document.querySelector(el) : el;
+  if (!targetEl) {
+    return { finished: Promise.resolve(false), cancel() {}, value: () => ({ ...SPRING_DEFAULTS }) };
+  }
+  const kernel = motionKernel();
+  let st = springStates.get(targetEl);
+  if (!st) {
+    st = {
+      values: { ...SPRING_DEFAULTS },
+      transformRun: null,
+      opacityRun: null,
+      reducedFadeAnim: null,
+      seq: 0,
+    };
+    springStates.set(targetEl, st);
+  }
+  const runSeq = ++st.seq;
+  const velOverrides = typeof velocity === 'number' ? null : (velocity && typeof velocity === 'object' ? velocity : null);
+  const scalarVel = typeof velocity === 'number' ? velocity : null;
+
+  const nextTargets = {};
+  for (const k of [...SPRING_TRANSFORM_KEYS, 'opacity']) {
+    if (Number.isFinite(targetProps[k])) nextTargets[k] = Number(targetProps[k]);
+  }
+  const transformRequested = SPRING_TRANSFORM_KEYS.filter((k) => k in nextTargets);
+  const opacityRequested = 'opacity' in nextTargets;
+
+  // Only sample and cancel the channel group actually being updated, preserving untouched active channels & targets.
+  const liveVel = { x: 0, y: 0, scale: 0, rotate: 0, opacity: 0 };
+  const inheritedTransformTargets = {};
+  if (transformRequested.length && st.transformRun) {
+    const run = st.transformRun;
+    const elapsed = springElapsedMs(run);
+    for (const [k, entry] of run.gens) {
+      const s = sampleSpringChannel(entry, elapsed);
+      st.values[k] = s.value;
+      liveVel[k] = s.velocity;
+      if (!s.done && !(k in nextTargets)) inheritedTransformTargets[k] = entry.target;
+    }
+    try { run.anim?.cancel(); } catch { /* ignore */ }
+    st.transformRun = null;
+  }
+  if (opacityRequested) {
+    if (st.reducedFadeAnim) {
+      try { st.reducedFadeAnim.cancel(); } catch { /* ignore */ }
+      st.reducedFadeAnim = null;
+    }
+    if (st.opacityRun) {
+      const run = st.opacityRun;
+      const elapsed = springElapsedMs(run);
+      const s = sampleSpringChannel(run.entry, elapsed);
+      st.values.opacity = s.value;
+      liveVel.opacity = s.velocity;
+      try { run.anim?.cancel(); } catch { /* ignore */ }
+      st.opacityRun = null;
+    }
+  }
+
+  const commitFinal = () => {
+    if (transformRequested.length) {
+      for (const k of Object.keys(inheritedTransformTargets)) st.values[k] = inheritedTransformTargets[k];
+      for (const k of transformRequested) st.values[k] = nextTargets[k];
+      targetEl.style.transform = buildSpringTransform(st.values);
+    }
+    if (opacityRequested) {
+      st.values.opacity = Math.max(0, Math.min(1, nextTargets.opacity));
+      targetEl.style.opacity = String(st.values.opacity);
+    }
+  };
+
+  if (reduce() || typeof targetEl.animate !== 'function' || typeof kernel.spring !== 'function') {
+    const prevOpacity = st.values.opacity;
+    commitFinal();
+    if (reduce() && opacityRequested && typeof targetEl.animate === 'function' && Math.abs(st.values.opacity - prevOpacity) > 0.001) {
+      const fadeAnim = targetEl.animate(
+        [{ opacity: prevOpacity }, { opacity: st.values.opacity }],
+        { duration: Math.min(120, msVar(targetEl, '--ds-fade', 120)), easing: 'ease-out' },
+      );
+      st.reducedFadeAnim = fadeAnim;
+      const finished = fadeAnim.finished.then(() => {
+        const active = st.reducedFadeAnim === fadeAnim;
+        if (active) st.reducedFadeAnim = null;
+        if (active) onComplete?.();
+        return active;
+      }, () => false);
+      return {
+        finished,
+        cancel: () => {
+          if (st.reducedFadeAnim === fadeAnim) st.reducedFadeAnim = null;
+          try { fadeAnim.cancel(); } catch { /* ignore */ }
+        },
+        value: () => ({ ...st.values }),
+      };
+    }
+    onComplete?.();
+    return { finished: Promise.resolve(true), cancel() {}, value: () => ({ ...st.values }) };
+  }
+
+  const phys = resolveSpringPhysics({ stiffness, damping, mass, duration, bounce, tier });
+  const promises = [];
+  const activeAnims = [];
+  let cancelled = false;
+
+  // Build unified multi-axis transform WAAPI keyframes only when transform channels are requested.
+  const activeTransformKeys = transformRequested.length
+    ? SPRING_TRANSFORM_KEYS.filter((k) => k in nextTargets || k in inheritedTransformTargets || Math.abs(liveVel[k]) > 0.5)
+    : [];
+  if (activeTransformKeys.length) {
+    const gens = new Map();
+    let maxT = 0;
+    for (const k of activeTransformKeys) {
+      const from = st.values[k];
+      const to = k in nextTargets ? nextTargets[k] : (k in inheritedTransformTargets ? inheritedTransformTargets[k] : from);
+      const v0 = velOverrides && Number.isFinite(velOverrides[k])
+        ? velOverrides[k]
+        : (scalarVel !== null && k in nextTargets ? scalarVel : liveVel[k]);
+      const isScale = k === 'scale';
+      const gen = kernel.spring({
+        keyframes: [from, to],
+        stiffness: phys.stiffness,
+        damping: phys.damping,
+        mass: phys.mass,
+        velocity: v0 * phys.timeScale,
+        restDelta: isScale ? 0.0005 : 0.05,
+        restSpeed: isScale ? 0.005 : 0.5,
+      });
+      gens.set(k, { gen, target: to, timeScale: phys.timeScale });
+      maxT = Math.max(maxT, measureSpringSettleMs(gen, phys.timeScale));
+    }
+    const steps = Math.max(24, Math.min(60, Math.ceil(maxT / 16)));
+    const frames = [];
+    for (let i = 0; i <= steps; i += 1) {
+      const t = (i / steps) * maxT;
+      const frameVals = { ...st.values };
+      for (const [k, entry] of gens) {
+        frameVals[k] = i === steps ? entry.target : sampleSpringChannel(entry, t).value;
+      }
+      frames.push({ transform: buildSpringTransform(frameVals) });
+    }
+    const anim = targetEl.animate(frames, { duration: maxT, easing: 'linear' });
+    const runObj = { gens, anim, startTime: performance.now(), duration: maxT };
+    st.transformRun = runObj;
+    activeAnims.push(anim);
+    promises.push(anim.finished.then(() => {
+      if (cancelled || st.transformRun !== runObj) return false;
+      for (const [k, entry] of gens) st.values[k] = entry.target;
+      targetEl.style.transform = buildSpringTransform(st.values);
+      st.transformRun = null;
+      return true;
+    }, () => false));
+  }
+
+  // Independent opacity channel so opacity never collides with transform keyframes.
+  if (opacityRequested) {
+    const from = st.values.opacity;
+    const to = Math.max(0, Math.min(1, nextTargets.opacity));
+    const v0 = velOverrides && Number.isFinite(velOverrides.opacity)
+      ? velOverrides.opacity
+      : (scalarVel !== null && !transformRequested.length ? scalarVel : liveVel.opacity);
+    const gen = kernel.spring({
+      keyframes: [from, to],
+      stiffness: phys.stiffness,
+      damping: phys.damping,
+      mass: phys.mass,
+      velocity: v0 * phys.timeScale,
+      restDelta: 0.001,
+      restSpeed: 0.01,
+    });
+    const entry = { gen, target: to, timeScale: phys.timeScale };
+    const maxT = measureSpringSettleMs(gen, phys.timeScale);
+    const steps = Math.max(16, Math.min(48, Math.ceil(maxT / 16)));
+    const frames = [];
+    for (let i = 0; i <= steps; i += 1) {
+      const t = (i / steps) * maxT;
+      const val = i === steps ? to : Math.max(0, Math.min(1, sampleSpringChannel(entry, t).value));
+      frames.push({ opacity: val });
+    }
+    const anim = targetEl.animate(frames, { duration: maxT, easing: 'linear' });
+    const runObj = { entry, anim, startTime: performance.now(), duration: maxT };
+    st.opacityRun = runObj;
+    activeAnims.push(anim);
+    promises.push(anim.finished.then(() => {
+      if (cancelled || st.opacityRun !== runObj) return false;
+      st.values.opacity = to;
+      targetEl.style.opacity = String(to);
+      st.opacityRun = null;
+      return true;
+    }, () => false));
+  }
+
+  const finished = promises.length
+    ? Promise.all(promises).then((res) => {
+      const ok = !cancelled && res.every(Boolean);
+      if (ok) onComplete?.();
+      return ok;
+    })
+    : Promise.resolve(true);
+
+  const cancel = () => {
+    if (cancelled) return;
+    cancelled = true;
+    if (st.transformRun && activeAnims.includes(st.transformRun.anim)) {
+      const run = st.transformRun;
+      const elapsed = springElapsedMs(run);
+      for (const [k, entry] of run.gens) st.values[k] = sampleSpringChannel(entry, elapsed).value;
+      targetEl.style.transform = buildSpringTransform(st.values);
+      st.transformRun = null;
+    }
+    if (st.opacityRun && activeAnims.includes(st.opacityRun.anim)) {
+      const run = st.opacityRun;
+      const elapsed = springElapsedMs(run);
+      st.values.opacity = Math.max(0, Math.min(1, sampleSpringChannel(run.entry, elapsed).value));
+      targetEl.style.opacity = String(st.values.opacity);
+      st.opacityRun = null;
+    }
+    for (const a of activeAnims) { try { a.cancel(); } catch { /* ignore */ } }
+  };
+
+  const value = () => {
+    const out = { ...st.values };
+    if (st.transformRun) {
+      const run = st.transformRun;
+      const elapsed = springElapsedMs(run);
+      for (const [k, entry] of run.gens) out[k] = sampleSpringChannel(entry, elapsed).value;
+    }
+    if (st.opacityRun) {
+      const run = st.opacityRun;
+      const elapsed = springElapsedMs(run);
+      out.opacity = Math.max(0, Math.min(1, sampleSpringChannel(run.entry, elapsed).value));
+    }
+    return out;
+  };
+
+  return { finished, cancel, value };
+}
+
+/**
+ * Smooth auto-height container using a strict two-layer DOM contract: `root` is the outer clipping/height wrapper,
+ * while ResizeObserver ONLY observes the inner natural-flow content element (`content` option, `:scope > [data-ds-auto-height-content]`,
+ * or `root.firstElementChild` — never `root` itself) so animating height never triggers a ResizeObserver feedback loop.
+ */
+export function autoHeight(root, { content, duration, easing, clip = true } = {}) {
+  const el = typeof root === 'string' ? document.querySelector(root) : root;
+  if (!el) return null;
+  const inner = content || el.querySelector(':scope > [data-ds-auto-height-content]') || el.firstElementChild;
+  if (!inner || inner === el || typeof ResizeObserver === 'undefined') {
+    return { measure: () => el.getBoundingClientRect?.().height || 0, destroy() {} };
+  }
+
+  let destroyed = false;
+  let initialized = false;
+  let lastHeight = 0;
+  let activeAnim = null;
+  let animSeq = 0;
+  let savedOverflow = null;
+
+  const extraVerticalBox = () => {
+    if (typeof getComputedStyle !== 'function') return { isBorderBox: false, extra: 0 };
+    const cs = getComputedStyle(el);
+    const extra = (parseFloat(cs.paddingTop) || 0)
+      + (parseFloat(cs.paddingBottom) || 0)
+      + (parseFloat(cs.borderTopWidth) || 0)
+      + (parseFloat(cs.borderBottomWidth) || 0);
+    return { isBorderBox: cs.boxSizing === 'border-box', extra };
+  };
+
+  const measureTarget = () => {
+    const { isBorderBox, extra } = extraVerticalBox();
+    return inner.getBoundingClientRect().height + (isBorderBox ? extra : 0);
+  };
+
+  const measureCurrentElHeight = () => {
+    const { isBorderBox, extra } = extraVerticalBox();
+    const h = el.getBoundingClientRect().height;
+    return isBorderBox ? h : Math.max(0, h - extra);
+  };
+
+  const restoreStyles = () => {
+    el.style.height = '';
+    if (savedOverflow !== null) {
+      el.style.overflow = savedOverflow;
+      savedOverflow = null;
+    }
+  };
+
+  const ro = new ResizeObserver(() => {
+    if (destroyed) return;
+    // Hidden element (display: none): reset baseline so showing again never triggers a spurious 0 -> H animation.
+    if (typeof inner.getClientRects === 'function' && inner.getClientRects().length === 0) {
+      if (activeAnim) {
+        try { activeAnim.cancel(); } catch { /* ignore */ }
+        activeAnim = null;
+      }
+      restoreStyles();
+      initialized = false;
+      lastHeight = 0;
+      return;
+    }
+    const toH = measureTarget();
+    if (!initialized) {
+      initialized = true;
+      lastHeight = toH;
+      return;
+    }
+    if (Math.abs(toH - lastHeight) < 1) return;
+    // When idle (height: auto), layout has already grown to toH before RO fires, so start from lastHeight;
+    // when interrupting an in-flight animation, capture the live animated height in the matching box-sizing model.
+    const fromH = activeAnim ? measureCurrentElHeight() : lastHeight;
+    lastHeight = toH;
+    if (activeAnim) {
+      try { activeAnim.cancel(); } catch { /* ignore */ }
+      activeAnim = null;
+    }
+    if (reduce() || typeof el.animate !== 'function' || Math.abs(toH - fromH) < 1) {
+      restoreStyles();
+      return;
+    }
+    const seq = ++animSeq;
+    if (clip && savedOverflow === null) {
+      savedOverflow = el.style.overflow;
+      el.style.overflow = 'hidden';
+    }
+    const dur = duration ?? msVar(el, '--ds-standard', 510);
+    const ease = easing ?? springEase('standard');
+    const anim = el.animate(
+      [{ height: `${fromH.toFixed(2)}px` }, { height: `${toH.toFixed(2)}px` }],
+      { duration: dur, easing: ease },
+    );
+    activeAnim = anim;
+    anim.finished.then(() => {
+      if (destroyed || animSeq !== seq) return;
+      activeAnim = null;
+      restoreStyles();
+    }, () => {
+      if (destroyed || animSeq !== seq) return;
+      activeAnim = null;
+      restoreStyles();
+    });
+  });
+
+  ro.observe(inner);
+
+  const destroy = registerAgentViz(el, 'autoHeight', () => {
+    if (destroyed) return;
+    destroyed = true;
+    ro.disconnect();
+    if (activeAnim) {
+      try { activeAnim.cancel(); } catch { /* ignore */ }
+      activeAnim = null;
+    }
+    restoreStyles();
+  });
+
+  return {
+    measure: measureTarget,
+    destroy,
+  };
+}
+
+let sharedToastStack = null;
+function getDefaultToastStack() {
+  if (!sharedToastStack || !sharedToastStack.el?.isConnected) {
+    sharedToastStack = toastStack();
+  }
+  return sharedToastStack;
+}
+
+/**
+ * Sonner-style Top-Layer stacked depth toast controller (`popover="manual"` with Safari 16 `data-open` fallback).
+ * Keeps up to `maxVisible` toasts cascaded at the bottom; hovering or focusing expands every visible card by its
+ * measured height and pauses auto-dismiss timers; directed downward swipe (`dy >= 48` or `dy >= 12 && vel > 0.11`)
+ * dismisses smoothly while upward pulls rubber-band back.
+ */
+export function toastStack({ maxVisible = 3, gap = 10, duration = 4500 } = {}) {
+  const stackEl = document.createElement('div');
+  stackEl.className = 'ds-toast-stack';
+  stackEl.setAttribute('role', 'region');
+  stackEl.setAttribute('aria-label', 'Notifications');
+  if ('popover' in HTMLElement.prototype) stackEl.popover = 'manual';
+  document.body.append(stackEl);
+
+  let seq = 0;
+  let items = [];
+  let expanded = false;
+  let hovered = false;
+  let destroyed = false;
+  let popShown = false;
+  let leavingCount = 0;
+  let focusBack = null;
+
+  const pauseAll = () => {
+    const now = performance.now();
+    for (const item of items) {
+      if (!item.timer) continue;
+      clearTimeout(item.timer);
+      item.timer = 0;
+      item.left = Math.max(0, item.left - (now - item.started));
+    }
+  };
+
+  const resumeAll = () => {
+    if (expanded || destroyed) return;
+    const now = performance.now();
+    for (const item of items) {
+      if (item.leaving || item.timer || item.duration <= 0) continue;
+      item.started = now;
+      item.timer = setTimeout(() => dismiss(item.id, 'timeout'), Math.max(item.left, 1200));
+    }
+  };
+
+  const syncPopover = () => {
+    if (items.length || leavingCount > 0) {
+      if (!stackEl.hasAttribute('data-open')) {
+        stackEl.setAttribute('data-open', '');
+        if (typeof stackEl.showPopover === 'function') {
+          try { stackEl.showPopover(); popShown = true; } catch { popShown = false; }
+        }
+      }
+    } else if (stackEl.hasAttribute('data-open') || popShown) {
+      if (typeof stackEl.hidePopover === 'function' && (popShown || isPopoverOpen(stackEl))) {
+        try { stackEl.hidePopover(); } catch { /* ignore */ }
+      }
+      popShown = false;
+      hovered = false;
+      expanded = false;
+      stackEl.removeAttribute('data-open');
+    }
+  };
+
+  const layout = () => {
+    if (destroyed) return;
+    syncPopover();
+    stackEl.dataset.expanded = String(expanded);
+    let accY = 0;
+    items.forEach((item, idx) => {
+      const visible = idx < maxVisible;
+      item.el.dataset.index = String(idx);
+      item.el.dataset.visible = String(visible);
+      item.el.dataset.behind = String(idx > 0);
+      item.el.style.zIndex = String(items.length - idx);
+      if (!visible) {
+        item.el.style.setProperty('--stack-y', `${-10 * maxVisible}px`);
+        item.el.style.setProperty('--stack-scale', String(Math.max(0.8, 1 - 0.05 * maxVisible)));
+        item.el.style.setProperty('--stack-opacity', '0');
+        return;
+      }
+      if (expanded) {
+        item.el.style.setProperty('--stack-y', `${-accY}px`);
+        item.el.style.setProperty('--stack-scale', '1');
+        item.el.style.setProperty('--stack-opacity', '1');
+        accY += (item.el.offsetHeight || 48) + gap;
+      } else {
+        item.el.style.setProperty('--stack-y', `${-10 * idx}px`);
+        item.el.style.setProperty('--stack-scale', String(Math.max(0.85, 1 - 0.05 * idx)));
+        item.el.style.setProperty('--stack-opacity', String(Math.max(0.55, 1 - 0.14 * idx)));
+      }
+    });
+    const totalH = expanded && accY > 0 ? Math.max(0, accY - gap) : 0;
+    stackEl.style.setProperty('--stack-height', `${totalH}px`);
+  };
+
+  const setExpanded = (next) => {
+    if (destroyed || expanded === next) return;
+    expanded = next;
+    if (expanded) pauseAll();
+    else resumeAll();
+    layout();
+  };
+
+  const onEnter = () => { hovered = true; setExpanded(true); };
+  const onLeave = () => {
+    hovered = false;
+    if (!stackEl.contains(document.activeElement)) setExpanded(false);
+  };
+  const onFocusIn = (e) => {
+    if (e.relatedTarget && !stackEl.contains(e.relatedTarget)) focusBack = e.relatedTarget;
+    setExpanded(true);
+  };
+  const onFocusOut = (e) => {
+    if (!stackEl.contains(e.relatedTarget) && !hovered) setExpanded(false);
+  };
+  stackEl.addEventListener('pointerenter', onEnter);
+  stackEl.addEventListener('pointerleave', onLeave);
+  stackEl.addEventListener('focusin', onFocusIn);
+  stackEl.addEventListener('focusout', onFocusOut);
+
+  const removeItemNode = (item) => {
+    if (item._removed) return;
+    item._removed = true;
+    item.el.remove();
+    if (item.leaving) {
+      leavingCount = Math.max(0, leavingCount - 1);
+      if (!destroyed) syncPopover();
+    }
+  };
+
+  const dismiss = (id, reason = 'dismiss') => {
+    const idx = items.findIndex((x) => x.id === id);
+    if (idx < 0) return false;
+    const [item] = items.splice(idx, 1);
+    if (item.timer) { clearTimeout(item.timer); item.timer = 0; }
+    const hadFocus = item.el.contains(document.activeElement);
+    item.leaving = true;
+    leavingCount += 1;
+    item.el.dataset.leaving = 'true';
+    if (!items.length) {
+      expanded = false;
+      hovered = false;
+    }
+    layout();
+    if (hadFocus) {
+      const nextBtn = items[0]?.el.querySelector('button, [href], [tabindex]');
+      if (nextBtn) nextBtn.focus({ preventScroll: true });
+      else if (focusBack?.isConnected) focusBack.focus({ preventScroll: true });
+    }
+    try {
+      if (typeof item.onDismiss === 'function') item.onDismiss(reason);
+    } finally {
+      if (reduce()) {
+        removeItemNode(item);
+      } else {
+        settle(item.el, msVar(item.el, '--ds-standard-exit', 260)).then(() => removeItemNode(item));
+      }
+    }
+    return true;
+  };
+
+  const wireItemDrag = (item) => {
+    let y0 = null, dy = 0, pid = null;
+    const samples = [];
+    item.el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || e.target.closest('button, a')) return;
+      y0 = e.clientY;
+      dy = 0;
+      pid = e.pointerId;
+      samples.length = 0;
+      pushPointerSample(samples, 0, e.timeStamp);
+      item.el.dataset.dragging = 'true';
+      try { item.el.setPointerCapture(pid); } catch { /* ignore */ }
+    });
+    item.el.addEventListener('pointermove', (e) => {
+      if (y0 === null || e.pointerId !== pid) return;
+      const d = e.clientY - y0;
+      pushPointerSample(samples, d, e.timeStamp);
+      dy = d >= 0 ? d : -18 * Math.log1p(-d / 18);
+      item.el.style.setProperty('--drag-y', `${dy.toFixed(2)}px`);
+    });
+    const up = (e) => {
+      if (y0 === null || e.pointerId !== pid) return;
+      const rawD = e.clientY - y0;
+      const velY = recentPointerVelocity(samples, rawD, e.timeStamp);
+      y0 = null;
+      item.el.removeAttribute('data-dragging');
+      if (e.type === 'pointerup' && (rawD >= 48 || (rawD >= 12 && velY > 0.11))) {
+        dismiss(item.id, 'swipe');
+      } else {
+        item.el.style.setProperty('--drag-y', '0px');
+      }
+    };
+    item.el.addEventListener('pointerup', up);
+    item.el.addEventListener('pointercancel', up);
+  };
+
+  const push = (message, { action, symbol, duration: itemDur, onDismiss } = {}) => {
+    if (destroyed) return 0;
+    const id = ++seq;
+    const el = document.createElement('div');
+    el.className = 'ds-toast-stack__item';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+    if (!reduce()) el.dataset.entering = 'true';
+    if (symbol instanceof Node) el.append(symbol.cloneNode(true));
+    const msg = document.createElement('span');
+    msg.className = 'ds-toast-stack__msg';
+    msg.textContent = String(message ?? '');
+    el.append(msg);
+    const dur = itemDur ?? (action ? Math.max(5000, duration) : duration);
+    const item = {
+      id,
+      el,
+      duration: dur,
+      left: dur,
+      started: performance.now(),
+      timer: 0,
+      leaving: false,
+      onDismiss: typeof onDismiss === 'function' ? onDismiss : null,
+    };
+    if (action) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ds-toast-stack__action';
+      btn.textContent = action.label;
+      btn.addEventListener('click', () => {
+        dismiss(id, 'action');
+        action.run?.();
+      });
+      el.append(btn);
+    }
+    wireItemDrag(item);
+    items.unshift(item);
+    stackEl.append(el);
+    layout();
+    if (!reduce()) {
+      requestAnimationFrame(() => {
+        if (!destroyed && !item.leaving) el.removeAttribute('data-entering');
+      });
+    }
+    if (!expanded && dur > 0) {
+      item.timer = setTimeout(() => dismiss(id, 'timeout'), dur);
+    }
+    return id;
+  };
+
+  const clear = () => {
+    for (const item of [...items]) dismiss(item.id, 'clear');
+  };
+
+  const destroy = () => {
+    if (destroyed) return;
+    destroyed = true;
+    for (const item of items) {
+      if (item.timer) clearTimeout(item.timer);
+      item.el.remove();
+    }
+    items = [];
+    stackEl.removeEventListener('pointerenter', onEnter);
+    stackEl.removeEventListener('pointerleave', onLeave);
+    stackEl.removeEventListener('focusin', onFocusIn);
+    stackEl.removeEventListener('focusout', onFocusOut);
+    if (typeof stackEl.hidePopover === 'function' && (popShown || isPopoverOpen(stackEl))) {
+      try { stackEl.hidePopover(); } catch { /* ignore */ }
+    }
+    stackEl.remove();
+    if (sharedToastStack && sharedToastStack.el === stackEl) sharedToastStack = null;
+  };
+
+  return {
+    el: stackEl,
+    push,
+    dismiss,
+    clear,
+    destroy,
+    count: () => items.length,
+    isExpanded: () => expanded,
+  };
+}
+
+/**
+ * Vaul-style native Top-Layer side drawer (`<dialog class="ds-drawer">`).
+ * Supports directional velocity swipe-to-dismiss (touch/pen anywhere or mouse on handle/leading edge, 8px directional
+ * lock, horizontal scroll-chain preservation, `0.40 px/ms` flick threshold + `>= 16px`), optional reference-counted
+ * `[data-ds-drawer-stage]` recession, IME-safe Escape, backdrop click, and full focus restoration.
+ */
+export function drawer(root, { stage, side, onOpen, onClose } = {}) {
+  const el = typeof root === 'string' ? document.querySelector(root) : root;
+  if (!el) return null;
+  const resolvedSide = side || (el.dataset.side === 'left' ? 'left' : 'right');
+  el.dataset.side = resolvedSide;
+
+  let destroyed = false;
+  let composing = false;
+  let lastTrigger = null;
+  let activeStage = null;
+
+  const releaseStage = () => {
+    if (!activeStage) return;
+    stageRelease(activeStage);
+    activeStage = null;
+  };
+
+  const open = (trigger = document.activeElement) => {
+    if (destroyed || el.open) return false;
+    lastTrigger = trigger;
+    el.removeAttribute('data-dragging');
+    el.style.transform = '';
+    el.showModal();
+    activeStage = resolveStage(stage !== undefined ? stage : el.dataset.dsStage);
+    stageAcquire(activeStage);
+    const first = el.querySelector('[autofocus]') || el.querySelector('.ds-drawer__title');
+    if (first) {
+      if (!first.hasAttribute('tabindex') && !first.matches('button, input, select, textarea, a[href]')) first.tabIndex = -1;
+      first.focus({ preventScroll: true });
+    }
+    onOpen?.();
+    return true;
+  };
+
+  const close = ({ restoreFocus = true } = {}) => {
+    if (!el.open) return false;
+    el.removeAttribute('data-dragging');
+    el.style.transform = '';
+    releaseStage();
+    el.close();
+    if (restoreFocus && lastTrigger?.isConnected) lastTrigger.focus({ preventScroll: true });
+    onClose?.();
+    return true;
+  };
+
+  const onCompStart = () => { composing = true; };
+  const onCompEnd = () => { composing = false; };
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape' && (composing || e.isComposing || e.keyCode === 229)) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+  const onCancel = (e) => {
+    e.preventDefault();
+    if (composing) return;
+    close();
+  };
+  const onNativeClose = () => { releaseStage(); };
+  const onBackdropClick = (e) => {
+    if (e.target !== el) return;
+    const r = el.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) close();
+  };
+
+  let x0 = null, y0 = null, pid = null, locked = false, aborted = false, closeDelta = 0, startTarget = null;
+  const samples = [];
+  const onPointerDown = (e) => {
+    if (destroyed || !el.open || e.button !== 0) return;
+    if (e.target.closest('button, a, input, select, textarea, label, [role="switch"]')) return;
+    const r = el.getBoundingClientRect();
+    if (e.target === el && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) return;
+    if (e.pointerType === 'mouse') {
+      const onHandle = Boolean(e.target.closest('.ds-drawer__handle, [data-ds-drawer-handle]'));
+      const onEdge = (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom)
+        && (resolvedSide === 'right' ? (e.clientX - r.left <= 16) : (r.right - e.clientX <= 16));
+      if (!onHandle && !onEdge) return;
+    }
+    x0 = e.clientX;
+    y0 = e.clientY;
+    pid = e.pointerId;
+    locked = false;
+    aborted = false;
+    closeDelta = 0;
+    startTarget = e.target;
+    samples.length = 0;
+    pushPointerSample(samples, 0, e.timeStamp);
+  };
+  const onPointerMove = (e) => {
+    if (x0 === null || aborted || e.pointerId !== pid) return;
+    const dx = e.clientX - x0;
+    const dy = e.clientY - y0;
+    if (!locked) {
+      if (Math.hypot(dx, dy) < 8) return;
+      if (Math.abs(dx) <= Math.abs(dy) * 1.2 || canScrollHorizontally(startTarget, el, dx)) {
+        aborted = true;
+        return;
+      }
+      locked = true;
+      el.setAttribute('data-dragging', '');
+      try { el.setPointerCapture(pid); } catch { /* ignore */ }
+    }
+    const rawClose = resolvedSide === 'right' ? dx : -dx;
+    pushPointerSample(samples, rawClose, e.timeStamp);
+    if (rawClose >= 0) {
+      closeDelta = rawClose;
+      const tx = resolvedSide === 'right' ? closeDelta : -closeDelta;
+      el.style.transform = `translate3d(${tx.toFixed(1)}px, 0, 0)`;
+      stageScrub(activeStage, closeDelta / Math.max(200, el.offsetWidth || 400));
+    } else {
+      const damp = 12 * Math.log1p(-rawClose / 12);
+      closeDelta = -damp;
+      const tx = resolvedSide === 'right' ? -damp : damp;
+      el.style.transform = `translate3d(${tx.toFixed(2)}px, 0, 0)`;
+      stageScrub(activeStage, 0);
+    }
+  };
+  const onPointerEnd = (e) => {
+    if (x0 === null || e.pointerId !== pid) return;
+    const rawClose = resolvedSide === 'right' ? (e.clientX - x0) : (x0 - e.clientX);
+    const vel = recentPointerVelocity(samples, rawClose, e.timeStamp);
+    const wasLocked = locked;
+    x0 = null;
+    y0 = null;
+    locked = false;
+    aborted = false;
+    startTarget = null;
+    if (!wasLocked) return;
+    el.removeAttribute('data-dragging');
+    if (e.type === 'pointerup' && (closeDelta > 96 || (closeDelta >= 16 && vel > 0.4))) {
+      close();
+    } else {
+      el.style.transform = '';
+      stageEndDrag(activeStage, true);
+    }
+  };
+
+  el.addEventListener('compositionstart', onCompStart);
+  el.addEventListener('compositionend', onCompEnd);
+  el.addEventListener('keydown', onKeyDown);
+  el.addEventListener('cancel', onCancel);
+  el.addEventListener('close', onNativeClose);
+  el.addEventListener('click', onBackdropClick);
+  el.addEventListener('pointerdown', onPointerDown);
+  el.addEventListener('pointermove', onPointerMove);
+  el.addEventListener('pointerup', onPointerEnd);
+  el.addEventListener('pointercancel', onPointerEnd);
+
+  const destroy = registerAgentViz(el, 'drawer', () => {
+    if (destroyed) return;
+    destroyed = true;
+    el.removeEventListener('compositionstart', onCompStart);
+    el.removeEventListener('compositionend', onCompEnd);
+    el.removeEventListener('keydown', onKeyDown);
+    el.removeEventListener('cancel', onCancel);
+    el.removeEventListener('close', onNativeClose);
+    el.removeEventListener('click', onBackdropClick);
+    el.removeEventListener('pointerdown', onPointerDown);
+    el.removeEventListener('pointermove', onPointerMove);
+    el.removeEventListener('pointerup', onPointerEnd);
+    el.removeEventListener('pointercancel', onPointerEnd);
+    el.removeAttribute('data-dragging');
+    el.style.transform = '';
+    if (el.open) el.close();
+    releaseStage();
+    if (el._dsDrawer === api) delete el._dsDrawer;
+  });
+
+  const api = {
+    el,
+    open,
+    close,
+    isOpen: () => Boolean(el.open),
+    destroy,
+  };
+  el._dsDrawer = api;
+  return api;
+}
+
+/** Opens a dialog.ds-drawer (lazily initializing via `drawer()` if not already wired). */
+export function openDrawer(elOrSelector, trigger = document.activeElement, opts) {
+  const el = typeof elOrSelector === 'string' ? document.querySelector(elOrSelector) : elOrSelector;
+  if (!el) return null;
+  const api = el._dsDrawer || drawer(el, opts);
+  api?.open(trigger);
+  return api;
+}
+
+/** Closes an open dialog.ds-drawer cleanly and releases stage recession. */
+export function closeDrawer(elOrSelector, opts) {
+  const el = typeof elOrSelector === 'string' ? document.querySelector(elOrSelector) : elOrSelector;
+  if (!el) return false;
+  if (el._dsDrawer) return el._dsDrawer.close(opts);
+  if (el.open) { el.close(); return true; }
+  return false;
+}
+
+/**
+ * Mounts or updates a vendored MIT `<number-flow>` continuous spinning counter inside `root`, configured with
+ * spring timings, `respectMotionPreference = true`, `tabular-nums`, optional `continuous` plugin,
+ * and optional CSP `nonce` (applied BEFORE the first `update()` so Shadow DOM `<style>` carries the nonce).
+ */
+export function numberFlow(root, value, { format, locales, prefix, suffix, trend, continuous = true, nonce } = {}) {
+  const host = typeof root === 'string' ? document.querySelector(root) : root;
+  if (!host) return null;
+  const kernel = motionKernel();
+  const hasCE = typeof customElements !== 'undefined' && Boolean(customElements.get('number-flow'));
+
+  if (!hasCE) {
+    let fallback = host.querySelector(':scope > .ds-number-flow-fallback');
+    if (!fallback) {
+      fallback = document.createElement('span');
+      fallback.className = 'ds-number-flow-fallback ds-tabular';
+      host.replaceChildren(fallback);
+    }
+    const state = { format, locales, prefix: prefix ?? '', suffix: suffix ?? '' };
+    const fmt = (v, o) => {
+      if (o) {
+        if (o.format !== undefined) state.format = o.format;
+        if (o.locales !== undefined) state.locales = o.locales;
+        if (o.prefix !== undefined) state.prefix = o.prefix;
+        if (o.suffix !== undefined) state.suffix = o.suffix;
+      }
+      const n = Number(v);
+      const body = Number.isFinite(n) ? new Intl.NumberFormat(state.locales, state.format).format(n) : String(v ?? '');
+      return `${state.prefix}${body}${state.suffix}`;
+    };
+    fallback.textContent = fmt(value);
+    return {
+      el: fallback,
+      update(nextVal, nextOpts) { fallback.textContent = fmt(nextVal, nextOpts); },
+      destroy() { fallback.remove(); },
+    };
+  }
+
+  let nf = host.tagName?.toLowerCase() === 'number-flow' ? host : host.querySelector(':scope > number-flow');
+  const created = !nf;
+  if (!nf) {
+    nf = document.createElement('number-flow');
+    host.replaceChildren(nf);
+  }
+
+  const applyOptions = (opts, isInit = false) => {
+    // Nonce must be set BEFORE the very first update() call so number-flow's Shadow DOM <style> inherits it.
+    if (opts.nonce !== undefined && !nf.created) nf.nonce = opts.nonce;
+    if (opts.prefix !== undefined) nf.numberPrefix = opts.prefix;
+    else if (isInit && created) nf.numberPrefix = '';
+    if (opts.suffix !== undefined) nf.numberSuffix = opts.suffix;
+    else if (isInit && created) nf.numberSuffix = '';
+    if (opts.format !== undefined) nf.format = opts.format;
+    if (opts.locales !== undefined) nf.locales = opts.locales;
+    if (opts.trend !== undefined) nf.trend = opts.trend;
+    nf.respectMotionPreference = true;
+    const useCont = opts.continuous !== undefined ? opts.continuous : continuous;
+    nf.plugins = useCont && kernel.continuous ? [kernel.continuous] : [];
+    const dur = msVar(document.documentElement, '--ds-standard', 510);
+    const ease = springEase('standard');
+    nf.transformTiming = { duration: dur, easing: ease };
+    nf.spinTiming = { duration: dur, easing: ease };
+    nf.opacityTiming = { duration: Math.min(240, Math.round(dur * 0.55)), easing: 'ease-out' };
+  };
+
+  applyOptions({ format, locales, prefix, suffix, trend, continuous, nonce }, true);
+  if (value !== undefined) nf.update(value);
+
+  return {
+    el: nf,
+    update(nextVal, nextOpts) {
+      if (nextOpts) applyOptions(nextOpts, false);
+      nf.update(nextVal);
+    },
+    destroy() {
+      if (nf !== host) nf.remove();
+    },
+  };
+}
+
+// ---------- wiring ----------
+
+/** Wires every component under `root`: sheets, drawers, spotlights, iridescent buttons, menus, expanding cards, numbers, accordions, rings, status rings, pill tabs, range grids, toast buttons. */
+export function init(root = document) {
+  root.querySelectorAll('dialog.ds-sheet').forEach(wireSheet);
+  root.querySelectorAll('dialog.ds-drawer').forEach((el) => { if (!el._dsDrawer) drawer(el); });
+  root.querySelectorAll('dialog.ds-spotlight').forEach(wireSpotlight);
+  root.querySelectorAll('.ds-btn--iridescent').forEach(wireIridescent);
+  root.querySelectorAll('details.ds-menu').forEach(wireMenu);
+  root.querySelectorAll('.ds-expand').forEach(wireExpand);
+  root.querySelectorAll('.ds-number[data-value]').forEach((el) => number(el, el.dataset.value));
+  root.querySelectorAll('.ds-accordion').forEach((el) => wireAccordion(el));
+  root.querySelectorAll('.ds-ring[data-total]').forEach((el) => progressRing(el, { value: Number(el.dataset.value || 0), total: Number(el.dataset.total || 1) }));
+  root.querySelectorAll('.ds-range-grid[data-range]').forEach((el) => {
+    const parts = el.dataset.range.split(',').map(Number);
+    if (parts.length === 2) setRange(el, parts[0], parts[1]);
+  });
+  root.querySelectorAll('.ds-check-ring').forEach((el) => checkRing(el));
+  root.querySelectorAll('.ds-pill-tabs').forEach((el) => pillTabs(el));
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('click', (e) => {
+    const open = e.target.closest('[data-ds-open]');
+    if (open) {
+      const s = document.querySelector(open.dataset.dsOpen);
+      if (s?.matches('dialog.ds-spotlight')) { openSpotlight(s, open); return; }
+      if (s?.matches('dialog.ds-drawer')) { openDrawer(s, open); return; }
+      if (s) { wireSheet(s); openSheet(s, open); }
+      return;
+    }
+    const close = e.target.closest('[data-ds-close]');
+    if (close) {
+      const spotlight = close.closest('dialog.ds-spotlight');
+      if (spotlight) { closeSpotlight(spotlight); return; }
+      const drw = close.closest('dialog.ds-drawer');
+      if (drw) { closeDrawer(drw); return; }
+      closeSheet(close.closest('dialog.ds-sheet'));
+      return;
+    }
+    const c = e.target.closest('.ds-copy__btn');
+    if (c) { const box = c.closest('.ds-copy'); if (box) copy(box); return; }
+    const t = e.target.closest('[data-ds-toast]');
+    if (t) toast(t.dataset.dsToast);
+  });
+  watchInput();
+  watchPress();
+  window.addEventListener('pagehide', () => {
+    pageUnloading = true;
+    unloadEpoch += 1;
+    for (const flight of [...inFlightUndos]) {
+      try { flight.releaseLeaseForUnload(); } catch { /* ignore */ }
+    }
+    if (activeUndo) {
+      try { activeUndo.flush({ unloading: true }); } catch { /* ignore */ }
+    }
+  });
+  window.addEventListener('pageshow', () => { pageUnloading = false; });
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => init()); else init();
+  window.ds = {
+    init, toast, hideToast, number, shake,
+    openSheet, closeSheet, openDrawer, closeDrawer, drawer, openSpotlight, closeSpotlight, triggerSpotlightFlip,
+    closeMenu, confirm, busy, copy,
+    shortcuts, optimistic, undoAction, drainPendingUndos, commandPalette,
+    swapText, morphButton, toggleSecretMask, progressRing, flyDot, otp, wireAccordion, setRange, inlineBar, scrub,
+    checkRing, glide, flip, pillTabs, curveScrub, streamText,
+    waitLanes, decisionInbox, aiTrail, recommendation, morphTray, slideConfirm, asyncPill,
+    motionKernel, motion: motionKernel(), spring, autoHeight, toastStack, numberFlow,
+  };
+}

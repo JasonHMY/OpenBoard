@@ -1,0 +1,3 @@
+- Added: Sync design-system tokens, components, and offline MIT motion kernel (`public/design-system/ds.js`) with `THIRD_PARTY_NOTICES.md`.
+- Security: Mint per-request CSP style nonces (`style-src 'self' 'nonce-...'`, `Cache-Control: no-store`) on HTML routes for Shadow DOM counters without `unsafe-inline`.
+- Changed: Map OpenBoard semantic CSS tokens strictly to design-system variables and ensure AA contrast across auto, light, and dark themes.

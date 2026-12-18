@@ -121,7 +121,8 @@ describe('packaging', () => {
   test('SYNC_MANIFEST matches all synced assets and the server serves every static asset with strict CSP', async (t) => {
     const manifest = JSON.parse(read('SYNC_MANIFEST.json'));
     assert.equal(manifest.version, 1);
-    assert.equal(manifest.assets.length, 9);
+    assert.match(manifest.design_system_commit || '', /^[0-9a-f]{40}$/);
+    assert.equal(manifest.assets.length, 10);
     for (const asset of manifest.assets) {
       const buf = fs.readFileSync(path.join(REPO, asset.path));
       assert.equal(buf.length, asset.bytes, `byte size mismatch for ${asset.path}`);
@@ -135,6 +136,7 @@ describe('packaging', () => {
       ['/wb-tokens.css', 'text/css'],
       ['/design-system/tokens.css', 'text/css'],
       ['/design-system/components.css', 'text/css'],
+      ['/design-system/ds.js', 'text/javascript'],
       ['/icon.svg', 'image/svg+xml'],
       ['/icon-180.png', 'image/png'],
       ['/icon-192.png', 'image/png'],
@@ -148,6 +150,41 @@ describe('packaging', () => {
       const csp = res.headers.get('content-security-policy') || '';
       assert.match(csp, /style-src 'self'/);
       assert.doesNotMatch(csp, /unsafe-inline/);
+    }
+
+    // HTML shell routes emit a fresh per-request 128-bit style nonce (never script nonce, never unsafe-inline) with no-store.
+    const seenNonces = new Set();
+    for (const htmlRoute of ['/', '/', '/login']) {
+      const res = await fetch(`${board.base}${htmlRoute}`);
+      assert.equal(res.status, 200, `${htmlRoute} expected 200`);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+      const csp = res.headers.get('content-security-policy') || '';
+      assert.doesNotMatch(csp, /unsafe-inline/);
+      assert.match(csp, /script-src 'self';/);
+      const styleMatch = /style-src 'self' 'nonce-([A-Za-z0-9_-]{22,})'/.exec(csp);
+      assert.ok(styleMatch, `${htmlRoute} missing per-request style-src nonce: ${csp}`);
+      const nonce = styleMatch[1];
+      assert.equal(seenNonces.has(nonce), false, `${htmlRoute} reused CSP nonce`);
+      seenNonces.add(nonce);
+      const html = await res.text();
+      assert.equal(html.includes(`<meta name="csp-nonce" content="${nonce}">`), true, `${htmlRoute} meta nonce mismatch`);
+      assert.equal(html.includes('__CSP_NONCE__'), false, `${htmlRoute} leaked raw placeholder`);
+    }
+  });
+
+  test('THIRD_PARTY_NOTICES.md ships MIT licenses for vendored motion kernel and CSS tokens keep zero hardcoded semantic hexes', () => {
+    const notices = read('THIRD_PARTY_NOTICES.md');
+    assert.equal(/[^\x09\x0a\x0d\x20-\x7e]/.test(notices), false, 'THIRD_PARTY_NOTICES.md must be pure ASCII');
+    assert.doesNotMatch(notices, /workboard/i);
+    assert.match(notices, /motion-dom.*15\.0\.3/);
+    assert.match(notices, /Copyright \(c\) 2024 Motion B\.V\./);
+    assert.match(notices, /number-flow.*0\.6\.2/);
+    assert.match(notices, /Copyright \(c\) 2024 Maxwell Barvian/);
+
+    const semanticVarHex = /--(bg|card|sunk|line|ink|muted|accent|accent-text|accent-ink|fill|dot|you|doing|done|stop|late|queued|follow|hold|card-you|tint-done|tint-stop)\s*:\s*[^;]*#[0-9a-f]{3,8}\b/i;
+    for (const cssFile of ['public/wb-tokens.css', 'public/style.css']) {
+      const stripped = read(cssFile).replace(/\/\*[\s\S]*?\*\//g, '');
+      assert.doesNotMatch(stripped, semanticVarHex, `${cssFile} must map semantic tokens from design-system/tokens.css without hardcoded hexes`);
     }
   });
 

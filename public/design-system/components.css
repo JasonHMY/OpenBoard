@@ -1,3 +1,14 @@
+/*
+ * Design system CSS components. Needs tokens.css first; uses nothing but its variables.
+ * Plain classes with the ds- prefix, no reset, no framework: a static page or any framework can use them as they are.
+ * ds.js (optional) adds what CSS cannot: closing menus and sheets with their motion, dragging, toasts, rolling numbers.
+ *
+ * Motion: springs are the SwiftUI springs as linear() curves from tokens.css. A desktop (hover + fine pointer) runs them at
+ * two thirds of the phone duration (--motion-scale). Only transform, opacity, clip-path and colours animate (and a small blur
+ * on a few small things as they leave). What leaves takes the --ds-*-exit times: two thirds of the way in (motion.exit-scale).
+ * Reduced motion: no movement or scaling, only colour and opacity changes of about 150 ms.
+ */
+
 :root {
   --ds-standard: calc(var(--motion-spring-standard-ms) * var(--motion-scale));
   --ds-quick: calc(var(--motion-spring-quick-ms) * var(--motion-scale));
@@ -11,6 +22,10 @@
   --ds-focus: 0 0 0 2px var(--color-accent);
 }
 
+/* ---------- page ---------- */
+
+/* The aurora fills the whole screen and stays put while the page scrolls, so no stretch of the page is plain white
+   (a fixed layer under the content; iOS Safari ignores background-attachment: fixed). */
 .ds-page {
   position: relative;
   isolation: isolate;
@@ -45,11 +60,13 @@
   color: var(--color-text-2);
 }
 
-.ds-text-display { font: var(--typography-display-font); letter-spacing: var(--typography-display-tracking); }
+/* ---------- text ---------- */
+
+.ds-text-display { font: var(--typography-display-font); letter-spacing: var(--typography-display-tracking); text-wrap: balance; }
 .ds-text-figure { font: var(--typography-figure-font); letter-spacing: var(--typography-figure-tracking); font-variant-numeric: tabular-nums; }
-.ds-text-title { font: var(--typography-title-font); letter-spacing: var(--typography-title-tracking); }
-.ds-text-headline { font: var(--typography-headline-font); }
-.ds-text-body { font: var(--typography-body-font); }
+.ds-text-title { font: var(--typography-title-font); letter-spacing: var(--typography-title-tracking); text-wrap: balance; }
+.ds-text-headline { font: var(--typography-headline-font); text-wrap: balance; }
+.ds-text-body { font: var(--typography-body-font); text-wrap: pretty; }
 .ds-text-subhead { font: var(--typography-subhead-font); }
 .ds-text-card-title { font: var(--typography-card-title-font); }
 .ds-text-footnote { font: var(--typography-footnote-font); }
@@ -58,9 +75,10 @@
 .ds-text-2 { color: var(--color-text-2); }
 .ds-text-3 { color: var(--color-text-3); }
 .ds-tabular { font-variant-numeric: tabular-nums; }
-
+/* Read by screen readers, not drawn. */
 .ds-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 
+/* A colour a component takes for its icon, chip or badge: class="ds-tint-sleep" on it or on a parent. */
 .ds-tint-accent { --ds-tint: var(--color-accent); --ds-tint-text: var(--color-accent-text); }
 .ds-tint-secondary { --ds-tint: var(--color-secondary); }
 .ds-tint-success { --ds-tint: var(--color-success); }
@@ -74,7 +92,7 @@
 .ds-tint-vitals { --ds-tint: var(--color-data-vitals); }
 .ds-tint-nutrition { --ds-tint: var(--color-data-nutrition); }
 .ds-tint-mindfulness { --ds-tint: var(--color-data-mindfulness); }
-
+/* Work states (color.status.*): each colour is also its own text colour. Blue here means "in progress". */
 .ds-tint-doing { --ds-tint: var(--color-status-doing); --ds-tint-text: var(--color-status-doing); }
 .ds-tint-you { --ds-tint: var(--color-status-you); --ds-tint-text: var(--color-status-you); }
 .ds-tint-done { --ds-tint: var(--color-status-done); --ds-tint-text: var(--color-status-done); }
@@ -84,6 +102,9 @@
 .ds-tint-queued { --ds-tint: var(--color-status-queued); --ds-tint-text: var(--color-status-queued); }
 .ds-tint-hold { --ds-tint: var(--color-status-hold); --ds-tint-text: var(--color-status-hold); }
 
+/* ---------- surfaces ---------- */
+
+/* Liquid Glass's web stand-in: a tint, a blur and a top highlight. Only for what floats over content. */
 .ds-glass {
   background: var(--material-glass-tint);
   -webkit-backdrop-filter: blur(var(--material-glass-blur)) saturate(var(--material-glass-saturate));
@@ -91,6 +112,10 @@
   box-shadow: inset 0 1px 0 var(--material-glass-highlight), var(--shadow-md);
 }
 
+/* ---------- card ---------- */
+
+/* One column as wide as the card: a line that cannot wrap (an ellipsis, a long code) is cut or scrolls inside, never
+   widens the column past the card. Stacks below (sheet body) do the same. */
 .ds-card {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -105,7 +130,7 @@
   text-decoration: none;
 }
 .ds-card--compact { padding: var(--space-12); }
-
+/* A card with nothing to show is one short line (icon + a few words), not a box of white space; the cards below move up. */
 .ds-card--strip {
   display: flex;
   align-items: center;
@@ -116,6 +141,8 @@
 }
 .ds-card--strip > svg { flex: none; width: 17px; height: 17px; color: var(--ds-tint, var(--color-text-2)); }
 
+/* A card that is one tap target grows a little under the finger, as the iOS glass does: from where the finger went down
+   (ds.js sets the origin), from its centre without the script or from a key. */
 .ds-card--action {
   cursor: pointer;
   transform-origin: var(--ds-press-origin, center);
@@ -142,6 +169,8 @@
 .ds-figure { display: flex; align-items: baseline; gap: var(--space-4); min-width: 0; white-space: nowrap; }
 .ds-figure__value { font: var(--typography-figure-font); letter-spacing: var(--typography-figure-tracking); font-variant-numeric: tabular-nums; }
 .ds-figure__unit { font: var(--typography-caption-font); color: var(--color-text-2); }
+
+/* ---------- button ---------- */
 
 .ds-btn {
   appearance: none;
@@ -173,6 +202,7 @@
 .ds-btn:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 .ds-btn > svg { flex: none; width: 17px; height: 17px; }
 
+/* The web's primary button is one step deeper than the accent: white text at 6.8:1 (iOS keeps the system blue). */
 .ds-btn--primary { background: var(--color-accent-strong); color: var(--color-on-accent); }
 .ds-btn--tinted { background: var(--color-accent-subtle); color: var(--color-accent-text); }
 .ds-btn--glass {
@@ -184,7 +214,8 @@
 }
 .ds-btn--text { background: none; color: var(--color-accent-text); padding: 0 var(--space-8); }
 .ds-btn--danger { background: none; color: var(--color-danger-text); padding: 0 var(--space-8); }
-
+/* Pointer-tracking iridescent primary button (docs/03, docs/17 Ref-04): calm near-black at rest, homologous blue-violet-rose
+   sheen following --ds-spot-x on hover/focus; every stop sits on a dark substrate so white text stays >= 4.5:1 everywhere. */
 .ds-btn--iridescent {
   isolation: isolate;
   overflow: hidden;
@@ -238,6 +269,7 @@
 .ds-btn--block { display: flex; width: 100%; }
 .ds-btn--icon { width: var(--component-button-height); padding: 0; }
 
+/* Small buttons are 34 tall; the hit area still reaches 44. */
 .ds-btn--small { min-height: var(--component-button-height-small); padding: 0 var(--space-16); font: var(--typography-card-title-font); }
 .ds-btn--small.ds-btn--icon { width: var(--component-button-height-small); padding: 0; }
 .ds-btn--small::before {
@@ -249,7 +281,7 @@
 
 .ds-btn:disabled,
 .ds-btn[aria-disabled="true"] { opacity: 0.4; pointer-events: none; }
-
+/* Opaque disabled surface & label for iridescent primary buttons so composited contrast stays >= 4.5:1 in light & dark. */
 .ds-btn.ds-btn--iridescent:disabled,
 .ds-btn.ds-btn--iridescent[aria-disabled="true"] {
   opacity: 1;
@@ -273,11 +305,14 @@
   color: #b8bcc8;
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
 }
-
+/* Sent and waiting (ds.busy): dimmed and still, so a second tap cannot send twice; it comes back if the request fails. */
 .ds-btn[aria-busy="true"] { opacity: 0.6; pointer-events: none; cursor: progress; }
 
 .ds-btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); }
 
+/* ---------- list ---------- */
+
+/* A grouped list: the rows share one card; separators run between rows from where the text starts. */
 .ds-list {
   --ds-list-inset: calc(var(--space-16) + 28px + var(--space-12));
   margin: 0;
@@ -346,11 +381,13 @@ button.ds-list__row:focus-visible { outline: none; box-shadow: inset var(--ds-fo
 .ds-list__title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ds-list__value { flex: none; font: var(--typography-subhead-font); color: var(--color-text-2); white-space: nowrap; }
 .ds-list__chevron { flex: none; width: 12px; height: 12px; color: var(--color-text-3); }
-
+/* Rows that are sentences (a report's points): the title wraps instead of being cut, the value stays on the first line. */
 .ds-list--wrap .ds-list__row { align-items: flex-start; padding-block: var(--space-12); }
 .ds-list--wrap .ds-list__title { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
 .ds-list--wrap .ds-list__value,
 .ds-list--wrap .ds-list__chevron { margin-top: 0.2em; }
+
+/* ---------- inputs ---------- */
 
 .ds-field { display: grid; gap: var(--space-6); min-width: 0; }
 .ds-field__label { padding-left: var(--space-4); font: var(--typography-footnote-font); color: var(--color-text-2); }
@@ -383,6 +420,7 @@ button.ds-list__row:focus-visible { outline: none; box-shadow: inset var(--ds-fo
 textarea.ds-input { min-height: 88px; padding: var(--space-12); resize: vertical; }
 select.ds-input { padding-right: var(--space-32); }
 
+/* Wrong input: a tenth of the danger colour in the field, a red line under it, and one short shake (ds.shake). */
 .ds-input[aria-invalid="true"],
 .ds-field--error .ds-input { background: color-mix(in srgb, var(--color-danger) 10%, var(--color-surface)); }
 
@@ -401,6 +439,7 @@ select.ds-input { padding-right: var(--space-32); }
 .ds-search > .ds-input:focus-visible,
 .ds-search > .ds-input:focus { box-shadow: var(--ds-focus); }
 
+/* The shake of a refused value (code input): 0, -5, +4, -2, 0 over 320 ms, each leg easing out. */
 .ds-shake { animation: ds-shake 320ms linear; }
 @keyframes ds-shake {
   0% { transform: translateX(0); animation-timing-function: cubic-bezier(0, 0, 0.58, 1); }
@@ -410,6 +449,9 @@ select.ds-input { padding-right: var(--space-32); }
   100% { transform: translateX(0); }
 }
 
+/* ---------- switch, check ---------- */
+
+/* <input type="checkbox" role="switch" class="ds-switch"> */
 .ds-switch {
   appearance: none;
   -webkit-appearance: none;
@@ -431,7 +473,7 @@ select.ds-input { padding-right: var(--space-32); }
   width: 27px;
   height: 27px;
   border-radius: 50%;
-  background: #fff;
+  background: #fff; /* the knob is white in both appearances, as on iOS */
   box-shadow: 0 2px 6px rgb(0 0 0 / 0.18);
   transition: transform var(--ds-quick) var(--motion-spring-quick-easing);
 }
@@ -440,6 +482,7 @@ select.ds-input { padding-right: var(--space-32); }
 .ds-switch:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 .ds-switch:disabled { opacity: 0.4; cursor: default; }
 
+/* <input type="checkbox" class="ds-check">: a round tick that pops and draws its mark. */
 .ds-check {
   appearance: none;
   -webkit-appearance: none;
@@ -471,6 +514,15 @@ select.ds-input { padding-right: var(--space-32); }
 .ds-check:active { transform: scale(0.88); }
 .ds-check:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 
+/* ---------- segmented ---------- */
+
+/*
+ * <div class="ds-segmented" role="radiogroup" aria-label="…">
+ *   <label><input type="radio" name="x" checked><span>One</span></label> ...(2-5 of them)
+ *   <i class="ds-segmented__thumb" aria-hidden="true"></i>
+ * </div>
+ * One selected block slides to the checked option (pattern g). No script.
+ */
 .ds-segmented {
   --n: 2;
   --i: 0;
@@ -522,6 +574,8 @@ select.ds-input { padding-right: var(--space-32); }
   transition: transform var(--ds-standard) var(--motion-spring-standard-easing);
 }
 
+/* ---------- badge ---------- */
+
 .ds-badge {
   display: inline-flex;
   align-items: center;
@@ -533,6 +587,7 @@ select.ds-input { padding-right: var(--space-32); }
   white-space: nowrap;
 }
 
+/* A count next to coloured tags (e.g. "Review 3"): grey and borderless, so it reads apart from the tags without an outline. */
 .ds-count {
   display: inline-flex;
   align-items: center;
@@ -547,6 +602,7 @@ select.ds-input { padding-right: var(--space-32); }
   white-space: nowrap;
 }
 
+/* One line between a card's text and its actions (or between list rows); never a frame around anything. */
 .ds-divider {
   display: block;
   height: 1px;
@@ -555,6 +611,12 @@ select.ds-input { padding-right: var(--space-32); }
   background: var(--color-hairline);
 }
 
+/* ---------- status dot ---------- */
+
+/*
+ * <span class="ds-status ds-status--ok"><span class="ds-sr">OK</span></span>: all fine is one green dot and no words.
+ * <button class="ds-status ds-status--bad" type="button">2 issues</button>: a problem is red with a count; why goes behind details.
+ */
 .ds-status {
   display: inline-flex;
   align-items: center;
@@ -579,14 +641,23 @@ select.ds-input { padding-right: var(--space-32); }
 .ds-status--ok { --ds-status: var(--color-success); }
 .ds-status--warn { --ds-status: var(--color-warning); color: var(--color-warning-text); }
 .ds-status--bad { --ds-status: var(--color-danger); color: var(--color-danger-text); }
-
+/* A work state: <span class="ds-status ds-tint-doing">Doing</span>. */
 .ds-status[class*="ds-tint-"] { --ds-status: var(--ds-tint); color: var(--ds-tint-text, var(--color-text-2)); }
-
+/* Running right now: <span class="ds-status ds-tint-doing ds-status--live">Doing</span>. The dot breathes 1 -> 0.4 -> 1 over
+   motion.duration.pulse, never scales or spins. Drop --live when it stops: the same dot stays, solid. */
 .ds-status--live::before { animation: ds-pulse var(--motion-duration-pulse) var(--motion-easing-fade) infinite; }
 @keyframes ds-pulse { 50% { opacity: var(--component-status-pulse-opacity); } }
 button.ds-status { cursor: pointer; min-height: 44px; }
 button.ds-status:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: var(--radius-xs); }
 
+/* ---------- progress ---------- */
+
+/*
+ * <div class="ds-progress" role="progressbar" aria-label="Claude" aria-valuenow="46" aria-valuemax="100" style="--value: .46; --mark: .48">
+ *   <span class="ds-progress__mark"></span></div>
+ * A capsule track; the fill is clipped, so its round ends stay round at any width. --mark (optional) is a pace line.
+ * The fill takes the tint (accent by default): ds-tint-success when done, ds-tint-danger past a limit.
+ */
 .ds-progress {
   position: relative;
   height: 6px;
@@ -613,7 +684,7 @@ button.ds-status:focus-visible { outline: 2px solid var(--color-accent); outline
   border-radius: 1px;
   background: var(--color-text-2);
 }
-
+/* A label, the bar and its numbers on one line: <div class="ds-progress-row"><span>Claude</span><div class="ds-progress">…</div><span>46%/48%</span></div> */
 .ds-progress-row {
   display: grid;
   grid-template-columns: var(--ds-progress-label, 5.5em) minmax(48px, 1fr) var(--ds-progress-value, 5.5em);
@@ -623,7 +694,12 @@ button.ds-status:focus-visible { outline: 2px solid var(--color-accent); outline
 }
 .ds-progress-row > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ds-progress-row > :last-child { color: var(--color-text-2); font-variant-numeric: tabular-nums; text-align: right; }
-
+/*
+ * Segmented progress, one segment per sub-task, each filling on its own:
+ * <div class="ds-progress-steps" role="progressbar" aria-label="Subtasks" aria-valuenow="2" aria-valuemax="6" aria-valuetext="2/6">
+ *   <span class="ds-progress" style="--value: 1"></span><span class="ds-progress ds-tint-danger" style="--value: .5"></span>…</div>
+ * A stuck step takes ds-tint-danger on its own segment. data-state="done": every segment turns success and a tick follows.
+ */
 .ds-progress-steps {
   display: flex;
   align-items: center;
@@ -648,6 +724,12 @@ button.ds-status:focus-visible { outline: 2px solid var(--color-accent); outline
   .ds-progress-steps[data-state="done"]::after { animation: ds-fade-in var(--ds-fade) var(--motion-easing-fade) both; }
 }
 
+/* ---------- copy block ---------- */
+
+/*
+ * <div class="ds-copy"><pre><code>...</code></pre><button class="ds-copy__btn" type="button" aria-label="Copy">...</button></div>
+ * What a person is meant to copy sits in a box with one copy button at its corner (ds.js copies and turns the icon to a tick).
+ */
 .ds-copy {
   position: relative;
   display: flex;
@@ -716,7 +798,8 @@ button.ds-status:focus-visible { outline: 2px solid var(--color-accent); outline
 .ds-copy__btn[data-copied] { color: var(--color-success); }
 .ds-copy__btn[data-copied] > .ds-copy__icon { display: none; }
 .ds-copy__btn[data-copied] > .ds-copy__done { display: block; }
-
+/* Panel variant (Ref-05 scene 3): tab bar + "Copy" label button on top, code below. Code split into .ds-copy__ln lines gets a
+   text-selection sweep (each line's own width, empty lines a small block) instead of the plain gradient. */
 .ds-copy--panel { display: block; border-radius: 16px; background: var(--craft-stone); color: var(--craft-ink); }
 .ds-copy--lines::after { content: none; }
 .ds-copy__bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; padding: 6px 6px 0; }
@@ -760,6 +843,13 @@ button.ds-status:focus-visible { outline: 2px solid var(--color-accent); outline
 .ds-code-k, .ds-code-p { color: var(--craft-ink-2); }
 .ds-code-s, .ds-code-n { color: var(--craft-blue); }
 
+/* ---------- table ---------- */
+
+/*
+ * <div class="ds-table"><table><thead><tr><th scope="col">…</th></tr></thead><tbody><tr><td>…</td></tr></tbody></table></div>
+ * A small table on a card: secondary header, hairlines between rows, no frame or stripes. Numbers: <td class="ds-table__num">.
+ * Wider than the phone, the card scrolls sideways and the page does not. Cells take .ds-status and .ds-badge.
+ */
 .ds-table {
   min-width: 0;
   overflow-x: auto;
@@ -784,6 +874,8 @@ button.ds-status:focus-visible { outline: 2px solid var(--color-accent); outline
 .ds-table .ds-table__num { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ds-table .ds-status { vertical-align: -1px; }
 
+/* ---------- empty state ---------- */
+
 .ds-empty {
   display: grid;
   justify-items: center;
@@ -800,9 +892,24 @@ button.ds-status:focus-visible { outline: 2px solid var(--color-accent); outline
 .ds-empty__message { max-width: 32ch; margin: 0; font: var(--typography-footnote-font); color: var(--color-text-2); }
 .ds-empty__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-8); margin-top: var(--space-8); }
 
+/* ---------- number roll ---------- */
+
+/*
+ * ds.number(el, "8,432") rolls only the digits that change: the old glyph slides out and the new one slides in with a short
+ * micro-blur (up when the value grows, down when it shrinks, 28ms apart left to right). Added or removed columns ease their
+ * width so neighbours never jump. Screen readers read only a hidden copy of the final value.
+ */
 .ds-number { position: relative; display: inline-flex; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.ds-number__digit { position: relative; display: inline-block; }
+.ds-number__digit {
+  position: relative;
+  display: inline-block;
+  padding-block: 0.14em;
+  margin-block: -0.14em;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 16%, #000 84%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 16%, #000 84%, transparent 100%);
+}
 .ds-number__digit > span { display: inline-block; }
+number-flow { display: inline-block; font-variant-numeric: tabular-nums; vertical-align: baseline; }
 .ds-number__ghost { position: absolute; top: 0; right: 0; left: 0; pointer-events: none; }
 .ds-number__char { display: inline-block; white-space: pre; }
 .ds-number__enter {
@@ -817,14 +924,23 @@ button.ds-status:focus-visible { outline: 2px solid var(--color-accent); outline
   animation: ds-number-leave var(--ds-quick-exit) var(--motion-easing-expand) forwards;
 }
 @keyframes ds-number-enter {
-  from { max-width: 0; opacity: 0; filter: blur(3px); transform: translateY(40%); }
-  to { max-width: 1.2em; opacity: 1; filter: blur(0); transform: translateY(0); }
+  from { opacity: 0; filter: blur(3px); transform: translateY(40%); }
+  to { opacity: 1; filter: blur(0); transform: translateY(0); }
 }
 @keyframes ds-number-leave {
   from { opacity: 1; max-width: 1.2em; }
   to { opacity: 0; max-width: 0; filter: blur(3px); transform: translateY(-40%); }
 }
 
+/* ---------- reveal ---------- */
+
+/*
+ * Children of .ds-reveal come in one after another the first time they are drawn: faint, blurred and low to sharp and in place,
+ * in the order they are written (write the most important first: the title, then what explains it, the button last).
+ * data-shown="false" sends them away: all together, in two thirds of the time, a short way down and a little blurred; back to
+ * "true" and they come in again one after another from there. Set the inert attribute on the container together with
+ * data-shown="false" (and take it off with "true"): it keeps everything inside, nested panels too, out of the focus order.
+ */
 .ds-reveal > * {
   transition:
     opacity var(--ds-reveal) var(--motion-spring-reveal-easing),
@@ -857,6 +973,16 @@ button.ds-status:focus-visible { outline: 2px solid var(--color-accent); outline
     visibility 0s linear var(--ds-reveal-exit);
 }
 
+/* ---------- menu (pattern f) ---------- */
+
+/*
+ * <details class="ds-menu"><summary class="ds-btn ...">More</summary>
+ *   <div class="ds-menu__panel"><button class="ds-menu__item">…</button>…</div></details>
+ * The panel grows out of the trigger's corner on the standard spring (the web's menus take standard, about 510 ms on a phone;
+ * iOS keeps quick, see docs/07) and its items fade in one after another. Opened by a tap, it grows out of the point the finger
+ * touched (ds.js sets --ds-menu-origin); from a key, out of the corner. ds.js closes it on Escape or an outside tap back into
+ * the same point, in two thirds of the time and a little blurred; without the script it closes at once.
+ */
 .ds-menu { position: relative; display: inline-block; }
 .ds-menu > summary { list-style: none; }
 .ds-menu > summary::-webkit-details-marker { display: none; }
@@ -874,7 +1000,7 @@ button.ds-status:focus-visible { outline: 2px solid var(--color-accent); outline
   transform-origin: var(--ds-menu-origin, top right);
 }
 .ds-menu--start .ds-menu__panel { right: auto; left: 0; transform-origin: var(--ds-menu-origin, top left); }
-
+/* Keyframes rather than transitions: they start every time [open] starts to match, however the browser hides closed content. */
 .ds-menu[open] .ds-menu__panel { animation: ds-menu-in var(--ds-standard) var(--motion-spring-standard-easing); }
 .ds-menu[data-closing] .ds-menu__panel { animation: ds-menu-out var(--ds-standard-exit) var(--motion-spring-standard-easing) forwards; }
 @keyframes ds-menu-in { from { transform: scale(0.12); opacity: 0; } }
@@ -912,6 +1038,13 @@ button.ds-status:focus-visible { outline: 2px solid var(--color-accent); outline
 .ds-menu__item:nth-child(5) { --k: 4; }
 .ds-menu__item:nth-child(n + 6) { --k: 5; }
 
+/* ---------- sheet ---------- */
+
+/*
+ * <dialog class="ds-sheet" aria-labelledby="t"><span class="ds-sheet__grabber"></span><h2 id="t" class="ds-sheet__title">…</h2>…</dialog>
+ * Opened with dialog.showModal() (ds.js: data-ds-open="#id"). Rises from the bottom on the standard spring while the page
+ * dims; Escape, the dimmed page, a close button or a drag down closes it, and focus goes back to the button that opened it.
+ */
 .ds-sheet {
   position: fixed;
   inset: auto 0 0;
@@ -964,6 +1097,13 @@ button.ds-status:focus-visible { outline: 2px solid var(--color-accent); outline
 .ds-sheet__title { margin: 0 0 var(--space-16); font: var(--typography-headline-font); text-align: center; outline: none; }
 .ds-sheet__body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-16); }
 
+/*
+ * A floating card: a sheet that is a page of its own, on the page's own gradient, with X at the
+ * top left to close and, when it saves something, ✓ at the top right.
+ * <dialog class="ds-sheet ds-sheet--card"><span class="ds-sheet__grabber"></span>
+ *   <div class="ds-sheet__bar"><button class="ds-btn ds-btn--glass ds-btn--icon ds-btn--small" data-ds-close aria-label="Close">X</button>
+ *   <h2 class="ds-sheet__title">...</h2><button ... aria-label="Done">ok</button></div>...</dialog>
+ */
 .ds-sheet--card {
   background-color: var(--color-bg-bottom);
   background-image:
@@ -982,6 +1122,16 @@ button.ds-status:focus-visible { outline: 2px solid var(--color-accent); outline
 .ds-sheet__bar > .ds-sheet__title { grid-column: 2; margin: 0; }
 .ds-sheet__bar > :last-child:not(.ds-sheet__title) { grid-column: 3; justify-self: end; }
 
+/* ---------- confirm ---------- */
+
+/*
+ * ds.confirm({ title, message, action, cancel }) builds and opens one; it resolves true for the action, false otherwise.
+ * <dialog class="ds-confirm" role="alertdialog"><h2 class="ds-confirm__title">Clear 3 items?</h2>
+ *   <p class="ds-confirm__message">Cleared items cannot be restored; source data is unaffected.</p>
+ *   <div class="ds-confirm__actions"><button class="ds-btn ds-btn--danger">Clear 3</button><button class="ds-btn">Cancel</button></div></dialog>
+ * A plain question as the title, one or two sentences on what goes and what stays, the action named by what it does, one cancel.
+ * No warning icon. A destructive one starts with the focus on Cancel.
+ */
 .ds-confirm {
   box-sizing: border-box;
   width: min(320px, calc(100vw - var(--space-32)));
@@ -1029,6 +1179,14 @@ button.ds-status:focus-visible { outline: 2px solid var(--color-accent); outline
   padding: 0 var(--space-20);
 }
 
+/* ---------- spotlight card (docs/03, docs/04, docs/17 Ref-04) ---------- */
+
+/*
+ * Centered high-value spotlight card for upgrade prompts, milestones and key confirmations (never ordinary frequent forms):
+ * feathered sky-blue-to-surface hero, 3D iridescent glass center emblem + depth-of-field bokeh satellites, concise centered
+ * copy, stacked iridescent primary + quiet secondary buttons. Hovering the primary button flips the center emblem once
+ * (with re-entry lock in ds.js); dismissing scales down cleanly in two thirds of the entrance time.
+ */
 .ds-spotlight {
   box-sizing: border-box;
   width: min(372px, calc(100vw - var(--space-32)));
@@ -1132,7 +1290,7 @@ dialog.ds-spotlight:not([open])::backdrop { opacity: 0; transition-duration: var
   transform-style: preserve-3d;
   will-change: transform, opacity;
 }
-
+/* Soft ambient sky shadow beneath the floating 3D badge. */
 .ds-spotlight__emblem::after {
   content: "";
   position: absolute;
@@ -1223,6 +1381,13 @@ dialog.ds-spotlight[open] .ds-spotlight__sat {
 }
 .ds-spotlight__secondary:hover { background: var(--color-surface-2); }
 
+/* ---------- toast ---------- */
+
+/*
+ * <div class="ds-toast" popover="manual" role="status"><span class="ds-toast__message">...</span><button class="ds-toast__action">Undo</button></div>
+ * ds.toast("Saved", { action: { label: "Undo", run } }) shows it for 4 s (component.toast.duration), keeps it while hovered or
+ * focused, and lets a swipe down put it away. It never takes the focus.
+ */
 .ds-toast {
   position: fixed;
   inset: auto auto calc(var(--space-24) + env(safe-area-inset-bottom)) 50%;
@@ -1251,7 +1416,9 @@ dialog.ds-spotlight[open] .ds-spotlight__sat {
     overlay var(--ds-standard) allow-discrete,
     display var(--ds-standard) allow-discrete;
 }
-
+/* Closed: display none once the exit ends (the author display: flex above beats the browser's own [popover] display: none),
+   and no taps while it leaves, so a faded toast never sits over the page or in the tab order.
+   Keep the closed rule free of :popover-open so browsers without Popover API (e.g. Safari 16) do not drop it. */
 .ds-toast:not([data-open]) {
   display: none;
   pointer-events: none;
@@ -1287,6 +1454,12 @@ dialog.ds-spotlight[open] .ds-spotlight__sat {
 }
 .ds-toast__action:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; border-radius: 999px; }
 
+/* ---------- expanding card (pattern b) ---------- */
+
+/*
+ * The card's own box grows into the panel with clip-path, so its title never changes element; what only the open state has
+ * fades in after half the move. <div class="ds-expand" data-open=false> holds a .ds-expand__card; ds.js toggles data-open.
+ */
 .ds-expand { position: relative; }
 .ds-expand__card {
   position: absolute;
@@ -1298,7 +1471,7 @@ dialog.ds-spotlight[open] .ds-spotlight__sat {
   clip-path: inset(0 0 0 0 round var(--component-card-radius));
   transition-duration: var(--ds-standard);
 }
-
+/* Hidden content leaves the focus order and the accessibility tree while closed (visibility flips after the fade). */
 .ds-expand__more {
   opacity: 0;
   visibility: hidden;
@@ -1310,6 +1483,9 @@ dialog.ds-spotlight[open] .ds-spotlight__sat {
   transition: opacity var(--ds-fade) var(--motion-easing-fade) calc(var(--ds-standard) * 0.45), visibility 0s linear 0s;
 }
 
+/* ---------- kbd, skeleton, banner, command palette (docs/03, docs/18) ---------- */
+
+/* Keycap hint: desktop-only variant hides on coarse touch viewports so touch UIs never waste space. */
 .ds-kbd {
   display: inline-flex;
   align-items: center;
@@ -1332,6 +1508,7 @@ dialog.ds-spotlight[open] .ds-spotlight__sat {
   .ds-kbd--desktop { display: none; }
 }
 
+/* Skeleton loading placeholder: use only on first load when no stale data exists; never render fake zeros. */
 .ds-skeleton {
   position: relative;
   display: block;
@@ -1355,6 +1532,7 @@ dialog.ds-spotlight[open] .ds-spotlight__sat {
 .ds-skeleton--circle { width: 40px; height: 40px; border-radius: var(--radius-full); }
 .ds-skeleton--card { height: 96px; border-radius: var(--component-card-radius); }
 
+/* Context banner: non-blocking inline strip for offline, stale-sync or partial-failure recovery. */
 .ds-banner {
   display: flex;
   flex-wrap: wrap;
@@ -1386,6 +1564,7 @@ dialog.ds-spotlight[open] .ds-spotlight__sat {
   background: var(--color-surface-2);
 }
 
+/* Command palette (Mod+K): keyboard-first action launcher built on native <dialog>. */
 dialog.ds-cmd {
   box-sizing: border-box;
   width: min(520px, calc(100vw - var(--space-32)));
@@ -1494,7 +1673,6 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
   font: var(--typography-body-font);
   text-align: start;
   cursor: pointer;
-  transition: background-color var(--ds-fade) var(--motion-easing-fade);
 }
 .ds-cmd__item > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .ds-cmd__item[aria-selected="true"],
@@ -1509,6 +1687,435 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
   font: var(--typography-subhead-font);
 }
 
+/* ---------- AI & agent visualizations ---------- */
+
+/* 1. Blocked-on-you swimlane timeline (.ds-wait-lanes): work spans in status.doing, human-wait spans
+ *    in status.you with diagonal hatching + duration text (never colour alone), in-place approval drawer. */
+.ds-wait-lanes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  min-width: 0;
+}
+.ds-wait-lanes__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+.ds-wait-lanes__title { margin: 0; font: var(--typography-card-title-font); color: var(--color-text); }
+.ds-wait-lanes__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  font: var(--typography-footnote-font);
+  color: var(--color-text-2);
+  font-variant-numeric: tabular-nums;
+}
+.ds-wait-lanes__axis,
+.ds-wait-lanes__lane {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr) 52px;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+}
+.ds-wait-lanes__axis {
+  font: var(--typography-caption-font);
+  color: var(--color-text-2);
+  font-variant-numeric: tabular-nums;
+}
+.ds-wait-lanes__ticks { display: flex; justify-content: space-between; min-width: 0; }
+.ds-wait-lanes__name {
+  font: var(--typography-footnote-font);
+  font-weight: 500;
+  color: var(--color-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.ds-wait-lanes__total {
+  font: var(--typography-caption-font);
+  color: var(--color-text-2);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.ds-wait-lanes__track {
+  position: relative;
+  height: 30px;
+  border-radius: var(--radius-8);
+  background: var(--color-surface-2);
+  overflow: hidden;
+  min-width: 0;
+}
+.ds-wait-lanes__now {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 5%;
+  width: 2px;
+  background: var(--color-status-you);
+  opacity: 0.72;
+  pointer-events: none;
+}
+.ds-wait-lanes__span {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  border-radius: 6px;
+  padding: 0 var(--space-8);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  font: var(--typography-caption-font);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+  max-width: 100%;
+}
+.ds-wait-lanes__span > span:first-child { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ds-wait-lanes__span--work {
+  background: color-mix(in srgb, var(--color-status-doing) var(--color-subtle-strength), var(--color-surface));
+  color: var(--color-status-doing);
+}
+.ds-wait-lanes__span--wait {
+  border: 0;
+  margin: 0;
+  cursor: pointer;
+  justify-content: space-between;
+  background-color: color-mix(in srgb, var(--color-status-you) var(--color-subtle-strength), var(--color-surface));
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--color-status-you) var(--color-subtle-strength), var(--color-surface)) 0 6px,
+    color-mix(in srgb, var(--color-status-you) 5%, var(--color-surface)) 6px 12px
+  );
+  background-size: 17px 17px;
+  color: var(--color-status-you);
+  transition: filter var(--ds-fade) var(--motion-easing-fade), box-shadow var(--ds-fade) var(--motion-easing-fade), background-color var(--ds-fade) var(--motion-easing-fade), color var(--ds-fade) var(--motion-easing-fade);
+}
+.ds-wait-lanes__span--wait:hover { filter: brightness(0.97); }
+.ds-wait-lanes__span--wait:focus-visible { outline: none; box-shadow: inset var(--ds-focus); }
+.ds-wait-lanes__span--wait[aria-expanded="true"] { box-shadow: inset 0 0 0 2px var(--color-status-you); }
+.ds-wait-lanes__span--wait[data-live="true"] { animation: ds-wait-hatch 1.6s linear infinite; }
+.ds-wait-lanes__span--wait[data-resolved="true"] {
+  background-image: none;
+  background-color: color-mix(in srgb, var(--color-status-done) var(--color-subtle-strength), var(--color-surface));
+  color: var(--color-status-done);
+  animation: none;
+  cursor: default;
+}
+@keyframes ds-wait-hatch {
+  from { background-position: 0 0; }
+  to { background-position: 17px 0; }
+}
+.ds-wait-lanes__drawer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  padding: var(--space-12);
+  border-radius: var(--radius-12);
+  background: var(--color-bg-bottom);
+  overflow-wrap: anywhere;
+  animation: ds-agent-in var(--ds-quick) var(--motion-spring-quick-easing) both;
+}
+.ds-wait-lanes__drawer[hidden] { display: none; }
+.ds-wait-lanes__drawer-title { font: var(--typography-subhead-font); font-weight: 600; color: var(--color-text); }
+.ds-wait-lanes__drawer-desc { font: var(--typography-footnote-font); color: var(--color-text-2); }
+
+/* 2. Decision inbox (.ds-decision-inbox): one-click concrete answers that confirm in green and fold smoothly. */
+.ds-decision-inbox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  min-width: 0;
+}
+.ds-decision-inbox__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+.ds-decision-inbox__title { margin: 0; font: var(--typography-card-title-font); color: var(--color-text); }
+.ds-decision-inbox__count {
+  font: var(--typography-footnote-font);
+  color: var(--color-text-2);
+  font-variant-numeric: tabular-nums;
+}
+.ds-decision-inbox__item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  padding: var(--space-12) 0;
+  border-top: 1px solid var(--color-hairline);
+  min-width: 0;
+  transition: opacity var(--ds-fade) var(--motion-easing-fade);
+}
+.ds-decision-inbox__item:first-child { border-top: 0; padding-top: 0; }
+.ds-decision-inbox__item:last-child { padding-bottom: 0; }
+.ds-decision-inbox__q { font: var(--typography-subhead-font); font-weight: 600; color: var(--color-text); overflow-wrap: anywhere; }
+.ds-decision-inbox__detail { font: var(--typography-footnote-font); color: var(--color-text-2); overflow-wrap: anywhere; }
+.ds-decision-inbox__done {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  font: var(--typography-footnote-font);
+  color: var(--color-status-done);
+  font-weight: 500;
+  animation: ds-agent-in var(--ds-quick) var(--motion-spring-quick-easing) both;
+}
+.ds-decision-inbox__done[hidden] { display: none; }
+.ds-decision-inbox__item[data-state="resolved"] .ds-decision-inbox__body { display: none; }
+.ds-decision-inbox__item[data-state="resolved"] .ds-decision-inbox__done { display: flex; }
+
+/* 3. AI thinking & tool-call trail (.ds-ai-trail): one-line collapsible summary + calm step rail + source chips. */
+.ds-ai-trail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  min-width: 0;
+}
+.ds-ai-trail__toggle {
+  width: 100%;
+  min-height: var(--component-button-height);
+  padding: var(--space-4) 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font: var(--typography-subhead-font);
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  text-align: left;
+  cursor: pointer;
+}
+.ds-ai-trail__toggle:focus-visible { outline: none; box-shadow: var(--ds-focus); border-radius: var(--radius-8); }
+.ds-ai-trail__summary { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.ds-ai-trail__timer {
+  font: var(--typography-footnote-font);
+  color: var(--color-text-2);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.ds-ai-trail__chevron {
+  width: 16px;
+  height: 16px;
+  color: var(--color-text-2);
+  flex-shrink: 0;
+  transition: transform var(--ds-quick) var(--motion-spring-quick-easing);
+}
+.ds-ai-trail__toggle[aria-expanded="true"] .ds-ai-trail__chevron { transform: rotate(180deg); }
+.ds-ai-trail__steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  padding-left: var(--space-12);
+  border-left: 2px solid var(--color-surface-2);
+  min-width: 0;
+}
+.ds-ai-trail__steps[hidden] { display: none; }
+.ds-ai-trail__step {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-12);
+  background: var(--color-bg-bottom);
+  min-width: 0;
+  animation: ds-agent-in var(--ds-quick) var(--motion-spring-quick-easing) calc(var(--ds-i, 0) * var(--motion-stagger-list)) both;
+}
+.ds-ai-trail__step-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+}
+.ds-ai-trail__step-name {
+  font: var(--typography-footnote-font);
+  font-weight: 600;
+  color: var(--color-text);
+}
+.ds-ai-trail__step-desc {
+  flex: 1 1 120px;
+  min-width: 0;
+  font: var(--typography-footnote-font);
+  color: var(--color-text-2);
+  overflow-wrap: anywhere;
+}
+.ds-ai-trail__step-ms {
+  font: var(--typography-caption-font);
+  color: var(--color-text-2);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.ds-ai-trail__step[data-status="done"] .ds-ai-trail__step-ms { color: var(--color-status-done); }
+.ds-ai-trail__step[data-status="error"] .ds-ai-trail__step-ms { color: var(--color-danger-text); }
+.ds-ai-trail__step[data-status="error"] {
+  background: color-mix(in srgb, var(--color-danger) 8%, var(--color-bg-bottom));
+}
+.ds-ai-trail__detail {
+  font: var(--typography-caption-font);
+  font-family: var(--font-family-mono);
+  color: var(--color-text-2);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-hairline);
+  overflow-wrap: anywhere;
+}
+.ds-ai-trail__detail[hidden] { display: none; }
+.ds-ai-trail__sources { display: flex; flex-wrap: wrap; gap: var(--space-6); }
+.ds-ai-trail__chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px var(--space-8);
+  border-radius: var(--radius-full);
+  background: var(--color-surface-2);
+  color: var(--color-text-2);
+  font: var(--typography-caption-font);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+/* 4. Belief trail & smart recommendation (.ds-belief-trail, .ds-rec-card): evidence shifts on a centred
+ *    axis + confidence-signal suggestion card with one-tap accept, alternatives & 5 s undo. */
+.ds-belief-trail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  min-width: 0;
+}
+.ds-belief-trail__head,
+.ds-belief-trail__row {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+}
+.ds-belief-trail__head {
+  font: var(--typography-caption-font);
+  color: var(--color-text-2);
+}
+.ds-belief-trail__poles { display: flex; justify-content: space-between; gap: var(--space-4); }
+.ds-belief-trail__axis {
+  position: relative;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--color-surface-2);
+}
+.ds-belief-trail__mid {
+  position: absolute;
+  left: 50%;
+  top: 2px;
+  bottom: 2px;
+  width: 1.5px;
+  background: var(--color-text-3);
+}
+.ds-belief-trail__fill {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  border-radius: 4px;
+  left: min(50%, var(--pos, 50%));
+  width: max(0%, calc(max(50%, var(--pos, 50%)) - min(50%, var(--pos, 50%))));
+  background: var(--ds-tint, var(--color-accent));
+  opacity: 0.24;
+}
+.ds-belief-trail__dot {
+  position: absolute;
+  top: 50%;
+  left: var(--pos, 50%);
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-full);
+  background: var(--ds-tint, var(--color-accent));
+  transform: translate(-50%, -50%);
+}
+.ds-belief-trail__label {
+  font: var(--typography-footnote-font);
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.ds-belief-trail__delta {
+  font: var(--typography-footnote-font);
+  font-weight: 600;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.ds-belief-trail__delta--neg { color: var(--color-warning-text); }
+.ds-belief-trail__delta--pos { color: var(--color-status-done); }
+
+.ds-rec-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  padding: var(--space-12);
+  border-radius: var(--radius-12);
+  background: var(--color-bg-bottom);
+  min-width: 0;
+}
+.ds-rec-card__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+}
+.ds-rec-card__signal {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 12px;
+  flex-shrink: 0;
+}
+.ds-rec-card__signal > i {
+  display: block;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--color-accent-text);
+}
+.ds-rec-card__signal > i[data-off="true"] { background: var(--color-surface-2); }
+.ds-rec-card__reason {
+  font: var(--typography-footnote-font);
+  color: var(--color-text-2);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.ds-rec-card__actions { display: flex; flex-wrap: wrap; gap: var(--space-8); }
+
+@keyframes ds-agent-in {
+  from { opacity: 0; transform: translateY(var(--motion-distance-small)); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (max-width: 480px) {
+  .ds-wait-lanes__axis,
+  .ds-wait-lanes__lane { grid-template-columns: 64px minmax(0, 1fr) 44px; gap: var(--space-6); }
+  .ds-belief-trail__head,
+  .ds-belief-trail__row { grid-template-columns: 68px minmax(0, 1fr) 38px; gap: var(--space-6); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-wait-lanes__span--wait[data-live="true"] { animation: none; }
+  .ds-wait-lanes__drawer,
+  .ds-decision-inbox__done,
+  .ds-ai-trail__step { animation: ds-fade-in var(--ds-fade) var(--motion-easing-fade) both; }
+  .ds-ai-trail__chevron { transition-duration: var(--ds-fade); }
+}
+
+/* ---------- craft micro-interactions (Ref-05) ---------- */
+
+/*
+ * Ref-05 (docs/17): the 16 studio scenes of Yanis Lebzar's 60fps reel, rebuilt 1:1. What lives here is material and
+ * behaviour hooks only (scene copy and illustration stay in showcase/index.html). The --craft-* palette is declared per
+ * theme scope, so a light card nested in a dark page (or the reverse) keeps its own pairs: every text pair >= 4.5:1.
+ */
 :root,
 [data-theme="light"] {
   --craft-studio: #f0f0ec;
@@ -1666,6 +2273,7 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
   --ds-undo-trash-fg: #b42318;
 }
 
+/* Studio card: hairline + three stacked soft shadows (contact, lift, ambient), 24 radius, warm white. */
 .ds-craft-card {
   position: relative;
   box-sizing: border-box;
@@ -1682,6 +2290,7 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
 .ds-craft-sub { margin: 0; font: 400 15px/1.4 var(--font-family-sans); color: var(--craft-ink-2); }
 .ds-stone { background: var(--craft-stone); }
 
+/* Craft buttons: one pill shape, five fills. Hover only where a pointer can hover. */
 .ds-cbtn {
   --cbtn-bg: transparent;
   --cbtn-fg: var(--craft-ink);
@@ -1732,6 +2341,7 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
   .ds-cbtn--ghost:not(:disabled):not([aria-disabled="true"]):hover { --cbtn-bg: var(--craft-stone); --cbtn-fg: var(--craft-ink); }
 }
 
+/* In-place morphing button (idle -> busy -> done / error); ds.morphButton also eases the width between labels. */
 .ds-btn--morph { overflow: hidden; }
 .ds-btn.ds-btn--morph {
   gap: var(--space-8);
@@ -1762,7 +2372,7 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
   background: color-mix(in srgb, var(--color-status-done) 10%, var(--color-surface));
   color: var(--color-status-done);
 }
-
+/* Completed and busy morph buttons stay fully opaque so composited contrast stays >= 4.5:1 (no 0.4 disabled washout). */
 .ds-btn--morph[data-state="done"]:disabled,
 .ds-btn--morph[data-state="done"][aria-disabled="true"] { opacity: 1; cursor: default; }
 .ds-btn--morph[data-state="busy"][aria-disabled="true"],
@@ -1787,7 +2397,7 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
   border-radius: 50%;
   background: currentColor;
 }
-
+/* Checklist step button (Ref-05 scene 1): outline "Start" -> solid when its row leads -> soft "Verifying..." -> frameless green "Done". */
 .ds-step-btn.ds-btn--morph { gap: 0; }
 .ds-step-btn .ds-btn__indicator { display: none; }
 .ds-step-btn[data-state="idle"] { --cbtn-bg: var(--craft-card); --cbtn-ring: var(--craft-line-strong); --cbtn-fg: var(--craft-ink); }
@@ -1805,8 +2415,10 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
   to { opacity: 1; transform: scale(1); }
 }
 
+/* Micro-blur swap label (small text only; never on glass or large surfaces) */
 .ds-blur-swap { display: inline-block; will-change: transform, opacity; }
 
+/* Status ring: dashed (to do) -> green arc that grows while it spins (busy) -> filled disc + drawn tick (done). */
 .ds-check-ring {
   position: relative;
   display: inline-grid;
@@ -1872,6 +2484,8 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
 .ds-check-ring[data-state="done"] .ds-check-ring__tick { opacity: 1; stroke-dashoffset: 0; transition: stroke-dashoffset 280ms var(--motion-easing-draw) 200ms, opacity 1ms linear 200ms; }
 .ds-check-ring--sm { width: 20px; height: 20px; }
 
+/* Segmented progress ring: N arcs with gaps; arcs draw in as steps finish, gaps close at the end and the ring turns into a
+   filled check. ds.progressRing() builds it and writes per-arc --len / --off / --full / --off-full (SVG user units). */
 .ds-ring {
   --ring-size: 52px;
   position: relative;
@@ -1933,6 +2547,7 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
 .ds-ring[data-complete="true"] .ds-ring__check { opacity: 1; transform: scale(1); transition-delay: 700ms; }
 .ds-ring[data-complete="true"] .ds-ring__check path { stroke-dashoffset: 0; transition-delay: 820ms; }
 
+/* Shared gliding highlight: one stone layer that homes in on the active row and tracks it while the list re-lays out. */
 .ds-glide {
   position: absolute;
   top: 0;
@@ -1948,6 +2563,7 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
 }
 .ds-glide[data-visible="true"] { opacity: 1; }
 
+/* Pill tabs: one white pill glides between options on a stone track (code tabs, travel modes, pause length, billing). */
 .ds-pill-tabs {
   position: relative;
   display: flex;
@@ -2010,6 +2626,8 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
   .ds-pill-tabs__tab:not([aria-selected="true"]):not([aria-checked="true"]):hover { background: var(--craft-stone-press); color: var(--craft-ink); }
 }
 
+/* 6-slot OTP: 3-3 groups, one focus ring that slides between slots, 40ms verification wave, red / green states, and a
+   final seal where the slots fill, close their gaps and become one "Verified" pill. */
 .ds-otp {
   --otp-w: 52px;
   --otp-h: 66px;
@@ -2166,6 +2784,8 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
 .ds-otp[data-sealed="true"] .ds-otp__seal { opacity: 1; transition-delay: 300ms; }
 .ds-otp[data-sealed="true"] .ds-otp__seal > span { filter: blur(0); opacity: 1; transition-delay: 380ms; }
 
+/* In-place API secret: only the middle folds into dots, char by char from the centre out; prefix and suffix never move
+   apart (right-aligned rows keep the suffix pinned). ds.toggleSecretMask wraps the middle into chars on first use. */
 .ds-secret-mask {
   display: inline-flex;
   align-items: baseline;
@@ -2208,6 +2828,7 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
   transition: background-color var(--ds-fade) var(--motion-easing-fade);
 }
 
+/* Shared-frame accordion: one stone frame glides and resizes via clip-path around whichever item is open. */
 .ds-accordion {
   --ds-acc-pad: 16px;
   position: relative;
@@ -2294,6 +2915,8 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
   transition-delay: 70ms, 70ms, 40ms, 0ms;
 }
 
+/* Month / range tiles: stone tiles, one green outline glides to the range (transform + size, never clip-path so the ring
+   stays a ring), skipped tiles draw a strike through their price. */
 .ds-range-grid {
   position: relative;
   display: grid;
@@ -2355,12 +2978,13 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
   transition: background-size 320ms var(--motion-easing-draw), color var(--ds-fade) var(--motion-easing-fade);
 }
 .ds-range-grid__cell[data-in-range="true"] small { color: var(--craft-green-text); }
-
+/* Skipped months step back to the card colour behind a hairline, as in the reel, but keep 4.5:1 text (they stay clickable). */
 .ds-range-grid__cell[data-skip="true"] { background: var(--craft-card); box-shadow: inset 0 0 0 1.5px var(--craft-line); color: var(--craft-ink-2); }
 .ds-range-grid__cell[data-skip="true"] small { background-size: 100% 1.2px; }
 .ds-range-grid__cell:focus-visible { outline: 2px solid var(--craft-blue); outline-offset: 2px; }
 .ds-range-grid__cell:disabled { cursor: default; }
 
+/* Contextual header bar: default <-> selection <-> high-contrast local undo capsule (with a deck edge for what folded in). */
 .ds-inline-bar {
   position: relative;
   display: grid;
@@ -2390,7 +3014,7 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
   background: var(--ds-undo-bg);
   color: var(--ds-undo-fg);
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.18), 0 12px 26px -10px rgb(0 0 0 / 0.4);
-
+  /* Stays opaque from frame 0 so composited text contrast never drops below 4.5:1 mid-entrance. */
   animation: ds-inline-undo-in var(--ds-standard) var(--motion-spring-standard-easing) backwards;
 }
 .ds-inline-bar__undo[data-stack] {
@@ -2454,6 +3078,7 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
 .ds-inline-bar__icon-btn:active { transform: scale(0.92); }
 .ds-inline-bar__icon-btn > svg { width: 17px; height: 17px; }
 
+/* 1:1 direct-manipulation scrub track */
 .ds-scrub {
   --scrub-p: 0;
   position: relative;
@@ -2503,6 +3128,8 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
 .ds-scrub[data-dragging="true"] .ds-scrub__thumb { transform: translate(-50%, -50%) scale(1.12); }
 .ds-scrub-instant .ds-number__digit > span { transition: none; }
 
+/* Curve scrubber (weather): the value is a point that rides a smooth curve; a stem, a glowing dot and a glass time pill
+   follow the finger 1:1. ds.curveScrub() draws the path and writes --cx / --cy. */
 .ds-curve {
   position: relative;
   height: var(--curve-h, 150px);
@@ -2572,6 +3199,7 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
   pointer-events: none;
 }
 
+/* Streaming answer: each word lands blurred in a fresh tint and settles into ink; citations bloom in place. */
 .ds-stream-chunk {
   display: inline;
   animation: ds-stream-in 240ms var(--motion-easing-expand) both;
@@ -2638,6 +3266,7 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
 }
 .ds-sources > .ds-av[data-gone="true"] { margin-left: -18px; opacity: 0; transform: scale(0.4); }
 
+/* Route bar: start ring, end dot and a line of solid / dotted legs; a new mode wipes in left to right over the old one. */
 .ds-route { position: relative; display: flex; align-items: center; gap: 7px; height: 20px; color: var(--craft-ink); }
 .ds-route__end { flex: none; box-sizing: border-box; border-radius: 50%; }
 .ds-route__end--from { width: 12px; height: 12px; box-shadow: inset 0 0 0 2.5px currentColor; }
@@ -2655,6 +3284,7 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
   background: radial-gradient(circle at 2px 2px, var(--seg, var(--craft-blue)) 1.7px, transparent 2.1px) 0 0 / 7.5px 4px repeat-x;
 }
 
+/* Holographic payment card + a deck that zooms one card into the hero spot and back into a 2x2 grid (ds.flip). */
 .ds-holo {
   position: relative;
   box-sizing: border-box;
@@ -2744,6 +3374,7 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
   font: 500 12.5px/1.2 var(--font-family-sans);
 }
 
+/* Progressive import: blurred, desaturated, a little zoomed at 0; crisp, full colour and 1:1 at 1 (--p, 0..1). */
 .ds-progressive { --p: 0; position: relative; overflow: hidden; border-radius: 10px; background: var(--craft-stone); isolation: isolate; }
 .ds-progressive__media {
   display: block;
@@ -2754,6 +3385,7 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
   transform-origin: 50% 50%;
 }
 
+/* Breadcrumbs that fold their middle into a ··· button with a tree menu. */
 .ds-crumbs {
   display: flex;
   align-items: center;
@@ -2826,6 +3458,7 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
 .ds-crumbs__menu-item:focus-visible { background: var(--craft-stone); outline: none; }
 .ds-crumbs__menu-item > svg { flex: none; width: 18px; height: 18px; color: var(--craft-ink-3); }
 
+/* Floating selection bar (browser tab multi-select): dark pill, count + one primary action with its shortcut. */
 .ds-float-bar {
   display: inline-flex;
   align-items: center;
@@ -2858,6 +3491,7 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
 .ds-float-bar__btn:focus-visible { outline: 2px solid #9ec5ff; outline-offset: 2px; }
 .ds-float-bar kbd { font: 500 11.5px/1 var(--font-family-sans); color: rgb(255 255 255 / 0.72); }
 
+/* Glass folder with paper peeking out, and a sheet of paper (desk scene). The front panel is frosted glass. */
 .ds-folder {
   --folder-a: #f7c7a8;
   --folder-b: #f4a98a;
@@ -2953,6 +3587,7 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
   box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.05), 0 1px 3px rgb(0 0 0 / 0.1), 0 8px 18px -10px rgb(0 0 0 / 0.25);
 }
 
+/* AI shorten: filler words fade, facts get an amber underline and fly into a "Facts removed" rail. */
 .ds-diff { color: var(--craft-ink); }
 .ds-diff__w { display: inline; transition: color 360ms var(--motion-easing-fade), opacity 360ms var(--motion-easing-fade); }
 .ds-diff[data-phase] .ds-diff__w[data-kind="filler"] { color: var(--craft-ink-2); }
@@ -2981,7 +3616,6 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
   font: 400 12.5px/1.35 var(--font-family-sans);
   text-align: start;
   cursor: pointer;
-  transition: background-color var(--ds-fade) var(--motion-easing-fade);
 }
 .ds-facts__card::before { content: ""; width: 5px; height: 5px; margin-top: 5px; border-radius: 50%; background: var(--craft-amber); }
 .ds-facts__card > svg { width: 13px; height: 13px; margin-top: 1px; color: var(--craft-ink-2); opacity: 0; transition: opacity var(--ds-fade) var(--motion-easing-fade); }
@@ -3001,6 +3635,7 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
   animation: ds-caret-blink 900ms steps(1) infinite;
 }
 
+/* Square selection tick (files) and file-type badge. */
 .ds-tick {
   appearance: none;
   -webkit-appearance: none;
@@ -3049,6 +3684,580 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
 .ds-filetype--fig { --ft-bg: var(--craft-ft-fig-bg); --ft-fg: var(--craft-ft-fig-fg); }
 .ds-filetype--png { --ft-bg: var(--craft-ft-png-bg); --ft-fg: var(--craft-ft-png-fg); }
 .ds-filetype--xls { --ft-bg: var(--craft-ft-xls-bg); --ft-fg: var(--craft-ft-xls-fg); }
+
+/* ---------- Continuous Morphing Tray ---------- */
+
+.ds-morph-stage {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-xl);
+  background: var(--color-bg-bottom);
+  min-width: 0;
+}
+.ds-morph-backdrop {
+  transition: filter var(--ds-standard) var(--motion-spring-standard-easing),
+    transform var(--ds-standard) var(--motion-spring-standard-easing);
+}
+.ds-morph-backdrop[data-dimmed="true"] {
+  filter: blur(2.5px);
+  transform: scale(0.985);
+}
+.ds-morph-tray {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 10;
+}
+.ds-morph-tray__scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--color-scrim);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--ds-fade) ease;
+}
+.ds-morph-tray[data-open="true"] .ds-morph-tray__scrim {
+  opacity: 1;
+  pointer-events: auto;
+}
+.ds-morph-tray__surface {
+  position: absolute;
+  left: 50%;
+  bottom: var(--space-16);
+  transform: translateX(-50%);
+  width: 52px;
+  height: 52px;
+  max-width: calc(100% - var(--space-24));
+  border-radius: var(--radius-full);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+  pointer-events: auto;
+  transition:
+    width var(--ds-standard) var(--motion-spring-standard-easing),
+    height var(--ds-standard) var(--motion-spring-standard-easing),
+    bottom var(--ds-standard) var(--motion-spring-standard-easing),
+    border-radius var(--ds-standard) var(--motion-spring-standard-easing);
+}
+.ds-morph-tray[data-closing="true"] .ds-morph-tray__surface {
+  transition-duration: var(--ds-standard-exit);
+}
+.ds-morph-tray[data-mode="menu"] .ds-morph-tray__surface {
+  width: min(228px, calc(100% - var(--space-24)));
+  height: 112px;
+  border-radius: var(--radius-xl);
+}
+.ds-morph-tray[data-mode="step1"] .ds-morph-tray__surface,
+.ds-morph-tray[data-mode="tray"] .ds-morph-tray__surface {
+  width: min(320px, calc(100% - var(--space-24)));
+  height: 236px;
+  max-height: calc(100% - var(--space-32));
+  border-radius: var(--radius-xl);
+}
+.ds-morph-tray[data-mode="step2"] .ds-morph-tray__surface {
+  width: min(320px, calc(100% - var(--space-24)));
+  height: 292px;
+  max-height: calc(100% - var(--space-32));
+  border-radius: var(--radius-xl);
+}
+.ds-morph-tray[data-mode="full"] .ds-morph-tray__surface {
+  width: 100%;
+  max-width: 100%;
+  height: 100%;
+  bottom: 0;
+  border-radius: var(--radius-xl);
+}
+.ds-morph-tray__pane {
+  position: absolute;
+  inset: 0;
+  padding: var(--space-16);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  opacity: 0;
+  filter: blur(var(--motion-exit-blur));
+  transform: scale(0.97);
+  pointer-events: none;
+  transition:
+    opacity var(--ds-fade-exit) ease,
+    filter var(--ds-fade-exit) ease,
+    transform var(--ds-quick) var(--motion-spring-quick-easing);
+}
+.ds-morph-tray__pane[data-active="true"] {
+  opacity: 1;
+  filter: blur(0);
+  transform: none;
+  pointer-events: auto;
+  transition-duration: var(--ds-fade), var(--ds-fade), var(--ds-quick);
+  transition-delay: 80ms;
+}
+.ds-morph-tray__pane[hidden] { display: none; }
+.ds-morph-tray__pane--fab { padding: 0; display: grid; place-items: center; }
+.ds-morph-tray__pane--menu { padding: var(--space-8); gap: var(--space-4); justify-content: center; }
+.ds-morph-tray__fab {
+  width: 100%;
+  height: 100%;
+  min-width: 44px;
+  min-height: 44px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--color-text);
+  font: 400 26px/1 var(--font-family-sans);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.ds-morph-tray__fab:focus-visible { outline: none; box-shadow: inset var(--ds-focus); }
+.ds-morph-tray__menu-item {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 var(--space-12);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text);
+  font: var(--typography-subhead-font);
+  font-weight: var(--font-weight-semibold);
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  cursor: pointer;
+  text-align: left;
+  transition: background-color var(--ds-fade) ease;
+}
+.ds-morph-tray__menu-item:hover { background: var(--color-surface-2); }
+.ds-morph-tray__menu-item:focus-visible { outline: none; box-shadow: inset var(--ds-focus); }
+.ds-morph-tray__steps {
+  display: flex;
+  justify-content: center;
+  gap: var(--space-6);
+}
+.ds-morph-tray__steps > i {
+  display: block;
+  height: 4px;
+  width: 16px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-2);
+  transition:
+    width var(--ds-standard) var(--motion-spring-standard-easing),
+    background-color var(--ds-fade) ease;
+}
+.ds-morph-tray__steps > i[data-active="true"] {
+  width: 28px;
+  background: var(--color-accent);
+}
+.ds-morph-tray__cta { margin-top: auto; }
+.ds-morph-tray__fly {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  margin: 0;
+}
+
+/* ---------- Slide-to-confirm & Top async pill (Ref-16) ---------- */
+
+.ds-slide-confirm {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 52px;
+  padding: 0 52px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-2);
+  overflow: hidden;
+  user-select: none;
+  touch-action: none;
+  transition: background-color var(--ds-fade) ease;
+}
+.ds-slide-confirm__fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--color-accent) 16%, transparent);
+  pointer-events: none;
+  transition: width var(--ds-standard) var(--motion-spring-standard-easing), background-color var(--ds-fade) ease;
+}
+.ds-slide-confirm[data-dragging="true"] .ds-slide-confirm__fill,
+.ds-slide-confirm[data-dragging="true"] .ds-slide-confirm__thumb {
+  transition: none;
+}
+.ds-slide-confirm[data-state="done"] .ds-slide-confirm__fill {
+  background: color-mix(in srgb, var(--color-status-done) 16%, transparent);
+}
+.ds-slide-confirm[data-state="error"] .ds-slide-confirm__fill {
+  background: color-mix(in srgb, var(--color-danger) 16%, transparent);
+}
+.ds-slide-confirm__label {
+  position: relative;
+  z-index: 1;
+  font: var(--typography-subhead-font);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
+  pointer-events: none;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  transition: opacity var(--ds-fade) ease;
+}
+.ds-slide-confirm[data-state="error"] .ds-slide-confirm__label {
+  color: var(--color-danger-text);
+}
+.ds-slide-confirm__thumb {
+  position: absolute;
+  left: 4px;
+  top: 50%;
+  z-index: 2;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--color-accent-strong);
+  color: var(--color-on-accent);
+  font: 600 17px/1 var(--font-family-sans);
+  display: grid;
+  place-items: center;
+  cursor: grab;
+  transform: translate(0, -50%);
+  box-shadow: var(--shadow-sm);
+  transition:
+    transform var(--ds-standard) var(--motion-spring-standard-easing),
+    background-color var(--ds-fade) ease,
+    color var(--ds-fade) ease;
+}
+.ds-slide-confirm__thumb:active { cursor: grabbing; }
+.ds-slide-confirm__thumb:focus-visible { outline: none; box-shadow: var(--ds-focus); }
+.ds-slide-confirm__thumb[aria-disabled="true"],
+.ds-slide-confirm__thumb:disabled { cursor: default; }
+.ds-slide-confirm[data-state="done"] .ds-slide-confirm__thumb {
+  background: var(--color-surface-raised);
+  color: var(--color-status-done);
+}
+.ds-slide-confirm[data-state="error"] .ds-slide-confirm__thumb {
+  background: var(--color-surface-raised);
+  color: var(--color-danger-text);
+}
+
+.ds-async-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-height: 36px;
+  max-width: 100%;
+  padding: var(--space-6) var(--space-16);
+  border-radius: var(--radius-full);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  font: var(--typography-subhead-font);
+  font-weight: var(--font-weight-semibold);
+  box-shadow: var(--shadow-md);
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transition:
+    opacity var(--ds-fade) ease,
+    transform var(--ds-standard) var(--motion-spring-standard-easing);
+}
+.ds-async-pill[data-state="idle"] {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.94);
+  pointer-events: none;
+  transition-duration: var(--ds-fade-exit), var(--ds-standard-exit);
+}
+.ds-async-pill__dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: var(--radius-full);
+  background: var(--color-accent-strong);
+  transition: background-color var(--ds-fade) ease;
+}
+.ds-async-pill[data-state="busy"] .ds-async-pill__dot {
+  animation: ds-pulse var(--motion-duration-pulse, 1.6s) ease-in-out infinite;
+}
+.ds-async-pill[data-state="done"] .ds-async-pill__dot {
+  background: var(--color-status-done);
+}
+.ds-async-pill[data-state="error"] .ds-async-pill__dot {
+  background: var(--color-danger-text);
+}
+.ds-async-pill__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ds-async-pill[data-state="error"] .ds-async-pill__text {
+  color: var(--color-danger-text);
+}
+.ds-async-pill__delta {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-status-done);
+}
+.ds-async-pill__delta:empty { display: none; }
+
+/* ---------- Ref-17 motion craft primitives: toast stack, side drawer, stage recession, dark rim, frequency ---------- */
+
+/* High-frequency interactions (keyboard arrow highlights, repeat tooltips): opt into instant 0 ms response on the element itself. */
+[data-ds-instant] {
+  transition-duration: 0ms !important;
+  transition-delay: 0ms !important;
+}
+
+/* Dark-mode subtle top specular rim on elevated surfaces (uses --material-glass-highlight token; zero hardcoded colour,
+   and .ds-card does not append var(--component-card-shadow) because --component-card-shadow is none). */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .ds-card {
+    box-shadow: inset 0 1px 0 var(--material-glass-highlight);
+  }
+  :root:not([data-theme="light"]) .ds-sheet,
+  :root:not([data-theme="light"]) dialog.ds-drawer,
+  :root:not([data-theme="light"]) dialog.ds-cmd,
+  :root:not([data-theme="light"]) .ds-toast-stack__item {
+    box-shadow: inset 0 1px 0 var(--material-glass-highlight), var(--shadow-lg);
+  }
+}
+[data-theme="dark"] .ds-card {
+  box-shadow: inset 0 1px 0 var(--material-glass-highlight);
+}
+[data-theme="dark"] .ds-sheet,
+[data-theme="dark"] dialog.ds-drawer,
+[data-theme="dark"] dialog.ds-cmd,
+[data-theme="dark"] .ds-toast-stack__item {
+  box-shadow: inset 0 1px 0 var(--material-glass-highlight), var(--shadow-lg);
+}
+
+/* Stacked toast container (Sonner-inspired depth cascade in Top Layer via popover="manual" with Safari 16 data-open fallback). */
+.ds-toast-stack {
+  position: fixed;
+  inset: auto auto calc(var(--space-24) + env(safe-area-inset-bottom)) 50%;
+  z-index: 65;
+  box-sizing: border-box;
+  width: min(360px, calc(100vw - var(--space-32)));
+  height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+  background: transparent;
+  color: var(--color-text);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.ds-toast-stack[data-expanded="true"] {
+  height: var(--stack-height, 0px);
+  pointer-events: auto;
+}
+.ds-toast-stack:not([data-open]) {
+  display: none;
+}
+@supports selector(:popover-open) {
+  .ds-toast-stack:popover-open {
+    display: block;
+  }
+}
+.ds-toast-stack__item {
+  position: absolute;
+  inset: auto 0 0 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-12) var(--space-16);
+  border-radius: var(--radius-md);
+  color: var(--color-text);
+  font: var(--typography-subhead-font);
+  background: color-mix(in srgb, var(--color-surface-raised) 88%, transparent);
+  -webkit-backdrop-filter: blur(var(--material-glass-blur)) saturate(var(--material-glass-saturate));
+  backdrop-filter: blur(var(--material-glass-blur)) saturate(var(--material-glass-saturate));
+  box-shadow: inset 0 1px 0 var(--material-glass-highlight), var(--shadow-md);
+  transform-origin: center bottom;
+  transform: translate3d(0, calc(var(--stack-y, 0px) + var(--drag-y, 0px)), 0) scale(var(--stack-scale, 1));
+  opacity: var(--stack-opacity, 1);
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  transition:
+    transform var(--ds-standard) var(--motion-spring-standard-easing),
+    opacity var(--ds-fade) var(--motion-easing-fade);
+}
+.ds-toast-stack__item[data-behind="true"] {
+  pointer-events: none;
+}
+.ds-toast-stack[data-expanded="true"] .ds-toast-stack__item[data-visible="true"] {
+  pointer-events: auto;
+}
+.ds-toast-stack__item[data-visible="false"] {
+  opacity: 0;
+  pointer-events: none;
+}
+.ds-toast-stack__item[data-entering="true"] {
+  opacity: 0;
+  transform: translate3d(0, 24px, 0) scale(0.96);
+}
+.ds-toast-stack__item[data-leaving="true"] {
+  opacity: 0;
+  pointer-events: none;
+  transform: translate3d(0, calc(var(--stack-y, 0px) + var(--drag-y, 0px) + 32px), 0) scale(0.94);
+  transition-duration: var(--ds-standard-exit), var(--ds-fade-exit);
+}
+.ds-toast-stack__item[data-dragging="true"] {
+  transition: none;
+}
+.ds-toast-stack__msg {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+.ds-toast-stack__action {
+  flex: none;
+  margin: -6px -4px -6px 0;
+  padding: var(--space-8) var(--space-12);
+  border: 0;
+  border-radius: var(--radius-full);
+  background: none;
+  color: var(--color-accent-text);
+  font: inherit;
+  font-weight: var(--font-weight-semibold);
+  cursor: pointer;
+}
+.ds-toast-stack__action:hover {
+  background: var(--color-surface-2);
+}
+.ds-toast-stack__action:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* Vaul-style native Top-Layer side drawer (<dialog class="ds-drawer">). */
+dialog.ds-drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  width: min(var(--ds-drawer-width, 440px), calc(100vw - var(--space-16)));
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--component-sheet-radius) 0 0 var(--component-sheet-radius);
+  overflow: hidden;
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-lg);
+  color: var(--color-text);
+  font: var(--typography-body-font);
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform var(--ds-standard) var(--motion-spring-standard-easing),
+    overlay var(--ds-standard) allow-discrete,
+    display var(--ds-standard) allow-discrete;
+}
+dialog.ds-drawer[data-side="left"] {
+  inset: 0 auto 0 0;
+  border-radius: 0 var(--component-sheet-radius) var(--component-sheet-radius) 0;
+}
+dialog.ds-drawer:not([open]) {
+  display: none;
+  transform: translate3d(105%, 0, 0);
+  transition-duration: var(--ds-standard-exit);
+}
+dialog.ds-drawer[data-side="left"]:not([open]) {
+  transform: translate3d(-105%, 0, 0);
+}
+@starting-style {
+  dialog.ds-drawer[open] {
+    transform: translate3d(105%, 0, 0);
+  }
+  dialog.ds-drawer[data-side="left"][open] {
+    transform: translate3d(-105%, 0, 0);
+  }
+}
+dialog.ds-drawer::backdrop {
+  background: var(--color-scrim, rgb(0 0 0 / 0.2));
+  opacity: 1;
+  transition:
+    opacity var(--ds-standard) var(--motion-easing-fade),
+    overlay var(--ds-standard) allow-discrete,
+    display var(--ds-standard) allow-discrete;
+}
+dialog.ds-drawer:not([open])::backdrop {
+  opacity: 0;
+  transition-duration: var(--ds-standard-exit);
+}
+@starting-style {
+  dialog.ds-drawer[open]::backdrop {
+    opacity: 0;
+  }
+}
+dialog.ds-drawer[data-dragging] {
+  transition: none;
+}
+.ds-drawer__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  padding: var(--space-16) var(--space-20);
+  box-shadow: inset 0 -1px 0 var(--color-hairline);
+}
+.ds-drawer__title {
+  margin: 0;
+  min-width: 0;
+  font: var(--typography-headline-font);
+  text-wrap: balance;
+  outline: none;
+}
+.ds-drawer__body {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-16) var(--space-20) calc(var(--space-20) + env(safe-area-inset-bottom));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--space-16);
+}
+.ds-drawer__handle {
+  position: absolute;
+  top: 50%;
+  left: 6px;
+  width: 5px;
+  height: 40px;
+  margin-top: -20px;
+  border-radius: 3px;
+  background: var(--color-text-3);
+  opacity: 0.65;
+  cursor: grab;
+  touch-action: none;
+}
+dialog.ds-drawer[data-side="left"] .ds-drawer__handle {
+  left: auto;
+  right: 6px;
+}
+
+/* Optional Vaul-style background stage recession. Never place [data-ds-drawer-stage] on body/.ds-page or wrap position:fixed descendants. */
+[data-ds-drawer-stage] {
+  transform-origin: center top;
+  transition:
+    transform var(--ds-standard) var(--motion-spring-standard-easing),
+    border-radius var(--ds-standard) var(--motion-spring-standard-easing);
+}
+[data-ds-drawer-stage][data-ds-stage-dragging="true"] {
+  transition: none;
+}
+
+/* ---------- reduced motion ---------- */
 
 @media (prefers-reduced-motion: reduce) {
   :root {
@@ -3179,9 +4388,54 @@ dialog.ds-cmd:not([open])::backdrop { opacity: 0; transition-duration: var(--ds-
   .ds-diff__fact { transition-duration: var(--ds-fade); }
   .ds-diff__mark { animation: none; }
   .ds-skeleton::after { animation: none; opacity: 0; }
+  .ds-morph-backdrop { transition: opacity var(--ds-fade) ease; }
+  .ds-morph-backdrop[data-dimmed="true"] { filter: none; transform: none; }
+  .ds-morph-tray__scrim { transition: opacity var(--ds-fade) ease; }
+  .ds-morph-tray__surface { transition: none; transform: translateX(-50%); }
+  .ds-morph-tray__pane {
+    transition-property: opacity;
+    transition-duration: var(--ds-fade);
+    transition-delay: 0ms;
+    filter: none;
+    transform: none;
+  }
+  .ds-morph-tray__pane[data-active="true"] { transition-duration: var(--ds-fade); transition-delay: 0ms; }
+  .ds-morph-tray__steps > i { transition-property: background-color; transition-duration: var(--ds-fade); }
+  .ds-slide-confirm__fill,
+  .ds-slide-confirm__thumb { transition: none; }
+  .ds-async-pill,
+  .ds-async-pill[data-state="idle"] { transition: opacity var(--ds-fade) ease; transform: none; }
+  .ds-async-pill[data-state="busy"] .ds-async-pill__dot { animation: none; }
   dialog.ds-cmd,
   dialog.ds-cmd:not([open]) { transform: none; }
   @starting-style {
     dialog.ds-cmd[open] { transform: none; }
+  }
+  .ds-toast-stack__item {
+    transition: opacity var(--ds-fade) ease;
+  }
+  .ds-toast-stack__item[data-entering="true"],
+  .ds-toast-stack__item[data-leaving="true"] {
+    transform: translate3d(0, var(--stack-y, 0px), 0);
+  }
+  dialog.ds-drawer,
+  dialog.ds-drawer:not([open]),
+  dialog.ds-drawer[data-side="left"]:not([open]) {
+    transform: none;
+  }
+  dialog.ds-drawer {
+    transition: opacity var(--ds-fade) ease, overlay var(--ds-fade) allow-discrete, display var(--ds-fade) allow-discrete;
+  }
+  dialog.ds-drawer:not([open]) { opacity: 0; }
+  @starting-style {
+    dialog.ds-drawer[open],
+    dialog.ds-drawer[data-side="left"][open] { transform: none; opacity: 0; }
+  }
+  [data-ds-drawer-stage] {
+    transition: none;
+    transform: none !important;
+  }
+  [data-ds-drawer-stage][data-ds-stage-receded="true"] {
+    border-radius: 0 !important;
   }
 }

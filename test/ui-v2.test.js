@@ -81,7 +81,9 @@ async function openCdp(chromeBin, userDataDir) {
   };
   const evalJs = async (expression) => {
     const res = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
-    if (res.exceptionDetails) throw new Error(res.exceptionDetails.text || 'JS error');
+    if (res.exceptionDetails) {
+      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'JS error');
+    }
     return res.result?.value;
   };
   const close = async () => {
@@ -211,6 +213,123 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     assert.equal(desktopState.hasTable, true);
     assert.equal(desktopState.hasCode, true);
     assert.equal(desktopState.hasComposerBtn, true);
+
+    // 1b. Verify offline ds.js motion kernel, NumberFlow Shadow DOM CSP nonce stylesheet, and auto/manual theme contrast.
+    const dsAndThemeCheck = await cdp.evalJs(`(() => {
+      const parseColor = (str) => {
+        const s = String(str || '').trim();
+        const srgb = /^color\\(srgb\\s+([\\d.]+)\\s+([\\d.]+)\\s+([\\d.]+)(?:\\s*\\/\\s*([\\d.]+))?\\)$/.exec(s);
+        if (srgb) {
+          return {
+            r: Number(srgb[1]) * 255,
+            g: Number(srgb[2]) * 255,
+            b: Number(srgb[3]) * 255,
+            a: srgb[4] !== undefined ? Number(srgb[4]) : 1,
+          };
+        }
+        const m = /^rgba?\\(([^)]+)\\)$/.exec(s);
+        if (!m) throw new Error('Unsupported computed color: ' + s);
+        const p = m[1].split(/[,/\\s]+/).filter(Boolean).map(Number);
+        return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 };
+      };
+      const blend = (fg, bg) => ({
+        r: fg.r * fg.a + bg.r * (1 - fg.a),
+        g: fg.g * fg.a + bg.g * (1 - fg.a),
+        b: fg.b * fg.a + bg.b * (1 - fg.a),
+      });
+      const lum = ({ r, g, b }) => {
+        const c = (v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
+        return 0.2126 * c(r) + 0.7152 * c(g) + 0.0722 * c(b);
+      };
+      const contrast = (a, b) => {
+        const la = lum(a);
+        const lb = lum(b);
+        return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+      };
+
+      const nonce = document.querySelector('meta[name="csp-nonce"]')?.getAttribute('content') || '';
+      const host = document.createElement('span');
+      document.body.append(host);
+      const flow = window.ds.numberFlow(host, 42, { nonce });
+      const nf = flow?.el;
+      const sr = nf?.shadowRoot;
+      const styleEl = sr?.querySelector('style');
+      const initSheetCount = sr?.styleSheets?.length ?? 0;
+      const initRulesCount = initSheetCount ? sr.styleSheets[0].cssRules.length : 0;
+      const styleNonceMatch = Boolean(nonce && styleEl && styleEl.nonce === nonce);
+      flow.update(43);
+      const updatedVal = nf?.value;
+      const afterSheetCount = sr?.styleSheets?.length ?? 0;
+      const afterRulesCount = afterSheetCount ? sr.styleSheets[0].cssRules.length : 0;
+      flow.destroy();
+      host.remove();
+
+      // Measure computed contrast on .pri-btn and .badge.ok over --card in current light mode.
+      const cardProbe = document.createElement('div');
+      cardProbe.className = 'panel';
+      const badgeOk = document.createElement('span');
+      badgeOk.className = 'badge ok';
+      badgeOk.textContent = 'active';
+      cardProbe.append(badgeOk);
+      document.body.append(cardProbe);
+      const cardBg = parseColor(getComputedStyle(cardProbe).backgroundColor);
+      const badgeBg = blend(parseColor(getComputedStyle(badgeOk).backgroundColor), cardBg);
+      const badgeFg = parseColor(getComputedStyle(badgeOk).color);
+      const badgeOkContrast = contrast(badgeFg, badgeBg);
+      const priBtn = document.querySelector('.pri-btn');
+      const priContrast = contrast(
+        parseColor(getComputedStyle(priBtn).color),
+        parseColor(getComputedStyle(priBtn).backgroundColor),
+      );
+      cardProbe.remove();
+
+      return {
+        hasDs: Boolean(window.ds && typeof window.ds.flip === 'function' && typeof window.ds.numberFlow === 'function'),
+        hasKernel: Boolean(window.ds?.motionKernel?.()),
+        styleNonceMatch,
+        initSheetCount,
+        initRulesCount,
+        updatedVal,
+        afterSheetCount,
+        afterRulesCount,
+        badgeOkContrast,
+        priContrast,
+      };
+    })()`);
+    assert.equal(dsAndThemeCheck.hasDs, true);
+    assert.equal(dsAndThemeCheck.hasKernel, true);
+    assert.equal(dsAndThemeCheck.styleNonceMatch, true);
+    assert.ok(dsAndThemeCheck.initSheetCount >= 1);
+    assert.ok(dsAndThemeCheck.initRulesCount > 0);
+    assert.equal(dsAndThemeCheck.updatedVal, 43);
+    assert.ok(dsAndThemeCheck.afterSheetCount >= 1);
+    assert.ok(dsAndThemeCheck.afterRulesCount > 0);
+    assert.ok(dsAndThemeCheck.badgeOkContrast >= 4.5, `expected .badge.ok contrast >= 4.5, got ${dsAndThemeCheck.badgeOkContrast}`);
+    assert.ok(dsAndThemeCheck.priContrast >= 4.5, `expected .pri-btn contrast >= 4.5, got ${dsAndThemeCheck.priContrast}`);
+
+    // Verify auto light, auto dark, and OS-dark + manual data-theme="light" (zero OS-dark override leak).
+    await cdp.evalJs(`document.documentElement.removeAttribute('data-theme')`);
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+    const autoLight = await cdp.evalJs(`({ bg: getComputedStyle(document.body).backgroundColor, color: getComputedStyle(document.body).color })`);
+    assert.equal(autoLight.bg, 'rgb(242, 242, 247)');
+    assert.equal(autoLight.color, 'rgb(0, 0, 0)');
+
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+    const autoDark = await cdp.evalJs(`({ bg: getComputedStyle(document.body).backgroundColor, color: getComputedStyle(document.body).color })`);
+    assert.equal(autoDark.bg, 'rgb(0, 0, 0)');
+    assert.equal(autoDark.color, 'rgb(255, 255, 255)');
+
+    await cdp.evalJs(`document.documentElement.setAttribute('data-theme', 'light')`);
+    const osDarkManualLight = await cdp.evalJs(`({
+      bg: getComputedStyle(document.body).backgroundColor,
+      color: getComputedStyle(document.body).color,
+      card: getComputedStyle(document.querySelector('.calm-list')).backgroundColor,
+    })`);
+    assert.equal(osDarkManualLight.bg, 'rgb(242, 242, 247)');
+    assert.equal(osDarkManualLight.color, 'rgb(0, 0, 0)');
+    assert.equal(osDarkManualLight.card, 'rgb(255, 255, 255)');
+    await cdp.evalJs(`document.documentElement.removeAttribute('data-theme')`);
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
 
     // Optional screenshot capture in light & dark modes when BOARD_CAPTURE_DIR is set.
     const capDir = process.env.BOARD_CAPTURE_DIR;

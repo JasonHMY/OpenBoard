@@ -25,12 +25,17 @@ export const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'
 const CREDENTIAL = /wb[alsi]_[A-Za-z0-9_-]{43}/;
 const BAD_TOKEN = { error: 'bad_token' };
 const BAD_TOKEN_HEADERS = { 'www-authenticate': 'Bearer error="invalid_token"' };
-const PAGE_CSP_BASE = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
-  "frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const HTML_ROUTES = new Set(['/', '/login']);
+const CSP_NONCE_PLACEHOLDER = '__CSP_NONCE__';
+const CSP_NONCE_META = `<meta name="csp-nonce" content="${CSP_NONCE_PLACEHOLDER}">`;
+
+function buildPageCsp(frameSrc, styleNonce = null) {
+  const styleSrc = styleNonce ? `style-src 'self' 'nonce-${styleNonce}'` : "style-src 'self'";
+  return `default-src 'self'; script-src 'self'; ${styleSrc}; img-src 'self' data:; connect-src 'self'; ` +
+    `frame-ancestors 'none'; base-uri 'none'; form-action 'self'; frame-src ${frameSrc}`;
+}
 
 const STATIC = {
-  '/': ['index.html', 'text/html; charset=utf-8'],
-  '/login': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/i18n.js': ['i18n.js', 'text/javascript; charset=utf-8'],
   '/wb-body.js': ['wb-body.js', 'text/javascript; charset=utf-8'],
@@ -38,6 +43,7 @@ const STATIC = {
   '/wb-tokens.css': ['wb-tokens.css', 'text/css; charset=utf-8'],
   '/design-system/tokens.css': ['design-system/tokens.css', 'text/css; charset=utf-8'],
   '/design-system/components.css': ['design-system/components.css', 'text/css; charset=utf-8'],
+  '/design-system/ds.js': ['design-system/ds.js', 'text/javascript; charset=utf-8'],
   '/icon.svg': ['icon.svg', 'image/svg+xml; charset=utf-8'],
   '/icon-180.png': ['icon-180.png', 'image/png'],
   '/icon-192.png': ['icon-192.png', 'image/png'],
@@ -61,6 +67,10 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
   }
   // Keep this HMAC domain salt stable across renames so in-flight write_base tokens stay rollback-compatible.
   const baseKey = crypto.createHmac('sha256', config.adminKey).update('workboard-core write_base v1').digest();
+  const indexHtmlTemplate = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+  if (!indexHtmlTemplate.includes(CSP_NONCE_META)) {
+    throw new Error('public/index.html is missing required CSP nonce meta placeholder');
+  }
   const files = Object.fromEntries(Object.entries(STATIC).map(([route, [file, type]]) => [
     route, { body: fs.readFileSync(path.join(ROOT, 'public', file)), type },
   ]));
@@ -70,7 +80,8 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     login: new RateLimiter({ limit: 10 }),
     owner: new RateLimiter({ limit: 600 }),
   };
-  const pageCsp = `${PAGE_CSP_BASE}; frame-src ${config.previewOrigins?.length ? config.previewOrigins.join(' ') : "'none'"}`;
+  const frameSrc = config.previewOrigins?.length ? config.previewOrigins.join(' ') : "'none'";
+  const pageCsp = buildPageCsp(frameSrc);
   const pagePort = new URL(config.publicUrl).port || (config.https ? '443' : '80');
   const pageHosts = new Set([new URL(config.publicUrl).host, `127.0.0.1:${pagePort}`, `localhost:${pagePort}`, `[::1]:${pagePort}`]);
   const pageOrigins = new Set([...pageHosts].map((h) => `${config.https ? 'https' : 'http'}://${h}`).concat(config.publicOrigin));
@@ -81,6 +92,17 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     if (req.method === 'GET' && p === '/healthz') {
       await pool.query('select 1');
       return send(res, 200, { ok: true, version: VERSION });
+    }
+    if (req.method === 'GET' && HTML_ROUTES.has(p)) {
+      const nonce = crypto.randomBytes(16).toString('base64url');
+      const body = indexHtmlTemplate.replace(CSP_NONCE_PLACEHOLDER, nonce);
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'content-type': 'text/html; charset=utf-8',
+        'content-security-policy': buildPageCsp(frameSrc, nonce),
+        'cache-control': 'no-store',
+      });
+      return res.end(body);
     }
     if (req.method === 'GET' && files[p]) {
       const f = files[p];
