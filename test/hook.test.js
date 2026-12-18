@@ -167,16 +167,22 @@ describe('Batch 4C: Universal reminder hook & reversible --with-hook manifest en
       BOARD_ADMIN_KEY: board.adminKey,
     };
 
-    // P1-3: Duplicate JSON keys MUST be refused without modifying the file!
-    const dupFile = path.join(work, 'dup.json');
-    const dupRaw = '{"a": 1, "a": 2}\n';
-    fs.writeFileSync(dupFile, dupRaw);
-    const dupRes = await runCliCapture([
-      'agent', 'add', 'hook-dup', '--kind', 'claude-code', '--with-hook', '--hook-config', dupFile,
-    ], env);
-    assert.notEqual(dupRes.code, 0);
-    assert.equal(fs.readFileSync(dupFile, 'utf8'), dupRaw);
-    assert.equal((await runCliCapture(['agent', 'remove', 'hook-dup'], env)).code, 0);
+    // P1-3: Duplicate JSON keys AND raw-JSON non-object hooks (`{"hooks": 1.00}`) MUST be refused without modifying file!
+    for (const [tag, badRaw] of [
+      ['dup', '{"a": 1, "a": 2}\n'],
+      ['raw-hooks', '{"hooks": 1.00}\n'],
+      ['raw-stop', '{"hooks": {"Stop": 1.00}}\n'],
+    ]) {
+      const badFile = path.join(work, `${tag}.json`);
+      fs.writeFileSync(badFile, badRaw);
+      const id = `hook-${tag}`;
+      const badRes = await runCliCapture([
+        'agent', 'add', id, '--kind', 'claude-code', '--with-hook', '--hook-config', badFile,
+      ], env);
+      assert.notEqual(badRes.code, 0, `${tag} must be refused`);
+      assert.equal(fs.readFileSync(badFile, 'utf8'), badRaw, `${tag} file must stay untouched`);
+      assert.equal((await runCliCapture(['agent', 'remove', id], env)).code, 0);
+    }
 
     // P1-3: Unrelated >53-bit integer (9007199254740993) and exact decimal (1.00) MUST survive both install AND undo verbatim!
     const settingsFile = path.join(work, 'settings.json');
@@ -265,12 +271,15 @@ describe('Batch 4C: Universal reminder hook & reversible --with-hook manifest en
       BOARD_ADMIN_KEY: board.adminKey,
     };
 
-    // Reject bare notify, double-quoted "notify", single-quoted 'notify', unicode-escaped "\u006eotify", and unterminated multiline string!
+    // Reject bare notify, quoted notify, unicode-escaped notify, [notify] / [notify.delivery] / [["notify"]] tables, and broken TOML!
     const badConfigs = [
       ['bare', 'notify = ["/usr/bin/true"]\n'],
       ['dquote', '"notify" = ["custom"]\n'],
       ['squote', "'notify' = ['custom']\n"],
       ['uesc', '"\\u006eotify" = ["custom"]\n'],
+      ['tbl', 'model = "x"\n\n[notify]\nenabled = true\n'],
+      ['subtbl', 'model = "x"\n\n[other]\na = 1\n\n[notify.delivery]\nmode = "push"\n'],
+      ['arrtbl', 'model = "x"\n\n[["notify"]]\nname = "a"\n'],
       ['broken', 'banner = """unterminated\n'],
     ];
     for (const [tag, content] of badConfigs) {

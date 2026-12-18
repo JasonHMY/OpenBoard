@@ -158,10 +158,11 @@ export function undoEntry(home, entry, id, { force = false } = {}) {
   }
 }
 
+const isRawJson = (v) => Boolean(v && typeof v === 'object' && typeof JSON.isRawJSON === 'function' && JSON.isRawJSON(v));
+const isPlainJsonObject = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v) && !isRawJson(v));
+
 function canonicalJson(val) {
-  if (val !== null && typeof val === 'object' && typeof JSON.isRawJSON === 'function' && JSON.isRawJSON(val)) {
-    return val.rawJSON;
-  }
+  if (isRawJson(val)) return val.rawJSON;
   if (val === null || typeof val !== 'object') return JSON.stringify(val);
   if (Array.isArray(val)) return `[${val.map(canonicalJson).join(',')}]`;
   const keys = Object.keys(val).sort();
@@ -251,15 +252,17 @@ function parseLosslessJson(src, fileLabel) {
   } catch (e) {
     throw new Error(`${fileLabel} cannot be parsed losslessly: ${e.message}`);
   }
-  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+  if (!isPlainJsonObject(doc)) {
     throw new Error(`${fileLabel} must hold a JSON object`);
   }
   return doc;
 }
 
-// Fail-closed TOML lexical scanner for the top-level section (everything before the first `[table]` header).
-// Properly tracks basic/literal single-line and multi-line strings, inline arrays/tables, comments, and quoted keys.
-function scanTomlTopLevel(src, fileLabel) {
+// Fail-closed TOML lexical scanner across the ENTIRE document:
+// - Records firstTableOffset (where top-level ends)
+// - Checks ALL top-level keys before firstTableOffset AND ALL [table]/[[array-of-tables]] headers across
+//   the entire file for any top-level "notify" namespace conflict (bare, quoted, dotted, or unicode-escaped).
+function scanTomlDocument(src, fileLabel) {
   let i = 0;
   const n = src.length;
   let lineStart = true;
@@ -267,6 +270,7 @@ function scanTomlTopLevel(src, fileLabel) {
   let bracketDepth = 0;
   let braceDepth = 0;
   let afterEquals = false;
+  let firstTableOffset = -1;
 
   const consumeMultilineBasic = () => {
     i += 3;
@@ -333,6 +337,24 @@ function scanTomlTopLevel(src, fileLabel) {
     throw new Error(`${fileLabel} has an unterminated literal string`);
   };
 
+  const readKeySegment = () => {
+    const ch = src[i];
+    if (ch === '"') {
+      if (src.startsWith('"""', i)) throw new Error(`${fileLabel} uses ambiguous multiline key syntax`);
+      return readSingleBasic();
+    }
+    if (ch === "'") {
+      if (src.startsWith("'''", i)) throw new Error(`${fileLabel} uses ambiguous multiline key syntax`);
+      return readSingleLiteral();
+    }
+    if (/[A-Za-z0-9_-]/.test(ch)) {
+      const start = i;
+      while (i < n && /[A-Za-z0-9_-]/.test(src[i])) i += 1;
+      return src.slice(start, i);
+    }
+    throw new Error(`${fileLabel} has unrecognized TOML key syntax near offset ${i}`);
+  };
+
   while (i < n) {
     const ch = src[i];
     if (ch === ' ' || ch === '\t') {
@@ -353,23 +375,44 @@ function scanTomlTopLevel(src, fileLabel) {
     }
     if (lineStart && bracketDepth === 0 && braceDepth === 0 && !afterEquals) {
       if (ch === '[') {
-        return { firstTableOffset: lineStartOffset };
+        if (firstTableOffset < 0) firstTableOffset = lineStartOffset;
+        const isArrayTable = src[i + 1] === '[';
+        i += isArrayTable ? 2 : 1;
+        while (i < n && (src[i] === ' ' || src[i] === '\t')) i += 1;
+        const firstSeg = readKeySegment();
+        if (firstSeg === 'notify') {
+          throw new Error(`${fileLabel} already defines a [notify] table; refusing to overwrite`);
+        }
+        // Scan remainder of table header until closing ] or ]]
+        let headerClosed = false;
+        while (i < n) {
+          const c = src[i];
+          if (c === ' ' || c === '\t' || c === '.') { i += 1; continue; }
+          if (c === '"') { readSingleBasic(); continue; }
+          if (c === "'") { readSingleLiteral(); continue; }
+          if (c === ']') {
+            if (isArrayTable) {
+              if (src[i + 1] !== ']') throw new Error(`${fileLabel} has malformed [[table]] header`);
+              i += 2;
+            } else {
+              i += 1;
+            }
+            headerClosed = true;
+            break;
+          }
+          if (c === '\n' || c === '\r') throw new Error(`${fileLabel} has unclosed [table] header`);
+          if (/[A-Za-z0-9_-]/.test(c)) {
+            while (i < n && /[A-Za-z0-9_-]/.test(src[i])) i += 1;
+            continue;
+          }
+          throw new Error(`${fileLabel} has unrecognized [table] header syntax near offset ${i}`);
+        }
+        if (!headerClosed) throw new Error(`${fileLabel} has unclosed [table] header`);
+        lineStart = false;
+        continue;
       }
-      let firstKey;
-      if (ch === '"') {
-        if (src.startsWith('"""', i)) throw new Error(`${fileLabel} uses ambiguous multiline key syntax`);
-        firstKey = readSingleBasic();
-      } else if (ch === "'") {
-        if (src.startsWith("'''", i)) throw new Error(`${fileLabel} uses ambiguous multiline key syntax`);
-        firstKey = readSingleLiteral();
-      } else if (/[A-Za-z0-9_-]/.test(ch)) {
-        const start = i;
-        while (i < n && /[A-Za-z0-9_-]/.test(src[i])) i += 1;
-        firstKey = src.slice(start, i);
-      } else {
-        throw new Error(`${fileLabel} has unrecognized TOML top-level syntax near offset ${i}`);
-      }
-      if (firstKey === 'notify') {
+      const firstKey = readKeySegment();
+      if (firstTableOffset < 0 && firstKey === 'notify') {
         throw new Error(`${fileLabel} already defines a top-level notify hook; refusing to overwrite`);
       }
       lineStart = false;
@@ -398,7 +441,7 @@ function scanTomlTopLevel(src, fileLabel) {
     }
     if (ch === ']') {
       bracketDepth -= 1;
-      if (bracketDepth < 0) throw new Error(`${fileLabel} has unbalanced "]" in top-level TOML`);
+      if (bracketDepth < 0) throw new Error(`${fileLabel} has unbalanced "]" in TOML`);
       i += 1;
       continue;
     }
@@ -409,7 +452,7 @@ function scanTomlTopLevel(src, fileLabel) {
     }
     if (ch === '}') {
       braceDepth -= 1;
-      if (braceDepth < 0) throw new Error(`${fileLabel} has unbalanced "}" in top-level TOML`);
+      if (braceDepth < 0) throw new Error(`${fileLabel} has unbalanced "}" in TOML`);
       i += 1;
       continue;
     }
@@ -417,9 +460,9 @@ function scanTomlTopLevel(src, fileLabel) {
   }
 
   if (bracketDepth !== 0 || braceDepth !== 0) {
-    throw new Error(`${fileLabel} has unclosed array or inline table in top-level TOML`);
+    throw new Error(`${fileLabel} has unclosed array or inline table in TOML`);
   }
-  return { firstTableOffset: -1 };
+  return { firstTableOffset };
 }
 
 function shellQuote(arg) {
@@ -528,7 +571,7 @@ export function planHookConfigEntry({ configPath, format, id, nodePath = process
     if (existing !== null && existing.trim() !== '') {
       doc = parseLosslessJson(existing, abs);
     }
-    if (doc.hooks !== undefined && (!doc.hooks || typeof doc.hooks !== 'object' || Array.isArray(doc.hooks))) {
+    if (doc.hooks !== undefined && !isPlainJsonObject(doc.hooks)) {
       throw new Error(`${abs} has a non-object "hooks" field`);
     }
     const hooksObj = doc.hooks ? { ...doc.hooks } : {};
@@ -536,7 +579,7 @@ export function planHookConfigEntry({ configPath, format, id, nodePath = process
       throw new Error(`${abs} has a non-array "hooks.Stop" field`);
     }
     const stopList = hooksObj.Stop ? [...hooksObj.Stop] : [];
-    if (stopList.some((x) => x && typeof x === 'object' && x.wb_hook_id === wbHookId)) {
+    if (stopList.some((x) => isPlainJsonObject(x) && x.wb_hook_id === wbHookId)) {
       throw new Error(`${abs} already has a hook entry for ${wbHookId}`);
     }
     const cmd = `${shellQuote(nodePath)} ${shellQuote(scriptPath)} --agent ${id}`;
@@ -567,7 +610,7 @@ export function planHookConfigEntry({ configPath, format, id, nodePath = process
     throw new Error(`${abs} already has a hook block for ${wbHookId}`);
   }
   const src = existing ?? '';
-  const { firstTableOffset } = scanTomlTopLevel(src, abs);
+  const { firstTableOffset } = scanTomlDocument(src, abs);
   const block = [
     begin,
     `# wb_hook_id = ${JSON.stringify(wbHookId)}`,
@@ -644,9 +687,12 @@ function undoHookConfigEntry(entry, id, force) {
     } catch (e) {
       return { ok: false, note: `${e.message}; fix by hand` };
     }
+    if (doc.hooks !== undefined && !isPlainJsonObject(doc.hooks)) {
+      return { ok: false, note: `${entry.path} has a non-object "hooks" field; fix by hand` };
+    }
     const stopList = doc?.hooks?.Stop;
     if (!Array.isArray(stopList)) return { ok: true, note: 'hook entry already gone' };
-    const matches = stopList.filter((x) => x && typeof x === 'object' && x.wb_hook_id === wbHookId);
+    const matches = stopList.filter((x) => isPlainJsonObject(x) && x.wb_hook_id === wbHookId);
     if (!matches.length) return { ok: true, note: 'hook entry already gone' };
     if (entry.sha256 && !force) {
       const anyModified = matches.some((m) => sha(canonicalJson(m)) !== entry.sha256);
@@ -654,7 +700,7 @@ function undoHookConfigEntry(entry, id, force) {
         return { ok: false, note: `hook entry ${wbHookId} in ${entry.path} changed since install; not removed (use --force)` };
       }
     }
-    const remaining = stopList.filter((x) => !(x && typeof x === 'object' && x.wb_hook_id === wbHookId));
+    const remaining = stopList.filter((x) => !(isPlainJsonObject(x) && x.wb_hook_id === wbHookId));
     if (remaining.length > 0) doc.hooks.Stop = remaining;
     else delete doc.hooks.Stop;
     if (Object.keys(doc.hooks).length === 0) delete doc.hooks;
