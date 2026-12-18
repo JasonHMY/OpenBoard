@@ -38,7 +38,8 @@ install_value() { if [[ -f $board_home/install.env ]]; then sed -n "s/^$1=//p" "
 
 # Detects any pre-rename workboard-core install so setup, doctor, and uninstall fail closed
 # rather than silently starting an empty database or deleting untracked files.
-legacy_install_found() {
+# Exit codes: 0 = legacy found (prints detail), 1 = confirmed none, 2 = Docker query failed (prints reason).
+legacy_install_check() {
   local legacy_home='' legacy_svc found=''
   if [[ -n ${HOME:-} || -n ${XDG_CONFIG_HOME:-} ]]; then
     legacy_home=${XDG_CONFIG_HOME:-${HOME:-}/.config}/$legacy_project
@@ -58,17 +59,26 @@ legacy_install_found() {
     done
   fi
   if have_docker && [[ $project != "$legacy_project" ]]; then
-    found=$("$docker_bin" ps -aq --filter "label=com.docker.compose.project=$legacy_project" 2>/dev/null | head -n 1 || true)
+    if ! found=$("$docker_bin" ps -aq --filter "label=com.docker.compose.project=$legacy_project" 2>/dev/null); then
+      say "Docker daemon query failed while checking legacy $legacy_project containers"
+      return 2
+    fi
     if [[ -n $found ]]; then
       say "Docker containers for project $legacy_project"
       return 0
     fi
-    found=$("$docker_bin" volume ls -q --filter "name=^${legacy_volume}$" 2>/dev/null | head -n 1 || true)
+    if ! found=$("$docker_bin" volume ls -q --filter "name=^${legacy_volume}$" 2>/dev/null); then
+      say "Docker daemon query failed while checking legacy volume $legacy_volume"
+      return 2
+    fi
     if [[ -n $found ]]; then
       say "Docker volume $legacy_volume"
       return 0
     fi
-    found=$("$docker_bin" volume ls -q --filter "label=com.docker.compose.project=$legacy_project" 2>/dev/null | head -n 1 || true)
+    if ! found=$("$docker_bin" volume ls -q --filter "label=com.docker.compose.project=$legacy_project" 2>/dev/null); then
+      say "Docker daemon query failed while checking legacy $legacy_project volumes"
+      return 2
+    fi
     if [[ -n $found ]]; then
       say "Docker volumes for project $legacy_project"
       return 0
@@ -137,9 +147,19 @@ cmd_setup() {
   [[ $tz =~ ^[A-Za-z0-9_+/-]+$ ]] || die '--tz must be an IANA time zone such as UTC or Europe/Berlin'
   url=${url:-http://127.0.0.1:$port}
   [[ $url =~ ^https?://[^[:space:]]+$ ]] || die '--public-url must start with http:// or https://'
-  local other env_created=no legacy=''
-  if legacy=$(legacy_install_found); then
+  local other env_created=no legacy='' legacy_rc=0 existing_root=''
+  [[ $root != *$'\n'* ]] || die 'checkout path must not contain a newline'
+  legacy=$(legacy_install_check) || legacy_rc=$?
+  if ((legacy_rc == 0)); then
     die "found a pre-rename $legacy_project install ($legacy). Migrate or uninstall it before running OpenBoard setup so existing data and agents are not orphaned."
+  elif ((legacy_rc == 2)); then
+    die "cannot verify whether a pre-rename $legacy_project install exists ($legacy). Start Docker and rerun ./bin/board setup."
+  fi
+  if [[ -f $board_home/install.env ]]; then
+    existing_root=$(install_value ENV_ROOT)
+    if [[ -n $existing_root && $existing_root != "$root" ]]; then
+      die "another checkout ($existing_root) already owns $board_home. Uninstall it there first."
+    fi
   fi
   other=$(other_checkout)
   [[ -z $other ]] || die "another checkout ($other) already runs OpenBoard on this machine. Uninstall it there first."
@@ -177,7 +197,7 @@ cmd_setup() {
         if "$docker_bin" image inspect "$img" >/dev/null 2>&1; then present="$present $img"; fi
       done
     fi
-    (umask 077 && printf 'PREEXISTING_IMAGES=%s\nENV_CREATED=%s\n' "${present# }" "$env_created" >"$board_home/install.env")
+    (umask 077 && printf 'PREEXISTING_IMAGES=%s\nENV_CREATED=%s\nENV_ROOT=%s\n' "${present# }" "$env_created" "$root" >"$board_home/install.env")
   fi
   say 'Next: docker compose up -d --build'
 }
@@ -293,9 +313,13 @@ cmd_detect() {
 }
 
 cmd_doctor_env() {
-  local bad=0 port version legacy=''
-  if legacy=$(legacy_install_found); then
+  local bad=0 port version legacy='' legacy_rc=0
+  legacy=$(legacy_install_check) || legacy_rc=$?
+  if ((legacy_rc == 0)); then
     say "FAIL  pre-rename $legacy_project install detected ($legacy); migrate or uninstall it before switching to OpenBoard"
+    bad=1
+  elif ((legacy_rc == 2)); then
+    say "FAIL  cannot verify whether a pre-rename $legacy_project install exists ($legacy)"
     bad=1
   fi
   if have_docker && version=$("$docker_bin" version --format '{{.Server.Version}}' 2>/dev/null); then
@@ -400,15 +424,22 @@ cmd_uninstall() {
     return
   fi
   [[ $# == 0 || ${1:-} == --force ]] || die 'usage: board uninstall [--check] [--force]'
-  local before=unknown env_created=unknown img other legacy='' db_vol
-  if legacy=$(legacy_install_found); then
+  local before=unknown env_created=unknown env_root='' img other legacy='' legacy_rc=0 db_vol
+  legacy=$(legacy_install_check) || legacy_rc=$?
+  if ((legacy_rc == 0)); then
     die "found a pre-rename $legacy_project install ($legacy). Aborting uninstall before touching .env, agents, relay, or containers (--force cannot override legacy migration protection)."
+  elif ((legacy_rc == 2)); then
+    die "cannot verify whether a pre-rename $legacy_project install exists ($legacy). Aborting uninstall before touching .env, agents, relay, or containers."
   fi
   other=$(other_checkout)
   [[ -z $other ]] || die "the running board belongs to another checkout ($other). Run ./bin/board uninstall there."
   if [[ -f $board_home/install.env ]]; then
     before=$(install_value PREEXISTING_IMAGES)
     env_created=$(install_value ENV_CREATED)
+    env_root=$(install_value ENV_ROOT)
+    if [[ -n $env_root && $env_root != "$root" ]]; then
+      die "$board_home belongs to another checkout ($env_root). Run ./bin/board uninstall there so this checkout's .env and the other install are not damaged."
+    fi
   fi
   say '0. Stop shared relay service (if running)'
   if [[ -e $board_home/relay-service.json || -e $board_home/relay.pid || -e $board_home/relay.lock ]]; then
@@ -444,12 +475,12 @@ cmd_uninstall() {
   if [[ -e $board_home/relay-service.json || -e $board_home/relay.pid || -e $board_home/relay.lock || -e $board_home/relay-state.json || -e $board_home/relay-targets.json || -e $board_home/relay.log ]]; then
     run_cli_host _clean-relay-files || die 'could not clean shared relay files'
   fi
-  if [[ $env_created == yes ]]; then
+  if [[ $env_created == yes && $env_root == "$root" ]]; then
     rm -f -- "$root/.env"
   elif [[ $env_created == no ]]; then
     say "   keeping $root/.env: it was there before setup"
   elif [[ -e $root/.env ]]; then
-    say "   keeping $root/.env: no install record showing setup created it"
+    say "   keeping $root/.env: no matching install record showing setup created it for this checkout"
   fi
   rm -f -- "$board_home/install.env"
   if [[ -d $board_home/hooks ]]; then rmdir -- "$board_home/hooks" 2>/dev/null || say "   $board_home/hooks is not empty; left in place"; fi

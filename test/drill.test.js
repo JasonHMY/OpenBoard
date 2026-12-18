@@ -288,7 +288,48 @@ describe('uninstall keeps what was there before setup', () => {
     fs.writeFileSync(path.join(noRecord.checkout, '.env'), 'BOARD_PORT=18124\nPOSTGRES_PASSWORD=keepme\n', { mode: 0o600 });
     const unUnknown = noRecord.run(['uninstall', '--force']);
     assert.equal(fs.readFileSync(path.join(noRecord.checkout, '.env'), 'utf8'), 'BOARD_PORT=18124\nPOSTGRES_PASSWORD=keepme\n');
-    assert.match(unUnknown.stdout, /no install record showing setup created it/);
+    assert.match(unUnknown.stdout, /no matching install record showing setup created it/);
+
+    // 1b. Docker query failure (daemon unreachable) must fail closed on setup, doctor, and uninstall --force
+    const dockerDown = mkEnv({ FAKE_DOCKER_FAIL_QUERIES: '1' });
+    assert.equal(dockerDown.run(['setup']).status, 2);
+    assert.equal(fs.existsSync(path.join(dockerDown.checkout, '.env')), false, 'setup must not write .env when Docker query fails');
+    assert.equal(dockerDown.run(['doctor']).status, 1);
+    fs.writeFileSync(path.join(dockerDown.checkout, '.env'), 'BOARD_PORT=18129\n', { mode: 0o600 });
+    assert.equal(dockerDown.run(['uninstall', '--force']).status, 2);
+    assert.equal(fs.readFileSync(path.join(dockerDown.checkout, '.env'), 'utf8'), 'BOARD_PORT=18129\n');
+
+    // 1c. Shared BOARD_HOME between checkout A and checkout B: B must never use A's install.env to delete B's .env
+    const checkoutA = mkEnv();
+    assert.equal(checkoutA.run(['setup']).status, 0);
+    const checkoutB = tempDir('checkout-b');
+    for (const item of ['bin', 'src', 'public', 'docker-compose.yml', 'Dockerfile', 'package.json']) {
+      fs.cpSync(path.join(REPO, item), path.join(checkoutB, item), { recursive: true });
+    }
+    fs.writeFileSync(path.join(checkoutB, '.env'), 'BOARD_PORT=18130\nHAND_WRITTEN=1\n', { mode: 0o600 });
+    const runB = (args) => spawnSync(path.join(checkoutB, 'bin', 'board'), args, {
+      cwd: checkoutB,
+      env: {
+        PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+        HOME: checkoutA.home,
+        BOARD_DOCKER: path.join(REPO, 'test', 'fake-docker.js'),
+        BOARD_SCAN_DIRS: checkoutA.home,
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(runB(['setup']).status, 2);
+    assert.equal(runB(['uninstall', '--force']).status, 2);
+    assert.equal(fs.readFileSync(path.join(checkoutB, '.env'), 'utf8'), 'BOARD_PORT=18130\nHAND_WRITTEN=1\n');
+    assert.equal(fs.existsSync(path.join(checkoutA.home, '.config', 'openboard', 'install.env')), true);
+
+    // 1d. Legacy install.env without ENV_ROOT (even if ENV_CREATED=yes) must NOT delete .env
+    const noRootRec = mkEnv();
+    const recDir = path.join(noRootRec.home, '.config', 'openboard');
+    fs.mkdirSync(recDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(recDir, 'install.env'), 'PREEXISTING_IMAGES=\nENV_CREATED=yes\n', { mode: 0o600 });
+    fs.writeFileSync(path.join(noRootRec.checkout, '.env'), 'BOARD_PORT=18131\nKEEP=1\n', { mode: 0o600 });
+    noRootRec.run(['uninstall', '--force']);
+    assert.equal(fs.readFileSync(path.join(noRootRec.checkout, '.env'), 'utf8'), 'BOARD_PORT=18131\nKEEP=1\n');
 
     // 2. Pre-rename ~/.config/workboard-core config dir blocks setup, doctor, and uninstall --force without touching .env or legacy files
     const legacyDir = mkEnv();

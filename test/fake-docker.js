@@ -73,6 +73,7 @@ function main() {
       }
       return fail(`fake docker: image ${rest[0]} is not faked`);
     case 'ps': {
+      if (process.env.FAKE_DOCKER_FAIL_QUERIES) return fail('Cannot connect to the Docker daemon');
       const f = rest.join(' ');
       if (process.env.FAKE_DOCKER_LEGACY_CONTAINERS && f.includes('project=workboard-core')) {
         return out(process.env.FAKE_DOCKER_LEGACY_CONTAINERS);
@@ -80,6 +81,7 @@ function main() {
       return 0;
     }
     case 'volume': {
+      if (process.env.FAKE_DOCKER_FAIL_QUERIES) return fail('Cannot connect to the Docker daemon');
       const f = rest.join(' ');
       if (process.env.FAKE_DOCKER_LEGACY_VOLUMES && (f.includes('workboard-core_db-data') || f.includes('project=workboard-core'))) {
         return out(process.env.FAKE_DOCKER_LEGACY_VOLUMES);
