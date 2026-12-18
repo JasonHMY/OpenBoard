@@ -202,8 +202,7 @@ async function installAgent(s, id, opts, register) {
     throw e;
   }
   const { token, publicUrl, saveManifest: saveRemote } = registered;
-  if (!manifest.board_url && publicUrl) manifest.board_url = String(publicUrl).replace(/\/+$/, '');
-  if (!s.localUrl && s.url && s.url !== manifest.board_url) manifest.local_url = s.url;
+  manifest.board_url = String(opts.boardUrl || (s.localUrl ? publicUrl : s.url) || publicUrl).replace(/\/+$/, '');
   finishEntry(s.home, manifest, site);
   try {
     const block = entryBlock(id, entryLines(s, id, publicUrl));
@@ -285,9 +284,10 @@ async function join(s, flags) {
   for (const f of ['code', 'id', 'kind']) {
     if (!flags[f] || flags[f] === true) throw new CliError(2, 'usage: board join --code <invite> --id <id> --kind <kind> [--channel pull] [--url <board url>] [--entry <file>]');
   }
-  let boardUrl;
+  const boardUrl = flags.url
+    ? String(flags.url).replace(/\/+$/, '')
+    : (s.localUrl ? s.publicUrl : s.url);
   if (flags.url) {
-    boardUrl = String(flags.url).replace(/\/+$/, '');
     s = { ...s, url: reach(s, boardUrl), publicUrl: boardUrl };
   }
   return installAgent(s, flags.id, { ...flags, boardUrl }, async () => {
@@ -297,7 +297,7 @@ async function join(s, flags) {
     const data = must(r, 'Joining with the invitation');
     return {
       token: data.token,
-      publicUrl: s.publicUrl,
+      publicUrl: boardUrl,
       saveManifest: async (m) => must(await call(s, 'PUT', '/api/v1/me/manifest', { token: data.token, body: { manifest: m } }), 'Saving the manifest'),
     };
   });

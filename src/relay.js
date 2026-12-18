@@ -712,8 +712,7 @@ export function discoverRelayAgents(home, targetsMap, { baseUrl = null } = {}) {
         continue;
       }
       const agentUrl = normalizeBoardUrl(manifest?.board_url);
-      const agentLocalUrl = normalizeBoardUrl(manifest?.local_url);
-      if (!manifest || (agentUrl !== expectedUrl && agentLocalUrl !== expectedUrl)) {
+      if (!manifest || agentUrl !== expectedUrl) {
         continue;
       }
     }

@@ -325,9 +325,20 @@ describe('Batch 4B: Host relay CLI, shared service lifecycle & P1-3 fail-closed 
     t.after(() => new Promise((r) => boardBSrv.close(r)));
     const boardBUrl = `http://127.0.0.1:${boardBSrv.address().port}`;
 
-    // Install bot-a on Board A via CLI; install bot-b belonging to Board B in the same BOARD_HOME.
+    // Install bot-a on Board A via CLI; join join-a onto Board A WITHOUT --url while BOARD_PUBLIC_URL points at Board B!
     assert.equal((await runCliCapture(['agent', 'add', 'bot-a', '--kind', 'codex'], ctx.env)).code, 0);
+    const inv = await boardA.admin('POST', '/admin/invites', { minutes: 10 });
+    const joinRes = await runCliCapture(
+      ['join', '--code', inv.data.code, '--id', 'join-a', '--kind', 'codex'],
+      { ...ctx.env, BOARD_URL: boardA.base, BOARD_PUBLIC_URL: boardBUrl },
+    );
+    assert.equal(joinRes.code, 0, joinRes.error?.message || joinRes.stdout);
+    const joinManifest = JSON.parse(fs.readFileSync(manifestPath(ctx.home, 'join-a'), 'utf8'));
+    assert.equal(joinManifest.board_url, boardA.base);
+    assert.equal(joinManifest.local_url, undefined);
+
     const tokenA = fs.readFileSync(tokenPath(ctx.home, 'bot-a'), 'utf8').trim();
+    const tokenJoinA = fs.readFileSync(tokenPath(ctx.home, 'join-a'), 'utf8').trim();
     const tokenB = `wba_${'B'.repeat(43)}`;
     fs.writeFileSync(tokenPath(ctx.home, 'bot-b'), `${tokenB}\n`, { mode: 0o600 });
     fs.writeFileSync(
@@ -336,19 +347,19 @@ describe('Batch 4B: Host relay CLI, shared service lifecycle & P1-3 fail-closed 
       { mode: 0o600 },
     );
 
-    // Put BOTH bot-a and bot-b in relay-targets.json!
+    // Put bot-a, join-a, AND bot-b in relay-targets.json!
     assert.equal((await runCliCapture([
-      'relay', 'target', 'add', 'shared-hook', '--type', 'webhook', '--url', hook.url, '--allow-local-http', '--agents', 'bot-a,bot-b',
+      'relay', 'target', 'add', 'shared-hook', '--type', 'webhook', '--url', hook.url, '--allow-local-http', '--agents', 'bot-a,join-a,bot-b',
     ], ctx.env)).code, 0);
 
-    // 1. `relay once --url boardBUrl` MUST ONLY send tokenB to Board B, NEVER tokenA!
+    // 1. `relay once --url boardBUrl` MUST ONLY send tokenB to Board B, NEVER tokenA or tokenJoinA!
     const rOnce = await runCliCapture(['relay', 'once', '--url', boardBUrl, '--json'], ctx.env);
     assert.equal(rOnce.code, 0, rOnce.error?.message || rOnce.stdout);
     assert.ok(spyAuthHeaders.length >= 1);
-    assert.equal(spyAuthHeaders.some((h) => h.includes(tokenA)), false, 'Board B must NEVER receive bot-a token');
+    assert.equal(spyAuthHeaders.some((h) => h.includes(tokenA) || h.includes(tokenJoinA)), false, 'Board B must NEVER receive Board A tokens');
     assert.equal(spyAuthHeaders.every((h) => h === `Bearer ${tokenB}`), true);
 
-    // 2. `relay start --url boardBUrl` daemon MUST ALSO never send tokenA to Board B!
+    // 2. `relay start --url boardBUrl` daemon MUST ALSO never send tokenA or tokenJoinA to Board B!
     const beforeDaemon = spyAuthHeaders.length;
     const rStart = await runCliCapture(['relay', 'start', '--url', boardBUrl, '--interval-ms', '150'], ctx.env);
     assert.equal(rStart.code, 0, rStart.error?.message || rStart.stdout);
@@ -362,7 +373,7 @@ describe('Batch 4B: Host relay CLI, shared service lifecycle & P1-3 fail-closed 
     const rStop = await runCliCapture(['relay', 'stop'], ctx.env);
     assert.equal(rStop.code, 0, rStop.error?.message || rStop.stdout);
     assert.ok(spyAuthHeaders.length > beforeDaemon);
-    assert.equal(spyAuthHeaders.some((h) => h.includes(tokenA)), false, 'Daemon must NEVER send bot-a token to Board B');
+    assert.equal(spyAuthHeaders.some((h) => h.includes(tokenA) || h.includes(tokenJoinA)), false, 'Daemon must NEVER send Board A tokens to Board B');
   });
 
   test('P1-2 & P2-1 & P2-2 & P2-3: doctor redacts relay-targets.json, leave/ENOENT/host-remove all fail closed', async (t) => {
