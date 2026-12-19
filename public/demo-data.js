@@ -544,7 +544,7 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
         const ag = c.holder ? agById.get(c.holder) : null;
         const lastSeenMs = ag?.last_seen_at ? Date.parse(ag.last_seen_at) : NaN;
         const agentStale = Boolean(
-          ag && (ag.revoked_at || (c.state === 'doing' && (!Number.isFinite(lastSeenMs) || (nowMs - lastSeenMs) > STALE_AGENT_MS))),
+          c.state !== 'done' && ag && (ag.revoked_at || (c.state === 'doing' && (!Number.isFinite(lastSeenMs) || (nowMs - lastSeenMs) > STALE_AGENT_MS))),
         );
         let replyIssue = null;
         let pendingUndo = null;

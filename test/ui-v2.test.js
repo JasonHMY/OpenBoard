@@ -877,7 +877,13 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       await new Promise((r) => setTimeout(r, 50));
     }
 
-    // 7c. Wave 1D-2: failed reply shows Retry/Reopen on Board card, neutral Updated badge on superseded question, and agent_stale hint!
+    // 7c. Wave 1D-2: 409 question_superseded migrates user draft into the new question's textarea (P1-1),
+    // failed reply shows Retry/Reopen on Board card AND Questions->Answered, neutral Updated badge, agent_stale hint, and 503-logout abort!
+    await cdp.evalJs(`(() => {
+      const ta = document.querySelector('[data-card="backend/qview-sync"] textarea');
+      ta.value = 'My draft survives question update';
+      ta.dispatchEvent(new Event('input'));
+    })()`);
     const qviewRead = await board.act(tokA, 'read_card', { project: 'backend', key: 'qview-sync' });
     await board.act(tokA, 'write_card', {
       project: 'backend',
@@ -888,12 +894,38 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       options: ['Approve v2'],
       base: qviewRead.data.card.write_base,
     });
+    // Submit stale question -> 409 question_superseded -> board refreshes AND draft is migrated into new qvNew textarea!
+    await cdp.evalJs(`document.querySelector('[data-card="backend/qview-sync"] .reply-form').requestSubmit()`);
+    for (let i = 0; i < 40; i += 1) {
+      const migrated = await cdp.evalJs(`
+        document.querySelector('[data-card="backend/qview-sync"] .ask-text')?.textContent === 'Approve updated Inbox question?'
+        && document.querySelector('[data-card="backend/qview-sync"] textarea')?.value === 'My draft survives question update'
+      `);
+      if (migrated) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(
+      await cdp.evalJs(`document.querySelector('[data-card="backend/qview-sync"] textarea')?.value`),
+      'My draft survives question update',
+      '409 question_superseded must migrate user draft into the newly refreshed question textarea',
+    );
+    // Clear migrated draft before testing failed reply Retry/Reopen.
+    await cdp.evalJs(`(() => {
+      const ta = document.querySelector('[data-card="backend/qview-sync"] textarea');
+      ta.value = '';
+      ta.dispatchEvent(new Event('input'));
+    })()`);
+
+    // Verify agent_stale badge renders when a doing card's holder has been inactive >2h.
+    const threeHoursAgo = new Date(Date.now() - 3 * 3600_000).toISOString();
+
     const stForIssue = await owner('GET', '/owner/state');
     const qvNew = stForIssue.data.questions.find((q) => q.key === 'qview-sync');
     const repFail = await owner('POST', '/owner/reply', { question_id: qvNew.id_str, option: 'Approve v2' });
     await board.act(tokA, 'ack_replies', {
       receipts: [{ reply_id: repFail.data.reply_id_str, status: 'failed', refusal: 'hook offline' }],
     });
+    await board.pool.query('update agents set last_seen_at = $2 where id = $1', ['bot-alpha', threeHoursAgo]);
     await cdp.evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }))`);
     for (let i = 0; i < 30; i += 1) {
       if (await cdp.evalJs(`Boolean(document.querySelector('[data-card="backend/qview-sync"] [data-reply-reopen]'))`)) break;
@@ -903,20 +935,30 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       hasRetry: Boolean(document.querySelector('[data-card="backend/qview-sync"] [data-reply-retry]')),
       hasReopen: Boolean(document.querySelector('[data-card="backend/qview-sync"] [data-reply-reopen]')),
       barText: document.querySelector('[data-card="backend/qview-sync"] .reply-issue-msg')?.textContent || '',
+      hasStaleBadge: Boolean(document.querySelector('[data-card="backend/queue-worker"] [data-agent-stale]')),
     })`);
     assert.equal(issueUi.hasRetry, true);
     assert.equal(issueUi.hasReopen, true);
     assert.match(issueUi.barText, /hook offline/);
+    assert.equal(issueUi.hasStaleBadge, true, 'stale doing card should display agent_stale badge');
 
-    // Check Questions -> Answered renders neutral Updated badge for superseded qview-sync v1 (not yellow 'revoked').
+    // Check Questions -> Answered renders neutral Updated badge for superseded v1 AND Retry/Reopen on failed reply row!
     await cdp.evalJs(`document.querySelector('#vlist [data-nav-key="view:questions"]').click()`);
-    const supersededBadge = await cdp.evalJs(`(() => {
-      const row = [...document.querySelectorAll('.q-item')].find((el) => el.textContent.includes('Approve from Inbox view?'));
-      const b = row?.querySelector('.badge');
-      return { text: b?.textContent || '', isWarn: Boolean(b?.classList.contains('warn')) };
+    const qViewCheck = await cdp.evalJs(`(() => {
+      const supRow = [...document.querySelectorAll('.q-item')].find((el) => el.textContent.includes('Approve from Inbox view?'));
+      const b = supRow?.querySelector('.badge');
+      const failRow = [...document.querySelectorAll('.q-item')].find((el) => el.textContent.includes('Approve updated Inbox question?'));
+      return {
+        supText: b?.textContent || '',
+        supIsWarn: Boolean(b?.classList.contains('warn')),
+        failHasRetry: Boolean(failRow?.querySelector('[data-reply-retry]')),
+        failHasReopen: Boolean(failRow?.querySelector('[data-reply-reopen]')),
+      };
     })()`);
-    assert.equal(supersededBadge.text, 'Updated');
-    assert.equal(supersededBadge.isWarn, false);
+    assert.equal(qViewCheck.supText, 'Updated');
+    assert.equal(qViewCheck.supIsWarn, false);
+    assert.equal(qViewCheck.failHasRetry, true);
+    assert.equal(qViewCheck.failHasReopen, true);
 
     // Click Reopen on the failed reply -> restores qview-sync to Needs you!
     await cdp.evalJs(`document.querySelector('#plist [data-nav-key="proj:__all__"]').click()`);
@@ -927,7 +969,44 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     }
     assert.equal(await cdp.evalJs(`Boolean(document.querySelector('[data-section="you"] [data-card="backend/qview-sync"] textarea'))`), true);
 
-    // 7. Test 4-card Undo stack cap (max 3 visible undoable toasts; all 4 durably posted immediately!) & logout preserves all 4!
+    // In-flight 503 during logout MUST abort logout, keep user signed in, and preserve draft!
+    await cdp.evalJs(`(() => {
+      const prevFetch = window.fetch.bind(window);
+      window.__delayFailOnce = true;
+      window.fetch = async (url, init) => {
+        if (String(url) === '/owner/reply' && window.__delayFailOnce) {
+          window.__delayFailOnce = false;
+          await new Promise((r) => setTimeout(r, 150));
+          return new Response(JSON.stringify({ error: 'service_unavailable', message: 'Temporary 503' }), {
+            status: 503,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return prevFetch(url, init);
+      };
+      const ta = document.querySelector('[data-card="backend/qview-sync"] textarea');
+      ta.value = 'Must survive 503 logout';
+      ta.dispatchEvent(new Event('input'));
+      document.querySelector('[data-card="backend/qview-sync"] .reply-form').requestSubmit();
+      document.getElementById('logout-side').click();
+    })()`);
+    for (let i = 0; i < 30; i += 1) {
+      const done503 = await cdp.evalJs(`
+        !document.querySelector('.sign-in-box')
+        && !document.querySelector('[data-card="backend/qview-sync"] textarea')?.disabled
+        && document.querySelector('[data-section="you"] [data-card="backend/qview-sync"] textarea')?.value === 'Must survive 503 logout'
+      `);
+      if (done503) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(
+      await cdp.evalJs(`!document.querySelector('.sign-in-box') && document.querySelector('[data-section="you"] [data-card="backend/qview-sync"] textarea')?.value === 'Must survive 503 logout'`),
+      true,
+      'in-flight 503 during logout must abort logout and keep card + draft intact',
+    );
+
+    // 7. Test 4-card Undo stack cap (max 3 visible undoable toasts; all 4 durably posted immediately!)
+    //    AND P2-1 regression: inline [data-card-undo] on trimmed card 1 cleanly restores it to Needs you without getting stuck!
     for (const n of [1, 2, 3, 4]) {
       await board.act(tokA, 'write_card', {
         project: 'backend',
@@ -961,6 +1040,26 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     })`);
     assert.equal(capCheck.undoButtons, 3, '4th confirmation must trim oldest toast so max 3 undoable toasts remain');
     assert.equal(capCheck.replyPosts, 4, 'all 4 confirmations must be durably persisted immediately');
+
+    // Verify inline [data-card-undo] on the trimmed card (whose toast was dismissed) cleanly undoes back to Needs you, then re-confirm!
+    await cdp.evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }))`);
+    for (let i = 0; i < 30; i += 1) {
+      if (await cdp.evalJs(`Boolean(document.querySelector('[data-card="backend/undo-cap-1"] [data-card-undo]'))`)) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(await cdp.evalJs(`Boolean(document.querySelector('[data-card="backend/undo-cap-1"] [data-card-undo]'))`), true);
+    await cdp.evalJs(`document.querySelector('[data-card="backend/undo-cap-1"] [data-card-undo]').click()`);
+    for (let i = 0; i < 30; i += 1) {
+      if (await cdp.evalJs(`Boolean(document.querySelector('[data-section="you"] [data-card="backend/undo-cap-1"]'))`)) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(await cdp.evalJs(`Boolean(document.querySelector('[data-section="you"] [data-card="backend/undo-cap-1"]'))`), true);
+    // Re-confirm undo-cap-1 so all 4 are waiting for logout check below.
+    await cdp.evalJs(`document.querySelector('[data-card="backend/undo-cap-1"] .opt-first')?.click()`);
+    for (let i = 0; i < 30; i += 1) {
+      if (await cdp.evalJs(`Boolean(document.querySelector('[data-section="waiting"] [data-card="backend/undo-cap-1"]'))`)) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
 
     // 8. Verify mobile 390px dark viewport has zero horizontal overflow!
@@ -1036,6 +1135,8 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     assert.equal(restoredAfter401.d2, 'Draft two survives 401');
 
     assert.deepEqual(pageErrors, []);
-    assert.deepEqual(consoleErrors, []);
+    // The intentional 409 question_superseded test logs one Chrome resource-status entry; zero other console errors allowed.
+    const unexpectedConsoleErrors = consoleErrors.filter((m) => !/409 \(Conflict\)/.test(m));
+    assert.deepEqual(unexpectedConsoleErrors, []);
   });
 });

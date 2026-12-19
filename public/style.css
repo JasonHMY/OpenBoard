@@ -695,7 +695,7 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
   color: var(--ink);
 }
 .reply-issue-bar[hidden] { display: none; }
-.reply-issue-msg { color: var(--stop); font-weight: var(--w-med); }
+.reply-issue-msg { color: var(--stop); font-weight: var(--w-med); min-width: 0; overflow-wrap: anywhere; }
 .reply-issue-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .opt-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .opt-btn {

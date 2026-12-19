@@ -13,9 +13,7 @@ const DEMO_PREVIEW_PATH = '/demo-preview.html';
 const ALL_PROJECT = '__all__';
 const THEMES = ['auto', 'light', 'dark'];
 const MAX_PENDING_UNDOS = 3;
-const KEEPALIVE_BYTE_BUDGET = 56 * 1024;
 const CSP_NONCE = document.querySelector('meta[name="csp-nonce"]')?.getAttribute('content') || undefined;
-const UTF8 = new TextEncoder();
 let demoStore = IS_DEMO ? createDemoStore() : null;
 
 const ui = {
@@ -85,6 +83,7 @@ function persistDrafts() {
 loadSavedDrafts();
 
 const t = (key) => STRINGS[ui.lang]?.[key] ?? STRINGS.en[key] ?? key;
+const tKnown = (key) => (key ? (STRINGS[ui.lang]?.[key] ?? STRINGS.en[key] ?? '') : '');
 const $ = (id) => document.getElementById(id);
 const currentLocale = () => (ui.lang === 'zh' ? 'zh-CN' : 'en-US');
 const prefersReducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
@@ -340,10 +339,48 @@ function getDisplayData() {
   return { ...d, cards, questions: visibleQuestions };
 }
 
-function pruneSyncedReplies(serverData) {
+function pruneSyncedReplies(serverData, completedLoadSeq = loadSeq) {
   const serverQIds = new Set((serverData?.questions ?? []).map((q) => qIdStr(q)));
   for (const [qKey, entry] of pendingReplies) {
-    if (entry.state === 'committed_awaiting_sync' && !serverQIds.has(qKey)) {
+    if (entry.state === 'sending') continue;
+    const postCommitLoad = Number.isInteger(entry.committedLoadSeq) && completedLoadSeq > entry.committedLoadSeq;
+    if (!serverQIds.has(qKey) && (postCommitLoad || entry.state === 'committed_awaiting_sync')) {
+      entry.serverSynced = true;
+    }
+    if (entry.state === 'committed_awaiting_sync' && (entry.serverSynced || postCommitLoad || !serverQIds.has(qKey))) {
+      pendingReplies.delete(qKey);
+    }
+  }
+}
+
+function resolveSupersededOpenQuestion(oldQKey, cardKeyId) {
+  const data = ui.data;
+  if (!data) return null;
+  const openIds = new Set((data.questions ?? []).map((q) => qIdStr(q)));
+  const answeredById = new Map((data.answered ?? []).map((a) => [qIdStr(a), a]));
+  let cur = String(oldQKey);
+  const visited = new Set([cur]);
+  for (let hops = 0; hops < 10; hops += 1) {
+    const next = answeredById.get(cur)?.superseded_by_str;
+    if (!next || visited.has(String(next))) break;
+    cur = String(next);
+    visited.add(cur);
+    if (openIds.has(cur)) return cur;
+  }
+  if (cardKeyId) {
+    const match = (data.questions ?? []).find(
+      (q) => q.source === 'card_you' && q.project && q.key && `${q.project}/${q.key}` === cardKeyId,
+    );
+    if (match) return qIdStr(match);
+  }
+  return null;
+}
+
+function clearPendingReplyByIds({ replyIdStr = null, questionIdStr = null } = {}) {
+  for (const [qKey, entry] of [...pendingReplies.entries()]) {
+    if ((questionIdStr && qKey === String(questionIdStr)) || (replyIdStr && entry.replyIdStr === String(replyIdStr))) {
+      entry.suppressedDismiss = true;
+      if (entry.toastId) undoStack.dismiss(entry.toastId, 'action');
       pendingReplies.delete(qKey);
     }
   }
@@ -398,15 +435,17 @@ async function undoReplyEntry(entry) {
     }
     showStatusError(t('undoExpired'));
   } else {
-    showStatusError(t(r.data?.error) || r.data?.message || t('undoFailed'));
+    showStatusError(tKnown(r.data?.error) || r.data?.message || r.data?.error || t('undoFailed'));
   }
   await load({ preservePages: true, forceRender: true });
 }
 
 async function undoCardPendingReply(c, btnEl) {
   const replyIdStr = c?.pending_undo?.reply_id_str;
+  const questionIdStr = c?.pending_undo?.question_id_str ?? null;
   if (!replyIdStr || loggingOut || btnEl.disabled) return;
   btnEl.disabled = true;
+  clearPendingReplyByIds({ replyIdStr, questionIdStr });
   const reqEpoch = sessionEpoch;
   let r;
   try {
@@ -424,18 +463,20 @@ async function undoCardPendingReply(c, btnEl) {
     return;
   }
   if (r.status === 200) {
+    clearPendingReplyByIds({ replyIdStr, questionIdStr });
     showStatusDone(t('undone'));
   } else if (r.status === 409 && r.data?.error === 'undo_expired') {
     showStatusError(t('undoExpired'));
   } else {
-    showStatusError(t(r.data?.error) || r.data?.message || t('undoFailed'));
+    showStatusError(tKnown(r.data?.error) || r.data?.message || r.data?.error || t('undoFailed'));
   }
   await load({ preservePages: true, forceRender: true });
 }
 
-async function retryOrReopenReply({ replyIdStr, action, btnEl, statusEl = null }) {
+async function retryOrReopenReply({ replyIdStr, action, btnEl, peerBtns = [], statusEl = null }) {
   if (!replyIdStr || loggingOut || btnEl?.disabled) return;
-  if (btnEl) btnEl.disabled = true;
+  const allBtns = [btnEl, ...peerBtns].filter(Boolean);
+  for (const b of allBtns) b.disabled = true;
   if (statusEl) statusEl.textContent = '';
   const reqEpoch = sessionEpoch;
   let r;
@@ -443,7 +484,7 @@ async function retryOrReopenReply({ replyIdStr, action, btnEl, statusEl = null }
     r = await api('/owner/reply/retry', { reply_id: replyIdStr, action });
   } catch {
     if (reqEpoch === sessionEpoch) {
-      if (btnEl) btnEl.disabled = false;
+      for (const b of allBtns) b.disabled = false;
       if (statusEl) statusEl.textContent = t('loadFailed');
       showStatusError(t('loadFailed'));
     }
@@ -459,12 +500,12 @@ async function retryOrReopenReply({ replyIdStr, action, btnEl, statusEl = null }
     await load({ preservePages: true, forceRender: true });
     return;
   }
-  if (btnEl) btnEl.disabled = false;
+  for (const b of allBtns) b.disabled = false;
   const msg = r.data?.error === 'agent_revoked'
     ? t('agentRevokedReply')
     : r.data?.error === 'question_superseded'
       ? t('questionSuperseded')
-      : (t(r.data?.error) || r.data?.message || r.data?.error || String(r.status));
+      : (tKnown(r.data?.error) || r.data?.message || r.data?.error || String(r.status));
   if (statusEl) statusEl.textContent = msg;
   showStatusError(msg);
   await load({ preservePages: true, forceRender: true });
@@ -477,12 +518,13 @@ function flushOldestUndoableIfAtCap() {
     if (!oldest) break;
     oldest.suppressedDismiss = true;
     if (oldest.toastId) undoStack.dismiss(oldest.toastId, 'flush');
-    oldest.state = 'committed_awaiting_sync';
+    if (oldest.serverSynced) pendingReplies.delete(oldest.qKey);
+    else oldest.state = 'committed_awaiting_sync';
   }
 }
 
 async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl, cardEl }) {
-  if (!qKey || loggingOut || pendingReplies.has(qKey)) return;
+  if (!qKey || loggingOut || pendingReplies.has(qKey) || optimisticUndos.has(qKey)) return;
 
   // 1. Keep draft intact until the server durably persists the reply with a 5-second undo hold window.
   const reqEpoch = sessionEpoch;
@@ -507,6 +549,8 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
     draftBackup,
     replyIdStr: null,
     holdUntil: null,
+    committedLoadSeq: null,
+    serverSynced: false,
     state: 'sending',
     suppressedDismiss: false,
     toastId: 0,
@@ -548,12 +592,21 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
         if (r.status === 409 && r.data?.error === 'question_superseded') {
           showStatusError(t('questionSuperseded'));
           await load({ preservePages: true, forceRender: true });
+          if (reqEpoch === sessionEpoch && draftBackup) {
+            const nextQKey = resolveSupersededOpenQuestion(qKey, entry.cardId);
+            if (nextQKey && !ui.drafts.has(nextQKey)) {
+              ui.drafts.set(nextQKey, draftBackup);
+              ui.drafts.delete(qKey);
+              persistDrafts();
+              render({ animateFlip: false });
+            }
+          }
         } else if (r.status === 409 && r.data?.error === 'agent_revoked') {
           showStatusError(t('agentRevokedReply'));
           await load({ preservePages: true, forceRender: true });
         } else {
           render({ animateFlip: true });
-          showStatusError(t(r.data?.error) || r.data?.message || r.data?.error || t('replyFailed'));
+          showStatusError(tKnown(r.data?.error) || r.data?.message || r.data?.error || t('replyFailed'));
         }
       }
       return false;
@@ -564,6 +617,7 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
     persistDrafts();
     entry.replyIdStr = String(r.data.reply_id_str ?? r.data.reply_id);
     entry.holdUntil = r.data.hold_until ?? null;
+    entry.committedLoadSeq = loadSeq;
     flushOldestUndoableIfAtCap();
     entry.state = 'undoable';
 
@@ -592,7 +646,8 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
         },
         onDismiss: (reason) => {
           if (reason !== 'action' && !entry.suppressedDismiss && entry.state === 'undoable') {
-            entry.state = 'committed_awaiting_sync';
+            if (entry.serverSynced) pendingReplies.delete(entry.qKey);
+            else entry.state = 'committed_awaiting_sync';
             if (!loggingOut) load({ preservePages: true, forceRender: false });
           }
         },
@@ -729,7 +784,7 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
   ui.taskPagesLoaded = pagesFetched;
   ui.openTasks = allTasks;
   ui.data = data;
-  pruneSyncedReplies(data);
+  pruneSyncedReplies(data, seq);
 
   const visibleProjects = data.projects.filter((p) => !p.hidden);
   if (ui.project !== ALL_PROJECT && !visibleProjects.some((p) => p.name === ui.project)) {
@@ -1806,24 +1861,26 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
     const issueStatusEl = h('span', { class: 'reply-status' });
     const acts = h('div', { class: 'reply-issue-acts' });
     if (!issue.agent_revoked) {
-      const retryBtn = h('button', {
+      let retryBtn;
+      let reopenBtn;
+      retryBtn = h('button', {
         type: 'button',
         class: 'ghost-btn',
         'data-reply-retry': issue.reply_id_str,
         text: t('replyRetry'),
         onclick: (ev) => {
           ev.stopPropagation();
-          retryOrReopenReply({ replyIdStr: issue.reply_id_str, action: 'retry', btnEl: retryBtn, statusEl: issueStatusEl });
+          retryOrReopenReply({ replyIdStr: issue.reply_id_str, action: 'retry', btnEl: retryBtn, peerBtns: [reopenBtn], statusEl: issueStatusEl });
         },
       });
-      const reopenBtn = h('button', {
+      reopenBtn = h('button', {
         type: 'button',
         class: 'ghost-btn',
         'data-reply-reopen': issue.reply_id_str,
         text: t('replyReopen'),
         onclick: (ev) => {
           ev.stopPropagation();
-          retryOrReopenReply({ replyIdStr: issue.reply_id_str, action: 'reopen', btnEl: reopenBtn, statusEl: issueStatusEl });
+          retryOrReopenReply({ replyIdStr: issue.reply_id_str, action: 'reopen', btnEl: reopenBtn, peerBtns: [retryBtn], statusEl: issueStatusEl });
         },
       });
       acts.append(retryBtn, reopenBtn, issueStatusEl);
@@ -2110,19 +2167,21 @@ function answeredRowActions(q) {
     statusEl.textContent = t('agentRevokedReply');
     return h('div', { class: 'task-actions' }, statusEl);
   }
-  const retryBtn = h('button', {
+  let retryBtn;
+  let reopenBtn;
+  retryBtn = h('button', {
     type: 'button',
     class: 'ghost-btn',
     'data-reply-retry': replyIdStr,
     text: t('replyRetry'),
-    onclick: () => retryOrReopenReply({ replyIdStr, action: 'retry', btnEl: retryBtn, statusEl }),
+    onclick: () => retryOrReopenReply({ replyIdStr, action: 'retry', btnEl: retryBtn, peerBtns: [reopenBtn], statusEl }),
   });
-  const reopenBtn = h('button', {
+  reopenBtn = h('button', {
     type: 'button',
     class: 'ghost-btn',
     'data-reply-reopen': replyIdStr,
     text: t('replyReopen'),
-    onclick: () => retryOrReopenReply({ replyIdStr, action: 'reopen', btnEl: reopenBtn, statusEl }),
+    onclick: () => retryOrReopenReply({ replyIdStr, action: 'reopen', btnEl: reopenBtn, peerBtns: [retryBtn], statusEl }),
   });
   return h('div', { class: 'task-actions' }, retryBtn, reopenBtn, statusEl);
 }
