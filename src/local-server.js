@@ -4,7 +4,8 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { checkpointSqliteDbForArchive, openSqliteDbForHealthCheck, parseSqliteUrl } from './db-sqlite.js';
+import { audit, migrate, tx } from './db.js';
+import { checkpointSqliteDbForArchive, createSqlitePool, openSqliteDbForHealthCheck, parseSqliteUrl } from './db-sqlite.js';
 import { agentsDir, isPidAlive } from './install.js';
 import { probeLocalServerLock } from './local-lock.js';
 import { newAdminKey } from './secrets.js';
@@ -22,7 +23,7 @@ export const serverServicePath = (home) => path.join(home, 'server-service.json'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function systemdQuote(s) {
+export function systemdQuote(s) {
   const escaped = String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '');
   return `"${escaped}"`;
 }
@@ -300,7 +301,46 @@ function isLikelyOpenBoardServerPid(pid) {
   return cmd.includes('src/server.js') || cmd.includes('src\\server.js');
 }
 
-export async function localUp({ root, home, env = process.env, port, publicUrl, tz, foreground = false } = {}) {
+async function seedSampleCardsIfEmpty(pool) {
+  // BEGIN IMMEDIATE keeps a concurrent up or card write out of the check/insert gap.
+  await tx(pool, async (c) => {
+    const count = await c.query('select count(*) as n from cards');
+    if (Number(count.rows[0].n) !== 0) return;
+    await c.query("insert into projects (name) values ('general') on conflict (name) do nothing");
+    const samples = [
+      {
+        key: 'welcome-overview', title: 'Explore your first board', state: 'doing',
+        body: 'Follow the steps above, then open the review checklist.\nMetrics: Sample cards=3 | Steps=3',
+        steps: [
+          { name: 'Start the board', status: 'done' },
+          { name: 'Explore the cards', status: 'doing' },
+          { name: 'Connect an agent', status: 'todo' },
+        ],
+      },
+      {
+        key: 'review-checklist', title: 'Review the release checklist', state: 'stopped',
+        body: 'Release paused pending review. Compare the plans and expand the review notes.\n\n' +
+          'Diff: Release plan | Tests: Manual -> Automated | Reviewers: 1 -> 2\n\n' +
+          'Details: Review notes\n  Check the test report and confirm both reviewers have signed off.',
+      },
+      {
+        key: 'sample-deliverable', title: 'Read the release summary', state: 'done', look: true,
+        body: 'All sample checks passed. Select Got it to clear this item from your review queue.',
+      },
+    ];
+    for (const { key, title, state, body, steps = null, look = false } of samples) {
+      await c.query(
+        `insert into cards (project_id, key, title, state, body, steps, look, holder, version, updated_by)
+         values ((select id from projects where name = 'general'), $1, $2, $3, $4, $5, $6, null, 1, 'owner')`,
+        [key, title, state, body, steps, look],
+      );
+      await audit(c, { actor: 'owner', action: 'card.write', project: 'general', target: key,
+        detail: { version: 1, state, title, body } });
+    }
+  });
+}
+
+export async function localUp({ root, home, env = process.env, port, publicUrl, tz, foreground = false, seed = false } = {}) {
   const conflict = detectModeConflict(root, home);
   if (conflict.hasDocker) {
     throw new Error(
@@ -383,6 +423,22 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
   const dbPath = parseSqliteUrl(cfg.DATABASE_URL);
   const lockPath = localLockPath(home);
 
+  async function seedBoard() {
+    const pool = createSqlitePool(cfg.DATABASE_URL);
+    try {
+      if (foreground) await migrate(pool);
+      await seedSampleCardsIfEmpty(pool);
+    } finally {
+      await pool.end();
+    }
+  }
+
+  async function finishStartup() {
+    const url = await ensureGeneralAndLoginLink(`http://127.0.0.1:${cfgPort}`, cfg.BOARD_ADMIN_KEY);
+    if (seed) await seedBoard();
+    return url;
+  }
+
   // Check whether an instance already holds the kernel lock (or is mid-startup from a concurrent `up`).
   if (probeLocalServerLock(lockPath).held) {
     if (foreground) {
@@ -392,7 +448,7 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
     if (!healthy.ok) {
       throw new Error(`OpenBoard local lock is held, but http://127.0.0.1:${cfgPort}/healthz did not respond. Check ${serverLogPath(home)}.`);
     }
-    const loginUrl = await ensureGeneralAndLoginLink(`http://127.0.0.1:${cfgPort}`, cfg.BOARD_ADMIN_KEY);
+    const loginUrl = await finishStartup();
     return {
       alreadyRunning: true,
       url: cfgUrl,
@@ -407,7 +463,7 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
     if (probeLocalServerLock(lockPath).held && !foreground) {
       const healthy = await waitForHealth(cfgPort, 5000);
       if (healthy.ok) {
-        const loginUrl = await ensureGeneralAndLoginLink(`http://127.0.0.1:${cfgPort}`, cfg.BOARD_ADMIN_KEY);
+        const loginUrl = await finishStartup();
         return {
           alreadyRunning: true,
           url: cfgUrl,
@@ -433,6 +489,7 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
   };
 
   if (foreground) {
+    if (seed) await seedBoard();
     const code = await new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [path.join(root, 'src', 'server.js')], {
         stdio: 'inherit',
@@ -472,7 +529,7 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
   if (!health.ok) {
     throw new Error(`OpenBoard local server failed to become healthy on 127.0.0.1:${cfgPort}; check ${logFile}.`);
   }
-  const loginUrl = await ensureGeneralAndLoginLink(`http://127.0.0.1:${cfgPort}`, cfg.BOARD_ADMIN_KEY);
+  const loginUrl = await finishStartup();
   return {
     alreadyRunning: false,
     url: cfgUrl,

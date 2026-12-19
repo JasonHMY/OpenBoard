@@ -349,7 +349,7 @@ describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards
     assert.equal(fs.readFileSync(path.join(projDir, 'AGENTS.md'), 'utf8'), '# Project\n');
   });
 
-  test('P2-A, P2-B, P2-C, P2-E, P3-14: unreachable Docker daemon warns, busy first port leaves no local.env, bare clone without node_modules works, conflict recovery & _npx refusal', async (t) => {
+  test('P2-A, P2-B, P2-C, P2-E, P3-14: local mode skips Docker, busy first port leaves no local.env, bare clone without node_modules works, conflict recovery & _npx refusal', async (t) => {
     // 1. P2-B: busy port on first `up` fails closed BEFORE creating local.env
     const busyHome = tempDir('busy-first');
     const busyBoardHome = path.join(busyHome, '.config', 'openboard');
@@ -364,7 +364,7 @@ describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards
     assert.equal(busyUp.code, 2, busyUp.all);
     assert.equal(fs.existsSync(path.join(busyBoardHome, 'local.env')), false, 'must not write local.env when port is busy');
 
-    // 2. P2-A: Docker CLI installed, daemon unreachable (FAKE_DOCKER_FAIL_QUERIES=1) -> warns and succeeds!
+    // 2. P2-A: Docker CLI installed, daemon unreachable (FAKE_DOCKER_FAIL_QUERIES=1) -> succeeds silently
     const p2aHome = tempDir('p2a-home');
     const p2aBoardHome = path.join(p2aHome, '.config', 'openboard');
     const p2aPort = await freePort();
@@ -373,6 +373,7 @@ describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards
       BOARD_HOME: p2aBoardHome,
       BOARD_DOCKER: path.join(REPO, 'test', 'fake-docker.js'),
       FAKE_DOCKER_FAIL_QUERIES: '1',
+      FAKE_DOCKER_LOG: path.join(p2aHome, 'docker.log'),
       BOARD_SCAN_DIRS: p2aHome,
     });
     t.after(async () => {
@@ -382,7 +383,8 @@ describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards
     });
     const p2aUp = await run(path.join(REPO, 'bin', 'board'), ['up', '--port', String(p2aPort)], { cwd: p2aHome, env: p2aEnv });
     assert.equal(p2aUp.code, 0, p2aUp.all);
-    assert.match(p2aUp.err, /warning: Docker daemon is unreachable/);
+    assert.doesNotMatch(p2aUp.err, /warning: Docker/i);
+    assert.equal(fs.existsSync(p2aEnv.FAKE_DOCKER_LOG), false);
     const p2aUninst = await run(path.join(REPO, 'bin', 'board'), ['uninstall'], { cwd: p2aHome, env: p2aEnv });
     assert.equal(p2aUninst.code, 0, p2aUninst.all);
     assert.match(p2aUninst.out, /Residue: 0/);

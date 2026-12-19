@@ -20,7 +20,7 @@ import { isAllowedUrlIp, loadRelayState, loadRelayTargets, relayLockPath, relayS
 import {
   assertNotNpxRoot, cleanupLocalFiles, detectModeConflict, getBoardStatus, localDoctorCheck,
   localEnvPath, localLockPath, localServiceInstall, localServiceUninstall, localUp,
-  readLocalEnv, readServerService, stopLocalServer,
+  readLocalEnv, readServerService, stopLocalServer, systemdQuote,
 } from './local-server.js';
 import { probeLocalServerLock } from './local-lock.js';
 import { runStdioMcpBridge } from './mcp-stdio.js';
@@ -30,9 +30,11 @@ import { runStdioMcpBridge } from './mcp-stdio.js';
 const AGENT_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const TARGET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const PRESETS = Object.freeze({
-  t3: Object.freeze({ kind: 't3', entry: './AGENTS.md', hookFormat: 'json' }),
   'claude-code': Object.freeze({ kind: 'claude-code', entry: './CLAUDE.md', hookFormat: 'json' }),
   codex: Object.freeze({ kind: 'codex', entry: './AGENTS.md', hookFormat: 'toml' }),
+  cursor: Object.freeze({ kind: 'cursor', entry: './.cursor/rules/openboard.mdc', hookFormat: 'json' }),
+  'gemini-cli': Object.freeze({ kind: 'gemini-cli', entry: './GEMINI.md', hookFormat: 'json' }),
+  t3: Object.freeze({ kind: 't3', entry: './AGENTS.md', hookFormat: 'json' }),
   openbot: Object.freeze({ kind: 'openbot', entry: null, hookFormat: 'json' }),
   generic: Object.freeze({ kind: 'other', entry: null, hookFormat: 'json' }),
 });
@@ -87,7 +89,7 @@ export function parseArgs(argv) {
     const name = a.slice(2, eq > 0 ? eq : undefined);
     let value = true;
     if (eq > 0) value = a.slice(eq + 1);
-    else if (!['json', 'force', 'local', 'deep', 'help', 'look', 'clear-options', 'clear-steps', 'allow-local-http', 'no-load', 'with-hook', 'foreground', 'allow-repo-entry'].includes(name)) {
+    else if (!['json', 'force', 'local', 'deep', 'help', 'look', 'clear-options', 'clear-steps', 'allow-local-http', 'no-load', 'with-hook', 'foreground', 'seed', 'allow-repo-entry'].includes(name)) {
       if (i + 1 >= argv.length) throw new CliError(2, `--${name} needs a value`);
       value = argv[++i];
     }
@@ -207,8 +209,28 @@ function fingerprint(token) {
   return `${token.slice(0, 8)}…`;
 }
 
-function entryLines(s, id, publicUrl) {
-  const cli = `${path.join(s.root, 'bin', 'board')} --as ${id}`;
+function entryCommand(s) {
+  const board = path.join(s.root, 'bin', 'board');
+  if (!s.env.PATH) return board;
+  for (const dir of s.env.PATH.split(path.delimiter)) {
+    const candidate = path.join(dir, 'openboard');
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      if (!fs.statSync(candidate).isFile()) continue;
+    } catch {
+      continue;
+    }
+    // The first executable wins, even if a later one points to this checkout.
+    try {
+      if (fs.realpathSync(candidate) === fs.realpathSync(board)) return 'openboard';
+    } catch {}
+    break;
+  }
+  return board;
+}
+
+function entryLines(s, id, publicUrl, channel = 'pull') {
+  const cli = `${entryCommand(s)} --as ${id}`;
   return [
     '## OpenBoard',
     '',
@@ -223,7 +245,9 @@ function entryLines(s, id, publicUrl) {
     `- \`${cli} ask <project> "<question>" [--card <key>] [--option <answer>]\` asks the owner.`,
     `- \`${cli} replies\` fetches owner replies; after handling one, \`${cli} ack <reply_id>\`.`,
     '',
-    'Your channel is pull: nobody wakes you. Run `replies` when you start work and while you wait for an answer.',
+    channel.startsWith('push-')
+      ? `Your channel is ${channel}. The host relay forwards owner replies and tasks to your configured target.`
+      : 'Your channel is pull: nobody wakes you. Run `replies` when you start work and while you wait for an answer.',
     `Or connect via local stdio MCP (reads the token file automatically; never paste tokens): \`${cli} mcp\``,
     `The same seven actions are at POST ${publicUrl}/api/v1/<action> and over HTTP MCP at ${publicUrl}/mcp (header Authorization: Bearer <token>).`,
   ];
@@ -238,13 +262,13 @@ function authoritativeBoardUrl(s, explicitUrl, fallbackPublicUrl) {
 
 function realpathOrResolve(target) {
   const abs = path.resolve(target);
-  try {
-    return fs.realpathSync(abs);
-  } catch {
+  let ancestor = abs;
+  for (;;) {
     try {
-      return path.join(fs.realpathSync(path.dirname(abs)), path.basename(abs));
-    } catch {
-      return abs;
+      return path.join(fs.realpathSync(ancestor), path.relative(ancestor, abs));
+    } catch (e) {
+      if (e.code !== 'ENOENT' || ancestor === path.dirname(ancestor)) throw e;
+      ancestor = path.dirname(ancestor);
     }
   }
 }
@@ -253,7 +277,9 @@ function assertNotOwnRepoEntry(root, entryPath) {
   const realRoot = realpathOrResolve(root);
   const realEntry = realpathOrResolve(entryPath);
   const base = path.basename(realEntry);
-  if ((base === 'CLAUDE.md' || base === 'AGENTS.md') && path.dirname(realEntry) === realRoot) {
+  const rel = path.relative(realRoot, realEntry);
+  if (!rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel) &&
+      Object.values(PRESETS).some(p => p.entry && path.basename(p.entry) === base)) {
     throw new CliError(
       2,
       `Refusing to write agent instructions into OpenBoard's own ${base} (${realEntry}). Pass --entry /path/to/your-project/${base} or run from your target project directory.`,
@@ -296,7 +322,7 @@ async function installAgent(s, id, opts, register) {
   manifest.board_url = authoritativeBoardUrl(s, opts.boardUrl, publicUrl);
   finishEntry(s.home, manifest, site);
   try {
-    const block = entryBlock(id, entryLines(s, id, publicUrl));
+    const block = entryBlock(id, entryLines(s, id, publicUrl, opts.channel));
     if (opts.entry) {
       const file = path.resolve(opts.entry);
       step(s.home, manifest, { type: 'marker_block', path: file, marker: `wb-agent:${id}` }, () => insertBlock(file, id, block));
@@ -385,7 +411,7 @@ async function agentAdd(s, id, rawFlags) {
   }
   const flags = applyPreset(rawFlags);
   if (!flags.kind || flags.kind === true) {
-    throw new CliError(2, 'usage: board agent add <id> (--kind <kind> | --preset <t3|claude-code|codex|openbot|generic>) [--channel pull] [--entry <file>]');
+    throw new CliError(2, 'usage: board agent add <id> (--kind <kind> | --preset <claude-code|codex|cursor|gemini-cli|t3|openbot|generic>) [--channel pull] [--entry <file>]');
   }
   const info = must(await admin(s, 'GET', '/admin/info'), 'Reading the board settings');
   return installAgent(s, id, flags, async () => {
@@ -863,7 +889,7 @@ async function relayStartCmd(s, flags) {
   fs.closeSync(logFd);
 
   // Wait for the child to write relay.pid (which happens strictly AFTER it acquires relay.lock)
-  // before probing relay.lock, so we never race with our own child for the flock.
+  // before probing relay.lock, so we never race with our own child for the lock.
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
     if (childExited) break;
@@ -962,10 +988,10 @@ After=network.target
 
 [Service]
 Type=simple
-Environment=BOARD_ROOT=${s.root}
-Environment=BOARD_HOME=${s.home}
-Environment=BOARD_URL=${baseUrl}
-ExecStart=${process.execPath} ${path.join(s.root, 'src', 'cli.js')} _relay-daemon --url ${baseUrl} --interval-ms ${intervalMs}
+Environment=${systemdQuote(`BOARD_ROOT=${s.root}`)}
+Environment=${systemdQuote(`BOARD_HOME=${s.home}`)}
+Environment=${systemdQuote(`BOARD_URL=${baseUrl}`)}
+ExecStart=${systemdQuote(process.execPath)} ${systemdQuote(path.join(s.root, 'src', 'cli.js'))} _relay-daemon --url ${systemdQuote(baseUrl)} --interval-ms ${intervalMs}
 Restart=on-failure
 RestartSec=3
 
@@ -1086,8 +1112,9 @@ async function relayDaemonCmd(s, flags) {
 const HELP = `board: the OpenBoard command line
 
 Local mode (zero server, zero Docker — requires Node 24+):
-  board up [--port 8080] [--public-url URL] [--tz UTC] [--foreground]
+  board up [--port 8080] [--public-url URL] [--tz UTC] [--foreground] [--seed]
                                         start local SQLite OpenBoard and print a one-time login link
+                                        --seed adds three sample cards only to an empty board
   board down [--force]                  stop the local OpenBoard server (and unload its service)
   board status [--json]                 show current mode, health, URL, database path and PID
   board service install|uninstall|status [--type auto|launchd|systemd] [--no-load]
@@ -1100,7 +1127,7 @@ Owner and setup:
   board init [--project NAME]           create the first project and print the owner login link
   board login-link                      print a fresh one-time owner login link
   board project add <name> | list
-  board agent add <id> (--kind <kind> | --preset t3|claude-code|codex|openbot|generic)
+  board agent add <id> (--kind <kind> | --preset claude-code|codex|cursor|gemini-cli|t3|openbot|generic)
                   [--channel pull|push-<name> --route JSON] [--label L] [--entry FILE]
                   [--projects a,b] [--actions x,y]
                   [--with-hook [--hook-config FILE] [--hook-format json|toml]]
@@ -1157,6 +1184,7 @@ export async function main(argv, env = process.env) {
           publicUrl: flags['public-url'],
           tz: flags.tz,
           foreground: Boolean(flags.foreground),
+          seed: flags.seed === true,
         });
       } catch (e) {
         throw new CliError(2, e.message);

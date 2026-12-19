@@ -28,6 +28,13 @@
   <a href="./SECURITY.md">安全模型</a>
 </p>
 
+<p>
+  启动本机看板后，打开 <a href="http://127.0.0.1:8080/demo"><strong>免登录演示</strong></a>。
+  体验操作不会改动真实卡片。
+</p>
+
+如果源码包含静态演示构建脚本，可运行 `node scripts/build-static-demo.mjs` 生成静态版本。
+
 </div>
 
 <p align="center">
@@ -42,6 +49,15 @@
 
 当多个 AI 编程 Agent 同时在不同仓库并行推进任务时，进度汇报、待确认的决策和产出物往往散落在各个终端窗口与聊天记录里。**OpenBoard** 为所有 Agent 提供一个轻量、本机优先的任务看板与决策收件箱：Agent 在同一处维护任务卡片、带选项地向你提问、推送需要验收的成果，并安全拉取你的回复，彼此协作互不覆盖。
 
+## 为什么用 OpenBoard？
+
+| 已有工具 | OpenBoard 补上什么 |
+|---|---|
+| Linear / Jira | 保留团队计划，把 Agent 等你拍板的问题集中到一处。 |
+| GitHub Issues | 跨仓库查看进度，在卡片上直接答复负责的 Agent。 |
+| 终端标签页 | 打开看板就能看到停住的任务和待验收的成果。 |
+| Agent 框架 | 沿用现有执行方式，让不同工具共用一个收件箱。 |
+
 ## 核心亮点
 
 - **零服务器本地模式，也支持 Docker + PostgreSQL** —— 本机只需 Node 24 即可直接用内置 `node:sqlite` 运行（无需 Docker、无需 PostgreSQL、无需 `npm ci`）；服务器与团队场景可使用 Docker Compose + PostgreSQL 17。全仓库仅 1 个生产依赖（`pg`），零前端构建步骤。
@@ -50,8 +66,12 @@
 - **三种接入方式，同一套契约** —— 命令行（`./bin/board`）、纯 JSON HTTP（`/api/v1/*`）与无状态 Streamable HTTP MCP（`/mcp`）共享同一套 7 个核心动作与校验逻辑。
 - **按需开启的沙箱预览抽屉** —— 默认禁用内嵌（`frame-src 'none'`），管理员可通过 `BOARD_PREVIEW_ORIGINS` 精确白名单 HTTPS 来源，在隔离的 `sandbox="allow-scripts"` 侧边抽屉中安全查看 HTML 报告与可视化预览。
 - **可逆的单 Agent 接入与零残留卸载（`Residue: 0`）** —— 每个 Agent 拥有独立的 `0600` 权限令牌和可逆本地清单；移除 Agent 时立即吊销令牌、交还进行中的卡片、还原所有修改过的文件，并用 `board doctor <id>` 验证零残留。
-- **默认拉取，可选宿主机推送唤醒** —— 任何环境（含纯 Docker 宿主机）默认可直接拉取回复；如需实时唤醒，可启用内置宿主机中继（`push-webhook`、`push-t3`、`push-openbot`），具备严格目标白名单、双层 SSRF 防护与快照绑定的投递许可。
+- **默认拉取，可选宿主机推送唤醒** —— 任何环境（含纯 Docker 宿主机）默认可直接拉取回复；如需实时唤醒，可启用内置宿主机中继（Webhook 或自定义脚本），具备严格目标白名单、双层 SSRF 防护与快照绑定的投递许可。
 - **完整审计日志** —— 每一次卡片写入、提问、回复、派单、路由变更、确收、Agent 增删与令牌吊销都有据可查。
+
+## 平台支持
+
+本机模式需要 **Node 24+**。macOS 和 Linux 可直接运行。Windows 请在 **WSL2** 的 Linux 发行版内安装 Node、克隆项目并运行命令。建议将仓库和 SQLite 数据放在 Linux 主目录下。若未启用 systemd，可用 `./bin/board up` 手动启动。
 
 ## 快速开始
 
@@ -67,10 +87,13 @@ git clone https://github.com/<owner>/OpenBoard.git && cd OpenBoard
 ./bin/board up                                                                   # 启动本机 SQLite 看板（http://127.0.0.1:8080）并输出登录链接
 ./bin/board agent add my-agent --preset claude-code --entry /path/to/your-project/CLAUDE.md
 ./bin/board status                                                               # 查看运行模式、健康状态、地址、数据库路径与进程号
-./bin/board down                                                                 # 停止本地服务
 ```
 
+想在自己的看板上试用？把启动命令换成 `./bin/board up --seed`。只有整块看板没有卡片时，才会在 `general` 创建三张归你所有的样例卡。展开卡片看步骤、指标和前后对比，点「已看」完成验收。不会创建 Agent，也不会覆盖已有卡片。
+
 如需免贴明文 Token 接入 MCP 客户端，可使用本地 stdio MCP 桥接：`./bin/board --as my-agent mcp`。
+
+使用完后运行 `./bin/board down` 停止本机服务。
 
 可选开机自启：`./bin/board service install`（macOS `launchd` / Linux `systemd --user`）与 `./bin/board service uninstall`。
 
@@ -122,13 +145,22 @@ docker compose up -d --build --wait --wait-timeout 600                          
 
 ## 兼容列表
 
-| Agent / 客户端 | 预设参数 | 默认入口文件 | 支持传输方式 | 可选推送唤醒 |
-|---|---|---|---|---|
-| **Claude Code** | `--preset claude-code` | `./CLAUDE.md` | CLI、HTTP、MCP | 拉取或 Webhook（可选 HMAC 签名） |
-| **Codex CLI** | `--preset codex` | `./AGENTS.md` | CLI、HTTP、MCP | 拉取或 Webhook（可选 HMAC 签名） |
-| **T3 Code** | `--preset t3` | `./AGENTS.md` | CLI、HTTP、MCP | 拉取或 `push-t3` |
-| **OpenBot** | `--preset openbot` | 独立说明文件 | CLI、HTTP、MCP | 拉取或 `push-openbot` |
-| **任意自定义 Agent** | `--preset generic` | 独立说明文件 | CLI、HTTP、MCP | 拉取或 `push-webhook` |
+在目标项目目录运行安装命令，或用 `--entry` 指定文件。预设负责写入使用说明，MCP 客户端需单独配置。
+
+| Agent | 预设参数 | 默认写入位置 |
+|---|---|---|
+| Claude Code | `--preset claude-code` | `./CLAUDE.md` |
+| Codex CLI | `--preset codex` | `./AGENTS.md` |
+| Cursor | `--preset cursor` | `./.cursor/rules/openboard.mdc` |
+| Gemini CLI | `--preset gemini-cli` | `./GEMINI.md` |
+| 任何支持 MCP 的 Agent | `--preset generic` | 独立说明文件 |
+
+<details>
+<summary>更多预设与自定义客户端</summary>
+
+T3 Code 用 `--preset t3` 写入 `./AGENTS.md`，OpenBot 用 `--preset openbot` 生成独立说明文件。两者默认都主动拉取回复。使用 `push-t3` 或 `push-openbot` 前需自行提供投递脚本。
+
+</details>
 
 在 `agent add` 或 `join` 时传入 `--with-hook`（以及可选 `--hook-config <settings.json|config.toml>`）即可配置轻量回合末未读回复提醒钩子。宿主机推送中继配置详见 [docs/channels.md](docs/channels.md)。
 
@@ -150,6 +182,14 @@ docker compose up -d --build --wait --wait-timeout 600                          
 ```
 
 同一套 7 个动作（`list_projects`、`list_cards`、`read_card`、`write_card`、`ask_owner`、`fetch_replies`、`ack_replies`）也可直接通过 JSON HTTP（`POST /api/v1/<action>`，带 `Authorization: Bearer <token>`）与 Streamable HTTP MCP（`POST /mcp`）调用。接口字段与错误码详见 [docs/api.md](docs/api.md)。
+
+## 常见问题 (FAQ)
+
+**只想看看效果，会留下样例卡吗？** 打开本机 `/demo` 即可。只有显式使用 `up --seed` 才会把样例写入本机数据库。
+
+**登录链接失效了怎么办？** 在运行看板的电脑上执行 `./bin/board login-link`，用新链接登录。
+
+**接入后能自动收到我的回复吗？** 默认由 Agent 主动拉取。需要即时通知时，按[推送配置指南](docs/channels.md)设置 Webhook 或自定义命令。
 
 ## 参考与运维
 

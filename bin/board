@@ -57,8 +57,7 @@ install_value() { if [[ -f $board_home/install.env ]]; then sed -n "s/^$1=//p" "
 
 # Detects any pre-rename workboard-core install so setup, up, doctor, and uninstall fail closed
 # rather than silently starting an empty database or deleting untracked files.
-# Pass --local for local SQLite commands: still checks legacy files and reachable Docker resources,
-# but does not require Docker CLI or a running Docker daemon.
+# Local SQLite commands only check for legacy files and services.
 # Exit codes: 0 = legacy found (prints detail), 1 = confirmed none, 2 = Docker query failed (prints reason).
 legacy_install_check() {
   local local_mode=0 legacy_home='' legacy_svc found=''
@@ -80,17 +79,13 @@ legacy_install_check() {
       fi
     done
   fi
+  if ((local_mode == 1)); then return 1; fi
   if [[ $project != "$legacy_project" ]]; then
     if ! have_docker; then
-      if ((local_mode == 1)); then return 1; fi
       say "Docker CLI ($docker_bin) is not available; cannot verify whether legacy $legacy_project containers or volume $legacy_volume exist"
       return 2
     fi
     if ! found=$("$docker_bin" ps -aq --filter "label=com.docker.compose.project=$legacy_project" 2>/dev/null); then
-      if ((local_mode == 1)); then
-        printf 'board: warning: Docker daemon is unreachable; skipping legacy Docker check for local mode\n' >&2
-        return 1
-      fi
       say "Docker daemon query failed while checking legacy $legacy_project containers"
       return 2
     fi
@@ -99,10 +94,6 @@ legacy_install_check() {
       return 0
     fi
     if ! found=$("$docker_bin" volume ls -q --filter "name=^${legacy_volume}$" 2>/dev/null); then
-      if ((local_mode == 1)); then
-        printf 'board: warning: Docker daemon is unreachable; skipping legacy Docker volume check for local mode\n' >&2
-        return 1
-      fi
       say "Docker daemon query failed while checking legacy volume $legacy_volume"
       return 2
     fi
@@ -111,10 +102,6 @@ legacy_install_check() {
       return 0
     fi
     if ! found=$("$docker_bin" volume ls -q --filter "label=com.docker.compose.project=$legacy_project" 2>/dev/null); then
-      if ((local_mode == 1)); then
-        printf 'board: warning: Docker daemon is unreachable; skipping legacy Docker volume check for local mode\n' >&2
-        return 1
-      fi
       say "Docker daemon query failed while checking legacy $legacy_project volumes"
       return 2
     fi
@@ -330,12 +317,6 @@ cmd_detect() {
 
   local apps_dir=${BOARD_DETECT_APPS_DIR:-/Applications}
   local clients_list='' clients_json='' preset=generic
-  if [[ -n ${HOME:-} && -d "$HOME/.t3" ]] || command -v t3 >/dev/null 2>&1 || \
-     [[ -d "$apps_dir/T3 Code.app" || -d "$apps_dir/T3 Code (Nightly).app" ]]; then
-    clients_list="${clients_list:+$clients_list }t3"
-    clients_json="${clients_json:+$clients_json,}\"t3\""
-    if [[ $preset == generic ]]; then preset=t3; fi
-  fi
   if [[ -n ${HOME:-} && ( -d "$HOME/.claude" || -f "$HOME/.claude.json" ) ]] || command -v claude >/dev/null 2>&1; then
     clients_list="${clients_list:+$clients_list }claude-code"
     clients_json="${clients_json:+$clients_json,}\"claude-code\""
@@ -345,6 +326,22 @@ cmd_detect() {
     clients_list="${clients_list:+$clients_list }codex"
     clients_json="${clients_json:+$clients_json,}\"codex\""
     if [[ $preset == generic ]]; then preset=codex; fi
+  fi
+  if [[ -n ${HOME:-} && -d "$HOME/.cursor" ]] || command -v cursor >/dev/null 2>&1; then
+    clients_list="${clients_list:+$clients_list }cursor"
+    clients_json="${clients_json:+$clients_json,}\"cursor\""
+    if [[ $preset == generic ]]; then preset=cursor; fi
+  fi
+  if [[ -n ${HOME:-} && -d "$HOME/.gemini" ]] || command -v gemini >/dev/null 2>&1; then
+    clients_list="${clients_list:+$clients_list }gemini-cli"
+    clients_json="${clients_json:+$clients_json,}\"gemini-cli\""
+    if [[ $preset == generic ]]; then preset=gemini-cli; fi
+  fi
+  if [[ -n ${HOME:-} && -d "$HOME/.t3" ]] || command -v t3 >/dev/null 2>&1 || \
+     [[ -d "$apps_dir/T3 Code.app" || -d "$apps_dir/T3 Code (Nightly).app" ]]; then
+    clients_list="${clients_list:+$clients_list }t3"
+    clients_json="${clients_json:+$clients_json,}\"t3\""
+    if [[ $preset == generic ]]; then preset=t3; fi
   fi
   if [[ -n ${HOME:-} && -d "$HOME/.openbot" ]] || command -v openbot >/dev/null 2>&1; then
     clients_list="${clients_list:+$clients_list }openbot"

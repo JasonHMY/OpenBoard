@@ -467,3 +467,16 @@ describe('Batch 4B: Host relay CLI, shared service lifecycle & P1-3 fail-closed 
     assert.equal(remOk.stdout.includes(fakeHmac), false);
   });
 });
+
+test('relay systemd unit quotes paths containing spaces', async (t) => {
+  const ctx = mkEnv(t, { base: 'http://127.0.0.1:8080' });
+  const root = path.join(ctx.work, 'board root');
+  const home = path.join(ctx.home, 'board home');
+  const r = await runCliCapture(['relay', 'install-service', '--type', 'systemd', '--no-load'],
+    { ...ctx.env, BOARD_ROOT: root, BOARD_HOME: home });
+  assert.equal(r.code, 0, r.error?.message);
+  const unit = fs.readFileSync(path.join(ctx.serviceDir, 'openboard-relay.service'), 'utf8');
+  assert.ok(unit.includes(`Environment="BOARD_ROOT=${root}"`));
+  assert.ok(unit.includes(`Environment="BOARD_HOME=${home}"`));
+  assert.ok(unit.includes(`ExecStart="${process.execPath}" "${root}/src/cli.js" _relay-daemon --url "${ctx.env.BOARD_URL}"`));
+});

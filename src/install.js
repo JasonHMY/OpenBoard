@@ -110,13 +110,15 @@ export function insertBlock(file, id, block) {
   if (existing !== null && existing.includes(markerBegin(id))) throw new Error(`${file} already has a block for ${id}`);
   let sep = '';
   if (existing) sep = existing.endsWith('\n\n') ? '' : existing.endsWith('\n') ? '\n' : '\n\n';
+  let createdDirs = 0;
   if (existing === null) {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const first = fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (first) createdDirs = Math.min(2, path.relative(first, file).split(path.sep).length);
     fs.writeFileSync(file, `${block}\n`, { flag: 'wx' });
   } else {
     fs.appendFileSync(file, `${sep}${block}\n`);
   }
-  return { created_file: existing === null, sep, sha256: sha(block) };
+  return { created_file: existing === null, created_dirs: createdDirs, sep, sha256: sha(block) };
 }
 
 export function writeStandalone(file, block) {
@@ -875,10 +877,8 @@ export function isPidAlive(pid) {
 
 // Probe whether another process holds relay.lock WITHOUT creating a stray relay.lock file.
 export function probeRelayLock(home) {
-  if (!fs.existsSync(relayLockPath(home))) return { held: false };
   try {
-    const lock = acquireRelayLock(home);
-    lock.release();
+    acquireRelayLock(home, { create: false })?.release();
     return { held: false };
   } catch (e) {
     if (e && e.code === 'relay_locked') return { held: true };
@@ -1046,7 +1046,8 @@ function removeFile(file, expected, force) {
   return { ok: true, note: 'removed' };
 }
 
-function transferCreatedFileOwnership(home, filePath, excludingId, remainingText) {
+function transferCreatedFileOwnership(home, entry, excludingId, remainingText) {
+  const filePath = entry.path;
   let names;
   try {
     names = fs.readdirSync(agentsDir(home));
@@ -1067,6 +1068,7 @@ function transferCreatedFileOwnership(home, filePath, excludingId, remainingText
     ));
     if (match && remainingText.includes(markerBegin(other.agent_id))) {
       match.created_file = true;
+      match.created_dirs = entry.created_dirs;
       saveManifest(home, other);
       return;
     }
@@ -1099,11 +1101,19 @@ function removeBlock(home, entry, id, force) {
   const rest = text.slice(0, start) + text.slice(end);
   if (entry.created_file && !rest.trim()) {
     fs.unlinkSync(entry.path);
+    // Only prune the two Cursor rule directories, never an arbitrary project root.
+    if (entry.path.endsWith('/.cursor/rules/openboard.mdc')) {
+      let dir = path.dirname(entry.path);
+      for (let i = 0; i < Math.min(2, entry.created_dirs); i += 1) {
+        try { fs.rmdirSync(dir); } catch { break; }
+        dir = path.dirname(dir);
+      }
+    }
     return { ok: true, note: 'removed the block and the file it created' };
   }
   fs.writeFileSync(entry.path, rest);
   if (entry.created_file && home) {
-    transferCreatedFileOwnership(home, entry.path, id, rest);
+    transferCreatedFileOwnership(home, entry, id, rest);
   }
   return { ok: true, note: 'removed the block' };
 }

@@ -105,7 +105,9 @@ describe('Batch 4D: Zero-write bin/board detect, --preset defaults & agent setup
     assert.equal(dataCodex.recommended_channel, 'pull');
     assert.equal(fs.existsSync(fakeBoardHome), false);
 
-    // 4. With Node 24 in PATH and all 4 client directories present -> detects all 4, still creates ZERO files!
+    // 4. With Node 24 in PATH and all 6 client directories present -> detects all 6, still creates ZERO files!
+    fs.mkdirSync(path.join(fakeHome, '.cursor'));
+    fs.mkdirSync(path.join(fakeHome, '.gemini'));
     fs.mkdirSync(path.join(fakeHome, '.t3'));
     fs.mkdirSync(path.join(fakeHome, '.claude'));
     fs.mkdirSync(path.join(fakeHome, '.codex'));
@@ -124,8 +126,8 @@ describe('Batch 4D: Zero-write bin/board detect, --preset defaults & agent setup
     assert.equal(withClients.status, 0, withClients.stderr);
     const data2 = JSON.parse(withClients.stdout);
     assert.equal(data2.node24, true);
-    assert.deepEqual(data2.clients, ['t3', 'claude-code', 'codex', 'openbot']);
-    assert.equal(data2.recommended_preset, 't3');
+    assert.deepEqual(data2.clients, ['claude-code', 'codex', 'cursor', 'gemini-cli', 't3', 'openbot']);
+    assert.equal(data2.recommended_preset, 'claude-code');
     assert.equal(data2.recommended_channel, 'pull');
     assert.equal(fs.existsSync(fakeBoardHome), false);
 

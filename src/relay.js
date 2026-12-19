@@ -5,13 +5,14 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { readManifest, readToken, tokenPath } from './install.js';
 
 // Host-side push wakeup engine for OpenBoard.
 // Talks only to the public agent HTTP API (fetch_replies, delivery_permit, ack_replies),
 // enforces host-side target allowlists, dual-layer SSRF IP checks, snapshot-bound route_version
-// permits, crash-safe 3-phase state persistence, and OS kernel flock exclusion.
+// permits, crash-safe 3-phase state persistence, and SQLite process exclusion.
 
 export const RELAY_STATE_VERSION = 1;
 export const RELAY_TARGETS_VERSION = 1;
@@ -290,54 +291,47 @@ export function saveRelayState(home, state, { maxBytes = MAX_STATE_WRITE_BYTES }
   writeAtomicPrivateJson(relayStatePath(home), payload, { compact: true });
 }
 
-// Acquire an exclusive OS-level kernel flock owned directly by this Node process's file descriptor.
-// The short-lived helper locks the inherited fd 3 and exits; the lock remains held by Node's open
-// file description until release() closes fd or this process exits/is SIGKILLed.
-export function acquireRelayLock(home) {
-  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+// Keep a zero-write transaction open for the lifetime of the relay. Closing the
+// database (including process exit) releases the lock without a journal.
+export function acquireRelayLock(home, { create = true } = {}) {
   const file = relayLockPath(home);
-  const flags = fs.constants.O_CREAT | fs.constants.O_RDWR | (fs.constants.O_NOFOLLOW || 0);
-  let fd;
-  try {
-    fd = fs.openSync(file, flags, 0o600);
-  } catch (e) {
-    if (e.code === 'ELOOP') throw new RelayError('insecure_file', `${file} must not be a symlink`);
-    throw e;
+  let st = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!st) {
+    if (!create) return null;
+    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    try {
+      fs.closeSync(fs.openSync(file, 'wx', 0o600));
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+    }
+    st = fs.lstatSync(file);
   }
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) throw new RelayError('insecure_file', `${file} must be a regular file`);
-    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
-      throw new RelayError('insecure_file', `${file} must be owned by the current user`);
-    }
-    fs.fchmodSync(fd, 0o600);
+  if (st.isSymbolicLink() || !st.isFile() || (st.mode & 0o7777) !== 0o600 ||
+      (typeof process.getuid === 'function' && st.uid !== process.getuid())) {
+    throw new RelayError('insecure_file', `${file} must be a regular, user-owned file with mode 0600 (no symlinks)`);
+  }
 
-    const pyCode = 'import fcntl, sys\ntry:\n fcntl.flock(3, fcntl.LOCK_EX | fcntl.LOCK_NB)\nexcept BlockingIOError:\n sys.exit(11)\n';
-    let r = spawnSync('python3', ['-c', pyCode], { stdio: ['ignore', 'ignore', 'pipe', fd] });
-    if (r.error && r.error.code === 'ENOENT') {
-      r = spawnSync('flock', ['-n', '3'], { stdio: ['ignore', 'ignore', 'pipe', fd] });
-      if (r.status === 1) {
-        throw new RelayError('relay_locked', 'Another relay instance is already running');
-      }
-    }
-    if (r.error) throw new RelayError('lock_failed', `Failed to acquire relay flock: ${r.error.message}`);
-    if (r.status === 11) throw new RelayError('relay_locked', 'Another relay instance is already running');
-    if (r.status !== 0) {
-      throw new RelayError('lock_failed', `Failed to acquire relay flock (exit ${r.status})`);
-    }
+  let db;
+  try {
+    db = new DatabaseSync(file, { timeout: 0 });
+    db.exec('pragma locking_mode = exclusive');
+    db.exec('begin exclusive');
   } catch (err) {
-    try { fs.closeSync(fd); } catch {}
-    throw err;
+    db?.close();
+    const code = err.errcode & 0xff;
+    if (code === 5 || code === 6) {
+      throw new RelayError('relay_locked', 'Another relay instance is already running');
+    }
+    throw new RelayError('lock_failed', `Cannot lock ${file}: ${err.message}`);
   }
-
-  let released = false;
   return {
-    fd,
     path: file,
     release() {
-      if (released) return;
-      released = true;
-      try { fs.closeSync(fd); } catch {}
+      if (!db) return;
+      try { db.exec('rollback'); } finally {
+        db.close();
+        db = null;
+      }
     },
   };
 }

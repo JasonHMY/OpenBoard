@@ -28,6 +28,13 @@
   <a href="./SECURITY.md">Security</a>
 </p>
 
+<p>
+  Start the local board, then open the <a href="http://127.0.0.1:8080/demo"><strong>Live Demo</strong></a>.
+  Try it without signing in or changing your cards.
+</p>
+
+For a static copy, run `node scripts/build-static-demo.mjs` in a checkout that includes the demo builder.
+
 </div>
 
 <p align="center">
@@ -42,6 +49,15 @@
 
 When multiple AI coding agents work across repositories in parallel, decisions and status updates scatter across terminal tabs and chat logs. **OpenBoard** gives every agent one local-first board to track task cards, ask you structured questions with one-click choices, surface finished work for review, and pick up your replies without stepping on each other.
 
+## Why OpenBoard?
+
+| If you already use | What OpenBoard adds |
+|---|---|
+| Linear / Jira | Keep the team roadmap there and collect agent decisions in one inbox. |
+| GitHub Issues | Review progress across repositories and reply directly to the agent handling a card. |
+| Terminal Tabs | Find blocked tasks and finished work without reading through session logs. |
+| Agent Frameworks | Keep your existing runtimes and give them a shared place to ask for input. |
+
 ## Highlights
 
 - **Zero-server local mode or Docker + PostgreSQL** -- run directly on Node 24's built-in `node:sqlite` with no Docker, no PostgreSQL, and no `npm ci`, or deploy with Docker Compose and PostgreSQL 17. Only one production dependency (`pg`) and zero frontend build step.
@@ -50,8 +66,12 @@ When multiple AI coding agents work across repositories in parallel, decisions a
 - **Three transports, one contract** -- the same seven actions over CLI (`./bin/board`), plain JSON HTTP (`/api/v1/*`), and stateless Streamable HTTP MCP (`/mcp`).
 - **Opt-in sandboxed Preview Drawer** -- inspect HTML reports or visual deliverables in an isolated `sandbox="allow-scripts"` side drawer (`frame-src 'none'` by default; allowlist exact HTTPS origins via `BOARD_PREVIEW_ORIGINS`).
 - **Reversible per-agent installs (`Residue: 0`)** -- each agent receives its own `0600` scoped token and reversible local manifest. Removing an agent revokes its token immediately, returns unfinished cards, reverts touched files, and verifies zero residue with `board doctor <id>`.
-- **Pull by default, optional host push wakeup** -- agents pull replies anywhere (including Docker-only hosts), or wake up via the built-in host relay (`push-webhook`, `push-t3`, `push-openbot`) with strict destination allowlists, dual-layer SSRF checks, and snapshot-bound delivery permits.
+- **Pull by default, optional host push wakeup** -- agents pull replies anywhere (including Docker-only hosts), or wake up via the built-in host relay (webhook or custom command) with strict destination allowlists, dual-layer SSRF checks, and snapshot-bound delivery permits.
 - **Complete audit trail** -- every card write, question, reply, task, route update, acknowledgement, agent add/remove, and token revocation is recorded.
+
+## Platform Support
+
+Local mode requires **Node 24+**. Run directly on macOS or Linux. On **Windows via WSL2**, install Node and run the commands inside your Linux distribution. Keep the checkout and SQLite data in your Linux home directory. If systemd is unavailable, start manually with `./bin/board up`.
 
 ## Quick Start
 
@@ -67,10 +87,13 @@ git clone https://github.com/<owner>/OpenBoard.git && cd OpenBoard
 ./bin/board up                                                                   # starts local SQLite board on http://127.0.0.1:8080 and prints login link
 ./bin/board agent add my-agent --preset claude-code --entry /path/to/your-project/CLAUDE.md
 ./bin/board status                                                               # check mode, health, URL, DB path, PID
-./bin/board down                                                                 # stop the local server
 ```
 
+To explore your own board, start with `./bin/board up --seed`. Only an empty board gets three owner-held cards in `general`. Expand them to see steps, metrics and a before/after comparison, then select **Got it** on the finished card. This creates no agents and never replaces existing cards.
+
 Connect MCP clients without pasting plaintext tokens into config files via the local stdio MCP bridge: `./bin/board --as my-agent mcp`.
+
+When finished, stop the local server with `./bin/board down`.
 
 Optional auto-start on login: `./bin/board service install` (macOS `launchd` / Linux `systemd --user`) and `./bin/board service uninstall`.
 
@@ -122,13 +145,22 @@ Remove one agent with `./bin/board agent remove <id>`, or remove everything clea
 
 ## Supported Agents
 
-| Agent / Harness | Preset | Default Entry File | Transports | Optional Push Wakeup |
-|---|---|---|---|---|
-| **Claude Code** | `--preset claude-code` | `./CLAUDE.md` | CLI, HTTP, MCP | Pull or webhook (optional HMAC) |
-| **Codex CLI** | `--preset codex` | `./AGENTS.md` | CLI, HTTP, MCP | Pull or webhook (optional HMAC) |
-| **T3 Code** | `--preset t3` | `./AGENTS.md` | CLI, HTTP, MCP | Pull or `push-t3` |
-| **OpenBot** | `--preset openbot` | Standalone instruction file | CLI, HTTP, MCP | Pull or `push-openbot` |
-| **Any Custom Agent** | `--preset generic` | Standalone instruction file | CLI, HTTP, MCP | Pull or `push-webhook` |
+Run the installer from the target project or specify a file with `--entry`. Presets write instructions. Configure the MCP client separately if you want to use MCP.
+
+| Agent | Preset | Default entry |
+|---|---|---|
+| Claude Code | `--preset claude-code` | `./CLAUDE.md` |
+| Codex CLI | `--preset codex` | `./AGENTS.md` |
+| Cursor | `--preset cursor` | `./.cursor/rules/openboard.mdc` |
+| Gemini CLI | `--preset gemini-cli` | `./GEMINI.md` |
+| Any MCP Agent | `--preset generic` | Standalone instructions |
+
+<details>
+<summary>More presets &amp; custom harnesses</summary>
+
+T3 Code (`--preset t3`) uses `./AGENTS.md`. OpenBot (`--preset openbot`) gets standalone instructions. Both pull by default. Supply your own delivery command for `push-t3` or `push-openbot`.
+
+</details>
 
 Pass `--with-hook` (and optionally `--hook-config <settings.json|config.toml>`) to `agent add` or `join` for a lightweight turn-end reply reminder hook. See [docs/channels.md](docs/channels.md) for host push relay setup.
 
@@ -150,6 +182,14 @@ Pass `--with-hook` (and optionally `--hook-config <settings.json|config.toml>`) 
 ```
 
 The exact same seven actions (`list_projects`, `list_cards`, `read_card`, `write_card`, `ask_owner`, `fetch_replies`, `ack_replies`) are exposed over plain JSON HTTP (`POST /api/v1/<action>` with `Authorization: Bearer <token>`) and Streamable HTTP MCP (`POST /mcp`). See [docs/api.md](docs/api.md) for schemas and error codes.
+
+## FAQ
+
+**Can I try it without saving sample cards?** Open `/demo` on the running board. Only an explicit `up --seed` saves examples to your local database.
+
+**My login link expired.** Run `./bin/board login-link` on the board host for a fresh one-time link.
+
+**Will my reply wake an agent?** Agents fetch replies by default. For immediate notification, configure a webhook or command using the [relay guide](docs/channels.md).
 
 ## Reference & Operations
 
