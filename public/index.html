@@ -84,6 +84,7 @@
       </div>
       <div class="side-foot">
         <button id="cmdk-side" type="button" class="foot-btn" data-ds-instant></button>
+        <button id="notify-side" type="button" class="foot-btn" data-ds-instant hidden></button>
         <button id="manage-projects" type="button" class="foot-btn" data-ds-instant></button>
         <div class="foot-utils">
           <button id="theme-side" type="button" class="util-btn" data-ds-instant></button>
@@ -110,6 +111,7 @@
             <div id="top-more-menu" role="menu" aria-labelledby="top-more" hidden>
               <button id="theme-top" type="button" class="util-btn" data-ds-instant></button>
               <button id="lang-top" type="button" class="util-btn" data-ds-instant></button>
+              <button id="notify-top" type="button" class="util-btn" data-ds-instant hidden></button>
               <button id="shortcuts-top" type="button" class="util-btn" data-ds-instant hidden></button>
               <button id="logout-top" type="button" class="util-btn" data-ds-instant hidden></button>
             </div>
@@ -133,6 +135,24 @@
     <span class="ds-async-pill__text ds-blur-swap"></span>
     <span class="ds-async-pill__delta"></span>
   </div>
+
+  <dialog id="invite-dialog" class="modal" aria-labelledby="invite-title">
+    <div class="modal-head">
+      <h2 id="invite-title"></h2>
+      <button id="invite-close" type="button" class="util-btn" data-ds-instant></button>
+    </div>
+    <form id="invite-form" class="proj-add-form" autocomplete="off">
+      <label for="invite-project" id="invite-scope"></label>
+      <select id="invite-project" required></select>
+      <button id="invite-submit" type="submit" class="pri-btn"></button>
+    </form>
+    <div id="invite-result" class="proj-add-form" hidden>
+      <label for="invite-code" id="invite-hint"></label>
+      <input id="invite-code" type="text" readonly autocomplete="off" spellcheck="false">
+      <button id="invite-copy" type="button" class="pri-btn"></button>
+    </div>
+    <p id="invite-error" role="alert" class="form-err"></p>
+  </dialog>
 
   <dialog id="projects-dialog" class="modal" aria-labelledby="projects-dialog-title">
     <div class="modal-head">

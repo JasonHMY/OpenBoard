@@ -291,8 +291,86 @@ if (!IS_DEMO) {
 let sessionEpoch = 0;
 let loggingOut = false;
 
+// Permission belongs to the origin. Opt-in belongs to the current sign-in.
+let notifyEnabled = false;
+let notifyPending = false;
+if (!IS_DEMO && session) {
+  try {
+    notifyEnabled = localStorage.getItem('ob-notify') === '1' && window.Notification?.permission === 'granted';
+  } catch { /* Blocked storage or notifications. */ }
+}
+
+function setNotifications(enabled) {
+  if (IS_DEMO) return;
+  notifyEnabled = enabled;
+  remember('ob-notify', enabled ? '1' : '0');
+}
+
+function syncNotificationControls() {
+  for (const button of [$('notify-side'), $('notify-top')]) {
+    button.hidden = IS_DEMO || !ui.data;
+    if (button.hidden) continue;
+    button.textContent = t(notifyEnabled ? 'notifyOn' : 'notifyOff');
+    if (button.id === 'notify-top' && compactTop.matches) {
+      button.setAttribute('role', 'menuitemcheckbox');
+      button.setAttribute('aria-checked', String(notifyEnabled));
+      button.removeAttribute('aria-pressed');
+    } else {
+      button.removeAttribute('aria-checked');
+      button.setAttribute('aria-pressed', String(notifyEnabled));
+    }
+    button.setAttribute('aria-busy', String(notifyPending));
+  }
+}
+
+async function toggleNotifications(event) {
+  if (IS_DEMO || !event.isTrusted || !session || !ui.data || loggingOut || notifyPending) return;
+  if (notifyEnabled) {
+    setNotifications(false);
+    syncNotificationControls();
+    return;
+  }
+  const epoch = sessionEpoch;
+  notifyPending = true;
+  syncNotificationControls();
+  let permission;
+  try {
+    const api = window.Notification;
+    permission = api?.permission;
+    if (permission === 'default') permission = await api.requestPermission();
+  } catch { /* Not supported in every browsing context. */ }
+  if (epoch !== sessionEpoch) return;
+  notifyPending = false;
+  if (loggingOut) return;
+  setNotifications(permission === 'granted');
+  if (!notifyEnabled) showStatusError(t('notifyUnavailable'));
+  syncNotificationControls();
+}
+
+function notifyNewAttention(previous, next) {
+  if (IS_DEMO || !notifyEnabled || !previous || loggingOut) return;
+  const before = new Set();
+  const after = new Set();
+  projectCounts(ALL_PROJECT, previous, before);
+  projectCounts(ALL_PROJECT, next, after);
+  if (![...after].some(id => !before.has(id))) return;
+  try {
+    if (window.Notification?.permission === 'granted') {
+      new window.Notification(t('title'));
+      return;
+    }
+  } catch { /* Some browsers expose the API but block construction. */ }
+  setNotifications(false);
+  showStatusError(t('notifyUnavailable'));
+}
+
+$('notify-side').addEventListener('click', toggleNotifications);
+$('notify-top').addEventListener('click', toggleNotifications);
+
 function keepSession(value) {
   if (IS_DEMO) return;
+  notifyPending = false;
+  setNotifications(false);
   session = value;
   try {
     if (value) localStorage.setItem('wb-session', value);
@@ -758,9 +836,11 @@ function focusedReplyQuestionKey(newData) {
 let loadSeq = 0;
 let loadingMoreTasks = false;
 
-function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedDrafts = true } = {}) {
+function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedDrafts = true, sessionChanged = false } = {}) {
   if (expectedEpoch !== sessionEpoch) return;
   sessionEpoch += 1;
+  closeInvite();
+  ownerWrites.clear();
   loggingOut = false;
   loadSeq += 1;
   for (const entry of pendingReplies.values()) {
@@ -778,7 +858,11 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   pendingReplies.clear();
   optimisticUndos.clear();
   undoStack.clear();
-  keepSession(null);
+  if (sessionChanged) {
+    session = null;
+    notifyEnabled = false;
+    notifyPending = false;
+  } else keepSession(null);
   ui.data = null;
   ui.openTasks = [];
   ui.audit = [];
@@ -793,7 +877,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   render();
 }
 
-async function load({ preservePages = true, forceRender = false, userTriggered = false } = {}) {
+async function load({ preservePages = true, forceRender = false, userTriggered = false, reportFailure = userTriggered } = {}) {
   const seq = ++loadSeq;
   const reqEpoch = sessionEpoch;
   if (!IS_DEMO && !session) {
@@ -807,7 +891,7 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
     res = await api('/owner/state');
   } catch {
     if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
-    if (userTriggered) showStatusError(t('loadFailed'));
+    if (reportFailure) showStatusError(t('loadFailed'));
     return;
   }
   if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
@@ -818,8 +902,8 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
   }
   if (status !== 200) {
     ui.error = t('loadFailed');
-    if (userTriggered) showStatusError(t('loadFailed'));
-    if (forceRender || !deferForSelection()) render();
+    if (reportFailure) showStatusError(t('loadFailed'));
+    if (forceRender || (!deferForSelection() && !focusedReplyQuestionKey(getDisplayData()).typing)) render();
     return;
   }
   ui.error = null;
@@ -854,6 +938,7 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
   data.open_tasks_next_after = nextAfter;
   ui.taskPagesLoaded = pagesFetched;
   ui.openTasks = allTasks;
+  notifyNewAttention(ui.data, data);
   ui.data = data;
   pruneSyncedReplies(data, seq);
 
@@ -964,14 +1049,20 @@ function visibleProjectSet(d = getDisplayData()) {
   return new Set((d?.projects ?? []).filter((p) => !p.hidden).map((p) => p.name));
 }
 
-function projectCounts(projectName, d = getDisplayData()) {
+function projectCounts(projectName, d = getDisplayData(), attention = null) {
   const visible = visibleProjectSet(d);
   const match = (proj) => (projectName === ALL_PROJECT ? visible.has(proj) : proj === projectName);
   const cards = (d?.cards ?? []).filter((c) => match(c.project));
   const standaloneQs = (d?.questions ?? []).filter((q) => q.source !== 'card_you' && match(q.project));
-  const you = cards.filter((c) => c.state === 'you').length + standaloneQs.length;
-  const look = cards.filter((c) => c.state === 'done' && c.look && !c.seen_at).length;
-  const stop = cards.filter((c) => c.state === 'stopped').length;
+  const count = (state, predicate) => {
+    const matches = cards.filter(predicate);
+    if (attention) for (const c of matches) attention.add(state + ':' + cardId(c));
+    return matches.length;
+  };
+  if (attention) for (const q of standaloneQs) attention.add('question:' + qIdStr(q));
+  const you = count('you', c => c.state === 'you') + standaloneQs.length;
+  const look = count('look', c => c.state === 'done' && c.look && !c.seen_at);
+  const stop = count('stop', c => c.state === 'stopped');
   const doing = cards.filter((c) => c.state === 'doing').length;
   const queued = cards.filter((c) => c.state === 'queued').length;
   const waiting = cards.filter((c) => c.state === 'waiting').length;
@@ -1116,7 +1207,11 @@ if (typeof ResizeObserver === 'function' && $('side-scroll')) {
 
 function renderChrome() {
   document.documentElement.lang = ui.lang;
-  document.title = t('title');
+  const d = getDisplayData();
+  const allCounts = projectCounts(ALL_PROJECT, d);
+  const attention = allCounts.you + allCounts.look + allCounts.stop;
+  document.title = (attention ? '(' + attention + ') ' : '') + t('title');
+  syncNotificationControls();
   syncUndoStackLabel();
   $('brand-name').textContent = t('title');
   $('brand-name-mobile').textContent = t('title');
@@ -1151,7 +1246,6 @@ function renderChrome() {
   $('shortcuts-title').textContent = t('shortcutsTitle');
   $('shortcuts-close').textContent = t('close');
 
-  const d = getDisplayData();
   const signedIn = Boolean(d);
   $('shell').classList.toggle('signed-in', signedIn);
   $('shell').classList.toggle('side-folded', ui.sideFolded);
@@ -1196,7 +1290,6 @@ function renderChrome() {
 
   // Keyed desktop project list
   const plist = $('plist');
-  const allCounts = projectCounts(ALL_PROJECT, d);
   const mainNodes = [];
   liveNavKeys.add(`proj:${ALL_PROJECT}`);
   mainNodes.push(ensureSideProjectBtn(
@@ -1287,7 +1380,7 @@ function renderChrome() {
       'data-ds-instant': true,
       'aria-selected': ui.view === 'board' && ui.project === ALL_PROJECT ? 'true' : 'false',
       onclick: () => selectProject(ALL_PROJECT),
-    }, t('allFocus'), renderBadges(projectCounts(ALL_PROJECT, d))),
+    }, t('allFocus'), renderBadges(allCounts)),
     ...visibleProjects.map((p) => h('button', {
       type: 'button',
       class: 'mtab',
@@ -1505,6 +1598,10 @@ function renderDecisionBox(c, q, cardEl) {
     onblur: () => { if (ui.dirtyWhileTyping) load({ forceRender: true }); },
   });
   textarea.value = ui.drafts.get(qKey) ?? '';
+  const previous = cardEl?.querySelector('textarea[data-qkey]');
+  if (previous?.dataset.qkey === qKey && previous.value === textarea.value) {
+    textarea.setSelectionRange(previous.selectionStart, previous.selectionEnd, previous.selectionDirection);
+  }
 
   if (options.length) {
     box.append(h('div', { class: 'opt-row' }, ...options.map((opt, idx) => {
@@ -1693,6 +1790,75 @@ async function markCardSeen(c, cardEl, btnEl) {
   }
 }
 
+const ownerWrites = new Set();
+
+async function ownerWrite(target, controls, path, payload) {
+  if (loggingOut || ownerWrites.has(target)) return;
+  const epoch = sessionEpoch;
+  ownerWrites.add(target);
+  for (const button of controls) button.disabled = true;
+  pillApi?.busy(t('saving'));
+  try {
+    const { status, data } = await api(path, payload);
+    if (epoch !== sessionEpoch) return;
+    if (status === 401) { handleUnauthorized(epoch); return; }
+    if (status === 200 && data?.ok) {
+      if (path === '/owner/agents/revoke') {
+        const agent = ui.data.agents.find(a => a.id === payload.id);
+        if (agent) agent.revoked_at = data.agent.revoked_at;
+        controls[0].hidden = true;
+      }
+      showStatusDone(t('questionUpdated'));
+    } else {
+      const known = ['pending_undo', 'stale_version', 'card_done'];
+      showStatusError(t(known.includes(data?.error) ? data.error : 'ownerWriteFailed'));
+      if (status !== 409) return;
+    }
+    await load({ reportFailure: true });
+  } catch {
+    if (epoch === sessionEpoch) showStatusError(t('ownerWriteFailed'));
+  } finally {
+    if (epoch === sessionEpoch) {
+      ownerWrites.delete(target);
+      for (const button of controls) button.disabled = false;
+    }
+  }
+}
+
+function undoPending(c) {
+  const sameCard = entry => entry.cardId === cardId(c);
+  return Date.parse(c.pending_undo?.hold_until) > Date.now()
+    || [...pendingReplies.values()].some(entry => sameCard(entry) && entry.state !== 'committed_awaiting_sync')
+    || [...optimisticUndos.values()].some(sameCard);
+}
+
+function cardActions(c) {
+  const { project, key, version } = c;
+  const controls = [];
+  const add = (action, label, confirmKey) => {
+    const button = h('button', {
+      type: 'button', class: action === 'close' ? 'danger-btn' : 'ghost-btn',
+      [`data-card-${action}`]: true, 'data-action': action, text: t(label), disabled: undoPending(c),
+    });
+    button.addEventListener('click', () => {
+      if (ownerWrites.has(cardId(c))) return;
+      if (undoPending(c)) { showStatusError(t('pending_undo')); return; }
+      if (confirmKey && !window.confirm(t(confirmKey) + '\n' + c.title)) return;
+      const payload = { project, key, version };
+      const closing = action === 'close';
+      if (!closing) payload.due_at = action === 'resume' ? null : new Date(Date.now() + 86400000).toISOString();
+      ownerWrite(cardId(c), controls, closing ? '/owner/card/close' : '/owner/card/snooze', payload);
+    });
+    controls.push(button);
+  };
+  if (c.state !== 'done') {
+    add('snooze', 'cardSnooze', c.due_at ? 'replaceDue' : null);
+    if (c.due_at) add('resume', 'clearDue');
+  }
+  add('close', 'cardClose', 'confirmClose');
+  return h('div', { class: 'task-actions card-actions' }, ...controls);
+}
+
 function populateCardBody(entry, c, { isYou, q }) {
   const bodyWrap = entry.bodyWrap;
   const active = document.activeElement;
@@ -1716,7 +1882,13 @@ function populateCardBody(entry, c, { isYou, q }) {
   if (isYou) {
     nodes.push(renderDecisionBox(c, q, entry.el));
   }
+  const focusedAction = bodyWrap.contains(active) ? active?.dataset.action : null;
+  if (c.state !== 'done' || c.look) nodes.push(cardActions(c));
   bodyWrap.replaceChildren(...nodes);
+  if (focusedAction) {
+    const next = [...bodyWrap.querySelectorAll('.card-actions button')].find(button => button.dataset.action === focusedAction);
+    next?.focus({ preventScroll: true });
+  }
   entry.questionId = isYou ? qIdStr(q) : null;
 }
 
@@ -2034,6 +2206,19 @@ function ensureSectionNode(secKey, titleText, count, { calm = false } = {}) {
   return rec;
 }
 
+function firstSteps(visible) {
+  const current = $('first-steps');
+  if (current?.lang === ui.lang && current.querySelector('li:last-child button').disabled === !visible.size) return current;
+  const step = (key, action, disabled = false) => h('li', {},
+    h('button', { type: 'button', class: 'ghost-btn', text: t(key), onclick: action, disabled }));
+  return h('section', { id: 'first-steps', class: 'panel', lang: ui.lang },
+    h('h2', { text: t('getStarted') }),
+    h('ol', {},
+      step('manageProjects', openProjectsDialog),
+      step('createInvite', openInvite, !visible.size),
+      step('newTaskBtn', openComposer, !visible.size)));
+}
+
 function syncBoardView(d, main) {
   if (!d.projects.length) {
     teardownBoardRegistry();
@@ -2151,7 +2336,8 @@ function syncBoardView(d, main) {
   }
 
   if (!nextSections.length) {
-    nextSections.push(h('div', { class: 'empty-box', text: t('noCards') }));
+    const gettingStarted = isAll && !d.cards.length && !d.questions.length && !ui.openTasks.length;
+    nextSections.push(gettingStarted ? firstSteps(visible) : h('div', { class: 'empty-box', text: t('noCards') }));
   }
   syncChildList(boardHost, nextSections);
 
@@ -2356,14 +2542,23 @@ function formatPermissions(p) {
 }
 
 function agentRow(a) {
+  const revoke = h('button', {
+    type: 'button', class: 'danger-btn', text: t('revokeAgent'), 'data-revoke': a.id,
+    'aria-label': t('revokeAgent') + ' ' + a.id,
+  });
+  revoke.addEventListener('click', () => {
+    if (a.revoked_at || ownerWrites.has('agent:' + a.id) || !window.confirm(t('confirmRevoke') + '\n' + a.id)) return;
+    ownerWrite('agent:' + a.id, [revoke], '/owner/agents/revoke', { id: a.id });
+  });
   return h('tr', {},
-    h('td', { text: a.id }),
-    h('td', { text: a.label }),
-    h('td', { text: a.kind }),
-    h('td', { text: a.channel === 'pull' ? t('channelPull') : a.channel }),
-    h('td', { class: 'detail', text: formatPermissions(a.permissions) }),
-    h('td', {}, h('span', { class: a.revoked_at ? 'badge warn' : 'badge ok', text: a.revoked_at ? `${t('revoked')} ${when(a.revoked_at)}` : t('active') })),
-    h('td', { text: when(a.last_seen_at) }));
+    h('td', { 'data-label': t('agentId'), text: a.id }),
+    h('td', { class: 'agent-name', text: a.label || a.id }),
+    h('td', { 'data-label': t('agentKind'), text: a.kind }),
+    h('td', { 'data-label': t('agentChannel'), text: a.channel === 'pull' ? t('channelPull') : a.channel }),
+    h('td', { class: 'detail', 'data-label': t('agentPermissions'), text: formatPermissions(a.permissions) }),
+    h('td', { class: 'agent-status' }, h('span', { class: a.revoked_at ? 'badge warn' : 'badge ok', text: a.revoked_at ? `${t('revoked')} ${when(a.revoked_at)}` : t('active') })),
+    h('td', { 'data-label': t('agentLastSeen'), text: when(a.last_seen_at) }),
+    h('td', { class: 'agent-action' }, a.revoked_at ? null : revoke));
 }
 
 function summary(detail) {
@@ -2384,15 +2579,20 @@ function activityRow(e) {
 
 function tableView(activity) {
   const columns = activity ? ['when', 'who', 'what', 'where', 'details']
-    : ['agentId', 'agentLabel', 'agentKind', 'agentChannel', 'agentPermissions', 'agentStatus', 'agentLastSeen'];
+    : ['agentId', 'agentLabel', 'agentKind', 'agentChannel', 'agentPermissions', 'agentStatus', 'agentLastSeen', 'cmdkGroupActions'];
   const body = h('tbody');
-  const table = h('table', { class: 'data-tbl' },
+  const table = h('table', { class: activity ? 'data-tbl' : 'data-tbl agents-table' },
     h('thead', {}, h('tr', {}, columns.map(key => h('th', { text: t(key) })))), body);
   const empty = h('div', { class: 'empty-box', text: t(activity ? 'noActivity' : 'noAgents') });
   const more = activity ? loadMoreButton(() => loadAudit(true)) : null;
+  const create = activity ? null : h('button', {
+    type: 'button', class: 'pri-btn', id: 'create-invite', text: t('createInvite'), onclick: openInvite,
+  });
+  const root = h('div', { class: 'panel table-wrap' }, create, table, empty);
   return {
-    root: h('div', { class: 'panel table-wrap' }, table, empty),
+    root,
     update(d) {
+      if (create) create.textContent = visibleProjectSet(d).size ? t('createInvite') : t('manageProjects');
       const rows = activity ? ui.audit : d.agents;
       if (table.hidden !== !rows.length) table.hidden = !rows.length;
       if (empty.hidden !== Boolean(rows.length)) empty.hidden = Boolean(rows.length);
@@ -2432,6 +2632,96 @@ function wireModalDialog(dlg, onClose) {
     }
   });
 }
+
+const inviteDialog = $('invite-dialog');
+let inviteSequence = 0;
+let inviteTimer;
+
+function clearInvite() {
+  inviteSequence += 1;
+  clearTimeout(inviteTimer);
+  $('invite-code').value = '';
+  $('invite-project').replaceChildren();
+  $('invite-result').hidden = true;
+  $('invite-error').textContent = '';
+  $('invite-form').hidden = false;
+  $('invite-project').disabled = false;
+  $('invite-submit').disabled = false;
+}
+
+function closeInvite() {
+  clearInvite();
+  if (inviteDialog.open) inviteDialog.close();
+}
+
+function openInvite() {
+  if (loggingOut || !ui.data || inviteDialog.open) return;
+  const visible = visibleProjectSet();
+  if (!visible.size) { openProjectsDialog(); return; }
+  clearInvite();
+  $('invite-title').textContent = t('createInvite');
+  $('invite-close').textContent = t('close');
+  $('invite-scope').textContent = t('inviteScope');
+  $('invite-submit').textContent = t('createInvite');
+  $('invite-copy').textContent = t('copy');
+  $('invite-hint').textContent = t('inviteHint');
+  $('invite-project').replaceChildren(...[...visible].map(name =>
+    h('option', { value: name, selected: name === ui.project, text: name })));
+  inviteDialog.showModal();
+}
+
+wireModalDialog(inviteDialog, clearInvite);
+inviteDialog.addEventListener('close', () => { if (!inviteDialog.open) clearInvite(); });
+$('invite-close').addEventListener('click', closeInvite);
+window.addEventListener('pagehide', closeInvite);
+
+$('invite-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!inviteDialog.open || loggingOut || $('invite-submit').disabled) return;
+  const project = $('invite-project').value;
+  if (!visibleProjectSet().has(project)) {
+    $('invite-error').textContent = t('inviteUnavailable');
+    return;
+  }
+  const request = ++inviteSequence;
+  const epoch = sessionEpoch;
+  $('invite-error').textContent = '';
+  $('invite-project').disabled = true;
+  $('invite-submit').disabled = true;
+  $('invite-submit').textContent = t('saving');
+  const { status, data } = await api('/owner/invites', {
+    minutes: 60, permissions: { v: 1, projects: [project], actions: '*' },
+  }).catch(() => ({}));
+  if (epoch !== sessionEpoch || loggingOut || request !== inviteSequence || !inviteDialog.open) return;
+  if (status === 401) { handleUnauthorized(epoch); return; }
+  $('invite-submit').textContent = t('createInvite');
+  if (status !== 201 || !data?.ok || typeof data.code !== 'string' || !data.code) {
+    $('invite-error').textContent = t('ownerWriteFailed');
+    $('invite-project').disabled = false;
+    $('invite-submit').disabled = false;
+    return;
+  }
+  $('invite-form').hidden = true;
+  $('invite-code').value = data.code;
+  $('invite-result').hidden = false;
+  $('invite-copy').focus();
+  inviteTimer = setTimeout(closeInvite, 3600000);
+});
+
+$('invite-copy').addEventListener('click', async () => {
+  const input = $('invite-code');
+  if (!inviteDialog.open || !input.value || loggingOut) return;
+  const request = inviteSequence;
+  try {
+    await navigator.clipboard.writeText(input.value);
+    if (request === inviteSequence) $('invite-copy').textContent = t('copied');
+  } catch {
+    if (request !== inviteSequence) return;
+    input.focus();
+    input.select();
+    $('invite-error').textContent = t('manualCopy');
+  }
+});
 
 // Manage Projects dialog
 function renderProjectsDialog() {
@@ -2553,7 +2843,7 @@ $('projects-add-form').addEventListener('submit', async (ev) => {
 });
 
 // The desktop toolbar and the compact menu share their actions.
-const compactTop = window.matchMedia('(max-width: 959px), (pointer: coarse)');
+const compactTop = window.matchMedia('(max-width: 959px)');
 const more = $('top-more');
 const menu = $('top-more-menu');
 function showMenu(open) {
@@ -2566,6 +2856,7 @@ function syncMenuMode() {
   menu.setAttribute('role', compactTop.matches ? 'menu' : 'group');
   for (const item of menu.children) item.setAttribute('role', compactTop.matches ? 'menuitem' : 'button');
   $('shortcuts-top').hidden = !ui.data || !compactTop.matches;
+  syncNotificationControls();
 }
 syncMenuMode();
 compactTop.addEventListener('change', syncMenuMode);
@@ -2596,6 +2887,8 @@ const toggleLang = () => {
 async function resetDemo() {
   if (!IS_DEMO) return;
   sessionEpoch += 1;
+  closeInvite();
+  ownerWrites.clear();
   loadSeq += 1;
   loggingOut = false;
   for (const entry of pendingReplies.values()) {
@@ -2655,6 +2948,7 @@ const doLogout = async () => {
   }
   if (loggingOut) return;
   loggingOut = true;
+  closeInvite();
   const logoutEpoch = sessionEpoch;
   const inFlightPromises = [];
   for (const entry of [...pendingReplies.values()]) {
@@ -3127,7 +3421,7 @@ $('side-rail').addEventListener('click', toggleSidebar);
 $('pv-close').addEventListener('click', () => closePreview({ restoreFocus: true }));
 
 document.addEventListener('keydown', (ev) => {
-  if (isComposingEvent(ev)) return;
+  if (isComposingEvent(ev) || inviteDialog.open) return;
   if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
     if (!ui.data) return;
     ev.preventDefault();
@@ -3187,6 +3481,16 @@ function idleForUpdate() {
 
 $('refresh-now').addEventListener('click', () => location.reload());
 if (!IS_DEMO) {
+  window.addEventListener('storage', event => {
+    if (event.storageArea !== localStorage || !session) return;
+    if (event.key === null || (event.key === 'wb-session' && event.newValue !== session)) {
+      // Never clear a replacement session written by another tab.
+      handleUnauthorized(sessionEpoch, { sessionChanged: true });
+    } else if (event.key === 'ob-notify' && event.newValue !== '1') {
+      notifyEnabled = false;
+      syncNotificationControls();
+    }
+  });
   navigator.serviceWorker?.register('/sw.js').catch(() => {});
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && !$('update-banner').hidden && idleForUpdate()) location.reload();

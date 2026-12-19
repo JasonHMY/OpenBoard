@@ -1,0 +1,1 @@
+- Added: Close and snooze cards, create one-hour project invites and revoke agents. New boards show setup steps. Tab counts and optional desktop alerts highlight items that need attention.

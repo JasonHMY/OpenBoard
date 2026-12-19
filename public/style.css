@@ -113,6 +113,7 @@ button:disabled { opacity: var(--disabled-opacity); cursor: default; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.shell.signed-in .top-actions { display: none; }
 .top-actions { margin-left: auto; display: flex; align-items: center; gap: 4px; flex: none; }
 .util-btn {
   background: transparent;
@@ -217,7 +218,6 @@ button:disabled { opacity: var(--disabled-opacity); cursor: default; }
     padding: 18px 14px 14px;
     transition: width var(--dur-quick) var(--ease-std);
   }
-  .shell.signed-in .top-actions { display: none; }
   .shell.signed-in .top {
     position: static;
     border-bottom: 0;
@@ -883,10 +883,52 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
 .badge.warn { background: color-mix(in srgb, var(--stop) 8%, var(--card)); color: var(--stop); }
 
 .table-wrap { overflow-x: auto; }
+.table-wrap > .empty-box { box-shadow: none; background: transparent; }
+.agents-table th:last-child, .agent-action { position: sticky; right: 0; background: var(--card); }
+#create-invite { position: sticky; left: 0; margin-bottom: 10px; }
+#first-steps ol { display: grid; gap: 10px; padding-left: 24px; margin-bottom: 0; }
+#first-steps li::marker { color: var(--muted); }
+#invite-dialog :is(input, select) {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+#invite-code { font-family: ui-monospace, monospace; }
+#invite-error:not(:empty) { margin-top: 10px; }
 table.data-tbl { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 table.data-tbl th, table.data-tbl td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
 table.data-tbl th { font-size: 12px; font-weight: var(--w-strong); color: var(--muted); white-space: nowrap; }
 table.data-tbl td.detail { font-size: 12px; color: var(--muted); word-break: break-word; max-width: 360px; }
+.agent-action button { white-space: nowrap; }
+@media (max-width: 959px) {
+  .agents-table, .agents-table tbody { display: block; }
+  .agents-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .agents-table tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 5px 10px;
+    padding: 14px 0;
+    border-top: 1px solid var(--line);
+  }
+  table.agents-table td { min-width: 0; padding: 0; border: 0; overflow-wrap: anywhere; }
+  .agents-table .agent-name { grid-area: 1 / 1; font-size: 16px; font-weight: var(--w-strong); }
+  .agents-table .agent-status { grid-area: 2 / 1; margin-bottom: 5px; }
+  .agents-table .agent-action { grid-area: 1 / 2 / 3; position: static; align-self: center; }
+  table.agents-table td[data-label] {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: 6em minmax(0, 1fr);
+    gap: 8px;
+    max-width: none;
+    font-size: 13px;
+    color: var(--ink);
+  }
+  .agents-table td[data-label]::before { content: attr(data-label); color: var(--muted); }
+}
 
 /* Manage Projects modal */
 dialog.modal {
@@ -1163,6 +1205,7 @@ dialog.ds-drawer.pv-drawer[data-dragging] .pv-frame {
 
 #top-more { display: none; font-size: 24px; }
 #top-more-menu { display: flex; gap: 4px; }
+#top-more-menu button { min-width: 44px; min-height: 44px; }
 #update-banner {
   display: flex;
   justify-content: center;
@@ -1213,6 +1256,8 @@ dialog.ds-drawer.pv-drawer[data-dragging] .pv-frame {
     min-height: 44px !important;
     min-width: 44px !important;
   }
+}
+@media (max-width: 959px) {
   .top-actions { position: relative; }
   .shell.signed-in .top-actions { display: flex; }
   #cmdk-top, #cmdk-side { display: none; }

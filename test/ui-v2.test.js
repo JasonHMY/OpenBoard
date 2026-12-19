@@ -126,7 +126,7 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
         hasComposerBtn: Boolean(document.getElementById('compose-toggle')),
       };
     })()`);
-    assert.equal(desktopState.title, 'OpenBoard');
+    assert.equal(desktopState.title, '(3) OpenBoard'); // Decision, stopped and review. No duplicate card question.
     assert.equal(desktopState.brandName, 'OpenBoard');
     assert.equal(desktopState.overflowX, false);
     assert.equal(desktopState.meterWidth, '60%');

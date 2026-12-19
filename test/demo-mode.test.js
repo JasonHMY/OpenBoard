@@ -318,6 +318,8 @@ describe('Login-free interactive Demo mode (/demo)', () => {
         window.__disallowedStorageReads = [];
         window.__disallowedStorageWrites = [];
         window.__apiFetches = [];
+        window.notificationReads = 0;
+        Object.defineProperty(window, 'Notification', { get() { window.notificationReads++; } });
         const origGet = Storage.prototype.getItem;
         const origSet = Storage.prototype.setItem;
         const origRem = Storage.prototype.removeItem;
@@ -644,6 +646,22 @@ describe('Login-free interactive Demo mode (/demo)', () => {
     assert.deepEqual(afterReset.disallowedWrites, []);
     assert.deepEqual(afterReset.apiFetches, []);
 
+    await cdp.evalJs(`
+      document.querySelector('[data-nav-key="view:agents"]').click();
+      document.querySelector('#create-invite').click();
+      document.querySelector('#invite-submit').click();
+    `);
+    for (let i = 0; i < 80 && !await cdp.evalJs('!!document.querySelector("#invite-code").value'); i++) {
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    assert.equal(await cdp.evalJs('document.querySelector("#invite-code").value.startsWith("demo_invite_")'), true);
+    await cdp.evalJs('document.querySelector("#logout-side").click()');
+    assert.deepEqual(await cdp.evalJs(`[
+      document.querySelector('#invite-code').value, document.querySelector('#invite-dialog').open,
+      document.querySelector('#notify-side').hidden, document.querySelector('#notify-top').hidden,
+      notificationReads, __disallowedStorageReads, __disallowedStorageWrites, __apiFetches
+    ]`), ['', false, true, true, 0, [], [], []]);
+
     // Verify pre-seeded real localStorage / sessionStorage keys are 100% untouched (using stashed original getItem).
     const realStorageIntact = await cdp.evalJs(`({
       session: window.__origGetItem.call(localStorage, 'wb-session'),
@@ -672,6 +690,16 @@ describe('Login-free interactive Demo mode (/demo)', () => {
     await new Promise((r) => setTimeout(r, 120));
     assert.equal(await cdp.evalJs(`document.documentElement.scrollWidth > window.innerWidth`), false);
 
+    // The table can overflow inside its own panel even if the page fits.
+    const mobileAgents = await cdp.evalJs(`(() => {
+      if (document.documentElement.lang === 'en') document.querySelector('#lang-top').click();
+      document.querySelector('[data-nav-key="view:agents"]').click();
+      const panel = document.querySelector('.agents-table').parentElement;
+      const actions = [...panel.querySelectorAll('[data-revoke]')];
+      return { fits: panel.scrollWidth <= panel.clientWidth, readable: actions.length > 0 &&
+        actions.every(button => button.offsetHeight >= 44 && button.offsetHeight < 60 && button.offsetWidth >= 44) };
+    })()`);
+    assert.deepEqual(mobileAgents, { fits: true, readable: true });
     assert.deepEqual(pageErrors, []);
     assert.deepEqual(consoleErrors, []);
   });

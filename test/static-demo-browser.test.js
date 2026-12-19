@@ -31,6 +31,14 @@ test('static demo boots under a subpath with readable counts, local preview and 
   await cdp.send('Page.enable');
   await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `
     window.violations = [];
+    Object.defineProperty(window, 'Notification', { get() { violations.push('notification'); } });
+    for (const method of ['getItem', 'setItem', 'removeItem', 'clear']) {
+      const original = Storage.prototype[method];
+      Storage.prototype[method] = function(key, ...rest) {
+        if (this !== localStorage || !['wb-demo-lang', 'wb-demo-theme'].includes(key)) violations.push(method);
+        return original.call(this, key, ...rest);
+      };
+    }
     document.addEventListener('securitypolicyviolation', e => window.violations.push(e.effectiveDirective));
   ` });
   const loaded = new Promise(resolve => cdp.on('Page.loadEventFired', resolve));
@@ -46,6 +54,8 @@ test('static demo boots under a subpath with readable counts, local preview and 
     ready();
   })`);
   assert.deepEqual(await cdp.evalJs('window.violations'), []);
+  assert.equal(await cdp.evalJs("document.querySelector('#notify-top').hidden && document.querySelector('#notify-side').hidden"), true);
+  assert.match(await cdp.evalJs('document.title'), /^\([1-9][0-9]*\) OpenBoard$/);
   assert.ok(counts.length > 0, 'static demo must show section counts');
   for (const value of counts) assert.match(value, /^[0-9]+$/);
   assert.equal(await cdp.evalJs('document.querySelectorAll("number-flow").length'), 0);
