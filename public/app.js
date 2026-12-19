@@ -278,8 +278,10 @@ async function api(pathname, body, { keepalive = false } = {}) {
   return { status: res.status, data };
 }
 
-// Deferred 5-second Undo state machine for Needs-you replies (strictly scoped by immutable question_id).
+// Server-backed 5-second Undo state machine for Needs-you replies (strictly scoped by immutable question_id).
+const UNDO_WINDOW_MS = 5000;
 const pendingReplies = new Map();
+const optimisticUndos = new Map();
 let replyEntrySeq = 0;
 
 function qIdStr(q) {
@@ -293,26 +295,41 @@ function cardId(c) {
 function getDisplayData() {
   const d = ui.data;
   if (!d) return null;
-  if (!pendingReplies.size) return d;
+  if (!pendingReplies.size && !optimisticUndos.size) return d;
 
   const rawQuestions = d.questions ?? [];
   const rawQById = new Map(rawQuestions.map((q) => [qIdStr(q), q]));
-  const visibleQuestions = rawQuestions.filter((q) => !pendingReplies.has(qIdStr(q)));
+  const hiddenQIds = new Set();
+  const pendingByCard = new Map();
+  for (const [qKey, entry] of pendingReplies) {
+    if (entry.state !== 'undoable' && entry.state !== 'committed_awaiting_sync') continue;
+    hiddenQIds.add(qKey);
+    const rawQ = rawQById.get(qKey) ?? entry.questionSnapshot;
+    const keyForCard = entry.cardId || (rawQ?.project && rawQ?.key ? `${rawQ.project}/${rawQ.key}` : null);
+    if (keyForCard && rawQ && rawQ.source === 'card_you') pendingByCard.set(keyForCard, entry);
+  }
+
+  const visibleQuestions = rawQuestions.filter((q) => !hiddenQIds.has(qIdStr(q)));
+  const visibleQIds = new Set(visibleQuestions.map((q) => qIdStr(q)));
+  const undoByCard = new Map();
+  for (const [qKey, entry] of optimisticUndos) {
+    if (entry.questionSnapshot && !visibleQIds.has(qKey)) {
+      visibleQuestions.push(entry.questionSnapshot);
+      visibleQIds.add(qKey);
+    }
+    if (entry.cardId) undoByCard.set(entry.cardId, entry);
+  }
 
   const stillHasCardYouQ = new Set();
   for (const q of visibleQuestions) {
     if (q.source === 'card_you' && q.key) stillHasCardYouQ.add(`${q.project}/${q.key}`);
   }
 
-  const pendingByCard = new Map();
-  for (const entry of pendingReplies.values()) {
-    const rawQ = rawQById.get(entry.qKey);
-    const keyForCard = entry.cardId || (rawQ?.project && rawQ?.key ? `${rawQ.project}/${rawQ.key}` : null);
-    if (keyForCard && rawQ && rawQ.source === 'card_you') pendingByCard.set(keyForCard, entry);
-  }
-
   const cards = (d.cards ?? []).map((c) => {
     const id = cardId(c);
+    if (undoByCard.has(id) && c.state === 'waiting') {
+      return { ...c, state: 'you', last_answer: null, answered_at: null, pending_undo: null };
+    }
     const pending = pendingByCard.get(id);
     if (c.state === 'you' && pending && !stillHasCardYouQ.has(id)) {
       return { ...c, state: 'waiting', last_answer: pending.answerPreview };
@@ -332,60 +349,125 @@ function pruneSyncedReplies(serverData) {
   }
 }
 
-function commitReplyEntry(entry, { keepalive = false } = {}) {
-  if (!entry) return Promise.resolve(false);
-  if (entry.commitPromise) return entry.commitPromise;
-  if (entry.state !== 'undoable' || entry.sessionEpoch !== sessionEpoch) {
-    return Promise.resolve(false);
+function hasActiveUndoToastForReply(replyIdStr) {
+  if (!replyIdStr) return false;
+  for (const entry of pendingReplies.values()) {
+    if (entry.state === 'undoable' && entry.replyIdStr === String(replyIdStr)) return true;
   }
-  entry.state = 'committing';
-  const reqEpoch = entry.sessionEpoch;
-  entry.commitPromise = (async () => {
-    let r;
-    try {
-      r = await api('/owner/reply', entry.payload, { keepalive });
-    } catch {
-      if (reqEpoch === sessionEpoch) {
-        pendingReplies.delete(entry.qKey);
-        if (entry.draftBackup) { ui.drafts.set(entry.qKey, entry.draftBackup); persistDrafts(); }
-        if (!loggingOut) {
-          render({ animateFlip: true });
-          showStatusError(t('replyFailed'));
-        }
-      }
-      return false;
-    }
-    if (reqEpoch !== sessionEpoch) return false;
-    if (r.status === 401) {
-      handleUnauthorized(reqEpoch);
-      return false;
-    }
-    if (r.status === 200) {
-      entry.state = 'committed_awaiting_sync';
-      if (!loggingOut) {
-        load({ preservePages: true, forceRender: false });
-      }
-      return true;
-    }
-    pendingReplies.delete(entry.qKey);
-    if (entry.draftBackup) { ui.drafts.set(entry.qKey, entry.draftBackup); persistDrafts(); }
-    if (!loggingOut) {
-      render({ animateFlip: true });
-      showStatusError(r.data?.message || r.data?.error || t('replyFailed'));
-    }
-    return false;
-  })();
-  return entry.commitPromise;
+  return false;
 }
 
-function undoReplyEntry(entry) {
+async function undoReplyEntry(entry) {
   if (!entry || entry.state !== 'undoable' || entry.sessionEpoch !== sessionEpoch || loggingOut) return;
-  entry.state = 'undone';
+  const reqEpoch = entry.sessionEpoch;
+  entry.state = 'undoing';
   entry.suppressedDismiss = true;
   pendingReplies.delete(entry.qKey);
-  if (entry.draftBackup) { ui.drafts.set(entry.qKey, entry.draftBackup); persistDrafts(); }
+  optimisticUndos.set(entry.qKey, entry);
+  if (entry.draftBackup) {
+    ui.drafts.set(entry.qKey, entry.draftBackup);
+    persistDrafts();
+  }
   render({ animateFlip: true });
-  showStatusDone(t('undone'));
+
+  let r;
+  try {
+    r = await api('/owner/reply/undo', { reply_id: entry.replyIdStr });
+  } catch {
+    if (reqEpoch !== sessionEpoch) return;
+    optimisticUndos.delete(entry.qKey);
+    showStatusError(t('undoFailed'));
+    await load({ preservePages: true, forceRender: true });
+    return;
+  }
+  if (reqEpoch !== sessionEpoch) return;
+  optimisticUndos.delete(entry.qKey);
+  if (r.status === 401) {
+    handleUnauthorized(reqEpoch);
+    return;
+  }
+  if (r.status === 200) {
+    showStatusDone(t('undone'));
+    await load({ preservePages: true, forceRender: true });
+    return;
+  }
+  if (r.status === 409 && r.data?.error === 'undo_expired') {
+    if (entry.draftBackup && ui.drafts.get(entry.qKey) === entry.draftBackup) {
+      ui.drafts.delete(entry.qKey);
+      persistDrafts();
+    }
+    showStatusError(t('undoExpired'));
+  } else {
+    showStatusError(t(r.data?.error) || r.data?.message || t('undoFailed'));
+  }
+  await load({ preservePages: true, forceRender: true });
+}
+
+async function undoCardPendingReply(c, btnEl) {
+  const replyIdStr = c?.pending_undo?.reply_id_str;
+  if (!replyIdStr || loggingOut || btnEl.disabled) return;
+  btnEl.disabled = true;
+  const reqEpoch = sessionEpoch;
+  let r;
+  try {
+    r = await api('/owner/reply/undo', { reply_id: replyIdStr });
+  } catch {
+    if (reqEpoch === sessionEpoch) {
+      btnEl.disabled = false;
+      showStatusError(t('undoFailed'));
+    }
+    return;
+  }
+  if (reqEpoch !== sessionEpoch) return;
+  if (r.status === 401) {
+    handleUnauthorized(reqEpoch);
+    return;
+  }
+  if (r.status === 200) {
+    showStatusDone(t('undone'));
+  } else if (r.status === 409 && r.data?.error === 'undo_expired') {
+    showStatusError(t('undoExpired'));
+  } else {
+    showStatusError(t(r.data?.error) || r.data?.message || t('undoFailed'));
+  }
+  await load({ preservePages: true, forceRender: true });
+}
+
+async function retryOrReopenReply({ replyIdStr, action, btnEl, statusEl = null }) {
+  if (!replyIdStr || loggingOut || btnEl?.disabled) return;
+  if (btnEl) btnEl.disabled = true;
+  if (statusEl) statusEl.textContent = '';
+  const reqEpoch = sessionEpoch;
+  let r;
+  try {
+    r = await api('/owner/reply/retry', { reply_id: replyIdStr, action });
+  } catch {
+    if (reqEpoch === sessionEpoch) {
+      if (btnEl) btnEl.disabled = false;
+      if (statusEl) statusEl.textContent = t('loadFailed');
+      showStatusError(t('loadFailed'));
+    }
+    return;
+  }
+  if (reqEpoch !== sessionEpoch) return;
+  if (r.status === 401) {
+    handleUnauthorized(reqEpoch);
+    return;
+  }
+  if (r.status === 200) {
+    showStatusDone(action === 'retry' ? t('replyRetried') : t('replyReopened'));
+    await load({ preservePages: true, forceRender: true });
+    return;
+  }
+  if (btnEl) btnEl.disabled = false;
+  const msg = r.data?.error === 'agent_revoked'
+    ? t('agentRevokedReply')
+    : r.data?.error === 'question_superseded'
+      ? t('questionSuperseded')
+      : (t(r.data?.error) || r.data?.message || r.data?.error || String(r.status));
+  if (statusEl) statusEl.textContent = msg;
+  showStatusError(msg);
+  await load({ preservePages: true, forceRender: true });
 }
 
 function flushOldestUndoableIfAtCap() {
@@ -395,34 +477,17 @@ function flushOldestUndoableIfAtCap() {
     if (!oldest) break;
     oldest.suppressedDismiss = true;
     if (oldest.toastId) undoStack.dismiss(oldest.toastId, 'flush');
-    commitReplyEntry(oldest);
+    oldest.state = 'committed_awaiting_sync';
   }
 }
 
 async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl, cardEl }) {
   if (!qKey || loggingOut || pendingReplies.has(qKey)) return;
 
-  // 1. Synchronous registration BEFORE any micro-delay or animation (zero loss window).
-  flushOldestUndoableIfAtCap();
+  // 1. Keep draft intact until the server durably persists the reply with a 5-second undo hold window.
+  const reqEpoch = sessionEpoch;
   const draftBackup = ui.drafts.get(qKey) ?? (typeof payload.text === 'string' ? payload.text : '');
-  ui.drafts.delete(qKey);
-  persistDrafts();
-  const entry = {
-    id: ++replyEntrySeq,
-    sessionEpoch,
-    qKey,
-    cardId: card ? cardId(card) : null,
-    payload: { question_id: qKey, ...payload },
-    answerPreview,
-    draftBackup,
-    state: 'undoable',
-    suppressedDismiss: false,
-    toastId: 0,
-    commitPromise: null,
-  };
-  pendingReplies.set(qKey, entry);
-
-  // 2. In-place green confirmation -> subtle blur collapse (0ms under prefers-reduced-motion).
+  const questionSnapshot = (ui.data?.questions ?? []).find((q) => qIdStr(q) === qKey) ?? null;
   if (cardEl) {
     cardEl.querySelectorAll('.decision-box button, .decision-box textarea').forEach((el) => { el.disabled = true; });
   }
@@ -430,34 +495,114 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
     buttonEl.classList.add('is-confirmed');
     if (payload.option) buttonEl.textContent = `✓ ${payload.option}`;
   }
-  if (!prefersReducedMotion()) {
-    await sleep(160);
-    if (entry.sessionEpoch !== sessionEpoch || entry.state !== 'undoable') return;
-    if (cardEl && cardEl.isConnected) {
-      cardEl.classList.add('is-resolving');
-      await sleep(140);
-      cardEl.classList.remove('is-resolving');
-    }
-  }
-  if (entry.sessionEpoch !== sessionEpoch || entry.state !== 'undoable') return;
 
-  // 3. Optimistic FLIP refill + dedicated 3-slot Top Layer Undo stack.
-  render({ animateFlip: true });
-  const toastMsg = payload.option
-    ? `${t('repliedChoice')}: ${payload.option}`
-    : t('repliedText');
-  entry.toastId = undoStack.push(toastMsg, {
-    duration: 5000,
-    action: {
-      label: t('undo'),
-      run: () => undoReplyEntry(entry),
-    },
-    onDismiss: (reason) => {
-      if (reason !== 'action' && !entry.suppressedDismiss) {
-        commitReplyEntry(entry);
+  const entry = {
+    id: ++replyEntrySeq,
+    sessionEpoch: reqEpoch,
+    qKey,
+    cardId: card ? cardId(card) : (questionSnapshot?.source === 'card_you' && questionSnapshot?.key ? `${questionSnapshot.project}/${questionSnapshot.key}` : null),
+    questionSnapshot,
+    payload: { question_id: qKey, ...payload, undo_window_ms: UNDO_WINDOW_MS },
+    answerPreview,
+    draftBackup,
+    replyIdStr: null,
+    holdUntil: null,
+    state: 'sending',
+    suppressedDismiss: false,
+    toastId: 0,
+    sendPromise: null,
+  };
+  pendingReplies.set(qKey, entry);
+
+  const restoreDraftOnFailure = () => {
+    pendingReplies.delete(qKey);
+    if (draftBackup) {
+      ui.drafts.set(qKey, draftBackup);
+      persistDrafts();
+    }
+  };
+
+  entry.sendPromise = (async () => {
+    let r;
+    try {
+      r = await api('/owner/reply', entry.payload);
+    } catch {
+      if (reqEpoch === sessionEpoch) {
+        restoreDraftOnFailure();
+        if (!loggingOut) {
+          render({ animateFlip: true });
+          showStatusError(t('replyFailed'));
+        }
       }
-    },
-  });
+      return false;
+    }
+    if (reqEpoch !== sessionEpoch) return false;
+    if (r.status === 401) {
+      restoreDraftOnFailure();
+      handleUnauthorized(reqEpoch);
+      return false;
+    }
+    if (r.status !== 200) {
+      restoreDraftOnFailure();
+      if (!loggingOut) {
+        if (r.status === 409 && r.data?.error === 'question_superseded') {
+          showStatusError(t('questionSuperseded'));
+          await load({ preservePages: true, forceRender: true });
+        } else if (r.status === 409 && r.data?.error === 'agent_revoked') {
+          showStatusError(t('agentRevokedReply'));
+          await load({ preservePages: true, forceRender: true });
+        } else {
+          render({ animateFlip: true });
+          showStatusError(t(r.data?.error) || r.data?.message || r.data?.error || t('replyFailed'));
+        }
+      }
+      return false;
+    }
+
+    // 2. Server durably saved the reply inside its 5s hold_until window -> clear draft and show Undo toast.
+    ui.drafts.delete(qKey);
+    persistDrafts();
+    entry.replyIdStr = String(r.data.reply_id_str ?? r.data.reply_id);
+    entry.holdUntil = r.data.hold_until ?? null;
+    flushOldestUndoableIfAtCap();
+    entry.state = 'undoable';
+
+    if (!prefersReducedMotion() && !loggingOut) {
+      await sleep(160);
+      if (entry.sessionEpoch !== sessionEpoch || entry.state !== 'undoable') return true;
+      if (cardEl && cardEl.isConnected) {
+        cardEl.classList.add('is-resolving');
+        await sleep(140);
+        cardEl.classList.remove('is-resolving');
+      }
+    }
+    if (entry.sessionEpoch !== sessionEpoch || entry.state !== 'undoable') return true;
+
+    if (!loggingOut) {
+      render({ animateFlip: true });
+      const toastMsg = payload.option
+        ? `${t('repliedChoice')}: ${payload.option}`
+        : t('repliedText');
+      const holdMs = entry.holdUntil ? Math.max(1500, Math.min(UNDO_WINDOW_MS, Date.parse(entry.holdUntil) - Date.now())) : UNDO_WINDOW_MS;
+      entry.toastId = undoStack.push(toastMsg, {
+        duration: Number.isFinite(holdMs) ? holdMs : UNDO_WINDOW_MS,
+        action: {
+          label: t('undo'),
+          run: () => undoReplyEntry(entry),
+        },
+        onDismiss: (reason) => {
+          if (reason !== 'action' && !entry.suppressedDismiss && entry.state === 'undoable') {
+            entry.state = 'committed_awaiting_sync';
+            if (!loggingOut) load({ preservePages: true, forceRender: false });
+          }
+        },
+      });
+      load({ preservePages: true, forceRender: false });
+    }
+    return true;
+  })();
+
+  await entry.sendPromise;
 }
 
 async function signInFromLink() {
@@ -495,7 +640,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   loggingOut = false;
   loadSeq += 1;
   for (const entry of pendingReplies.values()) {
-    if (preserveUncommittedDrafts && (entry.state === 'undoable' || entry.state === 'committing')) {
+    if (preserveUncommittedDrafts && entry.state === 'sending') {
       const recoverable = entry.draftBackup || (typeof entry.payload?.text === 'string' ? entry.payload.text : '');
       if (recoverable) ui.drafts.set(entry.qKey, recoverable);
     }
@@ -505,6 +650,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   if (!preserveUncommittedDrafts) ui.drafts.clear();
   persistDrafts();
   pendingReplies.clear();
+  optimisticUndos.clear();
   undoStack.clear();
   keepSession(null);
   ui.data = null;
@@ -1530,12 +1676,14 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
     }, bodySizer);
     bodyOuter.inert = !isOpen;
 
-    const el = h('article', { class: 'card', 'data-card': id }, topEl, bodyOuter);
+    const issueBarEl = h('div', { class: 'reply-issue-bar', hidden: true });
+    const el = h('article', { class: 'card', 'data-card': id }, topEl, issueBarEl, bodyOuter);
     const autoHeightApi = autoHeight(bodyOuter, { content: bodySizer });
     entry = {
       id,
       el,
       topEl,
+      issueBarEl,
       dotEl,
       titleRowEl,
       subRowEl,
@@ -1591,11 +1739,45 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
     }));
   }
   subNodes.push(h('span', { text: `${agentName(c.holder)} · ${when(c.updated_at)}` }));
+  if (c.agent_stale) {
+    const holderAg = (displayData?.agents ?? []).find((a) => a.id === c.holder);
+    subNodes.push(h('span', {
+      class: 'badge warn',
+      'data-agent-stale': '1',
+      text: holderAg?.revoked_at ? t('agentRevokedBadge') : t('agentStale'),
+    }));
+  }
+  if (c.state === 'waiting' && c.reply_issue) {
+    const issueLabel = c.reply_issue.status === 'checking'
+      ? t('replyIssueChecking')
+      : c.reply_issue.status === 'returned'
+        ? t('replyIssueReturned')
+        : t('replyIssueFailed');
+    subNodes.push(h('span', { class: 'badge warn', 'data-reply-issue-badge': '1', text: issueLabel }));
+  }
   entry.subRowEl.replaceChildren(...subNodes);
 
   const actNodes = [];
   const pvCtrl = renderPreviewControl(c);
   if (pvCtrl) actNodes.push(pvCtrl);
+  if (
+    c.state === 'waiting'
+    && c.pending_undo?.reply_id_str
+    && Date.parse(c.pending_undo.hold_until) > Date.now()
+    && !hasActiveUndoToastForReply(c.pending_undo.reply_id_str)
+  ) {
+    const undoBtn = h('button', {
+      type: 'button',
+      class: 'ghost-btn',
+      'data-card-undo': '1',
+      text: t('undo'),
+      onclick: (ev) => {
+        ev.stopPropagation();
+        undoCardPendingReply(c, undoBtn);
+      },
+    });
+    actNodes.push(undoBtn);
+  }
   if (isLook) {
     const seenBtn = h('button', {
       type: 'button',
@@ -1610,6 +1792,48 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
   }
   actNodes.push(svgIcon('i-chev', 'card-chev'));
   entry.topActsEl.replaceChildren(...actNodes);
+
+  if (c.state === 'waiting' && c.reply_issue) {
+    const issue = c.reply_issue;
+    const issueLabel = issue.status === 'checking'
+      ? t('replyIssueChecking')
+      : issue.status === 'returned'
+        ? t('replyIssueReturned')
+        : t('replyIssueFailed');
+    const detail = issue.agent_revoked
+      ? t('agentRevokedReply')
+      : (issue.refusal ? `${issueLabel}: ${issue.refusal}` : issueLabel);
+    const issueStatusEl = h('span', { class: 'reply-status' });
+    const acts = h('div', { class: 'reply-issue-acts' });
+    if (!issue.agent_revoked) {
+      const retryBtn = h('button', {
+        type: 'button',
+        class: 'ghost-btn',
+        'data-reply-retry': issue.reply_id_str,
+        text: t('replyRetry'),
+        onclick: (ev) => {
+          ev.stopPropagation();
+          retryOrReopenReply({ replyIdStr: issue.reply_id_str, action: 'retry', btnEl: retryBtn, statusEl: issueStatusEl });
+        },
+      });
+      const reopenBtn = h('button', {
+        type: 'button',
+        class: 'ghost-btn',
+        'data-reply-reopen': issue.reply_id_str,
+        text: t('replyReopen'),
+        onclick: (ev) => {
+          ev.stopPropagation();
+          retryOrReopenReply({ replyIdStr: issue.reply_id_str, action: 'reopen', btnEl: reopenBtn, statusEl: issueStatusEl });
+        },
+      });
+      acts.append(retryBtn, reopenBtn, issueStatusEl);
+    }
+    entry.issueBarEl.replaceChildren(h('span', { class: 'reply-issue-msg', text: detail }), acts);
+    entry.issueBarEl.hidden = false;
+  } else {
+    entry.issueBarEl.hidden = true;
+    entry.issueBarEl.replaceChildren();
+  }
 
   if (isOpen) {
     populateCardBody(entry, c, { isYou, q });
@@ -1864,13 +2088,43 @@ function openTaskRow(task) {
 }
 
 function receiptBadge(q) {
-  if (q.withdrawn_at && !q.reply_id) return h('span', { class: 'badge warn', text: t('withdrawn') });
+  if (q.withdrawn_at && !q.reply_id) {
+    if (q.superseded_by) return h('span', { class: 'badge', text: t('questionUpdated') });
+    if (q.agent_revoked_at) return h('span', { class: 'badge warn', text: t('withdrawn') });
+    return h('span', { class: 'badge', text: t('questionClosed') });
+  }
   if (q.reply_withdrawn_at) return h('span', { class: 'badge warn', text: t('receipt_returned') });
   if (q.receipt === 'delivered') return h('span', { class: 'badge ok', text: t('receipt_delivered') });
   if (q.receipt === 'checking') return h('span', { class: 'badge warn', text: t('receipt_checking') });
   if (q.receipt === 'failed') return h('span', { class: 'badge warn', text: `${t('receipt_failed')}: ${q.refusal ?? ''}` });
   if (q.fetched_at) return h('span', { class: 'badge', text: t('receipt_claimed') });
   return h('span', { class: 'badge', text: t('receipt_queued') });
+}
+
+function answeredRowActions(q) {
+  if (!q.reply_id || q.withdrawn_at) return null;
+  if (q.receipt !== 'failed' && q.receipt !== 'checking' && !q.reply_withdrawn_at) return null;
+  const replyIdStr = String(q.reply_id_str ?? q.reply_id);
+  const statusEl = h('span', { class: 'reply-status' });
+  if (q.agent_revoked_at) {
+    statusEl.textContent = t('agentRevokedReply');
+    return h('div', { class: 'task-actions' }, statusEl);
+  }
+  const retryBtn = h('button', {
+    type: 'button',
+    class: 'ghost-btn',
+    'data-reply-retry': replyIdStr,
+    text: t('replyRetry'),
+    onclick: () => retryOrReopenReply({ replyIdStr, action: 'retry', btnEl: retryBtn, statusEl }),
+  });
+  const reopenBtn = h('button', {
+    type: 'button',
+    class: 'ghost-btn',
+    'data-reply-reopen': replyIdStr,
+    text: t('replyReopen'),
+    onclick: () => retryOrReopenReply({ replyIdStr, action: 'reopen', btnEl: reopenBtn, statusEl }),
+  });
+  return h('div', { class: 'task-actions' }, retryBtn, reopenBtn, statusEl);
 }
 
 function questionsView(d) {
@@ -1895,7 +2149,8 @@ function questionsView(d) {
           h('span', { text: `${agentName(q.agent_id)} · ${projectLabel(q.project)}${q.key ? ` · ${t('about')} ${q.key}` : ''} · ${when(q.created_at)}` }),
           receiptBadge(q)),
         h('div', { class: 'q-body', text: q.body }),
-        q.reply_id ? h('div', { class: 'q-reply', text: q.reply }) : null))
+        q.reply_id ? h('div', { class: 'q-reply', text: q.reply }) : null,
+        answeredRowActions(q)))
       : h('p', { class: 'muted', text: t('noAnswered') }));
 
   return h('div', {}, openPanel, taskPanel, answeredPanel);
@@ -2102,6 +2357,7 @@ async function resetDemo() {
     entry.state = 'aborted';
   }
   pendingReplies.clear();
+  optimisticUndos.clear();
   undoStack.clear();
   ui.drafts.clear();
   ui.openCards.clear();
@@ -2152,15 +2408,14 @@ const doLogout = async () => {
   if (loggingOut) return;
   loggingOut = true;
   const logoutEpoch = sessionEpoch;
-  const flushPromises = [];
+  const inFlightPromises = [];
   for (const entry of [...pendingReplies.values()]) {
     entry.suppressedDismiss = true;
     if (entry.toastId) undoStack.dismiss(entry.toastId, 'abort');
-    if (entry.state === 'undoable') flushPromises.push(commitReplyEntry(entry));
-    else if (entry.commitPromise) flushPromises.push(entry.commitPromise);
+    if (entry.state === 'sending' && entry.sendPromise) inFlightPromises.push(entry.sendPromise);
   }
-  if (flushPromises.length) {
-    const results = await Promise.allSettled(flushPromises);
+  if (inFlightPromises.length) {
+    const results = await Promise.allSettled(inFlightPromises);
     if (logoutEpoch !== sessionEpoch) return;
     if (results.some((r) => r.status !== 'fulfilled' || r.value !== true)) {
       loggingOut = false;
@@ -2660,21 +2915,7 @@ document.addEventListener('keydown', (ev) => {
   }
 });
 
-// Best-effort keepalive flush on pagehide within UTF-8 shared body budget, plus bfcache reconciliation on pageshow.
-window.addEventListener('pagehide', () => {
-  if (IS_DEMO) return;
-  let bytesUsed = 0;
-  for (const entry of pendingReplies.values()) {
-    if (entry.state !== 'undoable' || entry.sessionEpoch !== sessionEpoch) continue;
-    const estBytes = UTF8.encode(JSON.stringify(entry.payload)).length + 512;
-    if (bytesUsed + estBytes > KEEPALIVE_BYTE_BUDGET) break;
-    bytesUsed += estBytes;
-    entry.suppressedDismiss = true;
-    if (entry.toastId) undoStack.dismiss(entry.toastId, 'unload');
-    commitReplyEntry(entry, { keepalive: true });
-  }
-});
-
+// Server-side hold_until makes replies durable immediately on submit; bfcache pageshow reconciles latest state.
 window.addEventListener('pageshow', (ev) => {
   if (IS_DEMO) return;
   if (ev.persisted && session && !loggingOut) {

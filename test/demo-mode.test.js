@@ -155,11 +155,24 @@ describe('Login-free interactive Demo mode (/demo)', () => {
     const afterBadOpt = await store.handle('/owner/state');
     assert.ok(afterBadOpt.data.questions.some((q) => q.id_str === '501'));
 
-    const goodReply = await store.handle('/owner/reply', { question_id: '501', option: 'Approve 14:00 window' });
+    const goodReply = await store.handle('/owner/reply', { question_id: '501', option: 'Approve 14:00 window', undo_window_ms: 5000 });
     assert.equal(goodReply.status, 200);
     assert.equal(goodReply.data.ok, true);
     assert.equal(typeof goodReply.data.reply_id, 'number');
     assert.equal(goodReply.data.reply_id_str, String(goodReply.data.reply_id));
+    assert.ok(goodReply.data.hold_until);
+
+    const undone = await store.handle('/owner/reply/undo', { reply_id: goodReply.data.reply_id_str });
+    assert.equal(undone.status, 200);
+    assert.equal(undone.data.undone, true);
+    const stAfterUndo = await store.handle('/owner/state');
+    assert.ok(stAfterUndo.data.questions.some((q) => q.id_str === '501'));
+
+    const goodReply2 = await store.handle('/owner/reply', { question_id: '501', option: 'Approve 14:00 window' });
+    assert.equal(goodReply2.status, 200);
+    const undoNoWindow = await store.handle('/owner/reply/undo', { reply_id: goodReply2.data.reply_id_str });
+    assert.equal(undoNoWindow.status, 409);
+    assert.equal(undoNoWindow.data.error, 'undo_expired');
 
     const dupReply = await store.handle('/owner/reply', { question_id: '501', text: 'duplicate' });
     assert.equal(dupReply.status, 409);

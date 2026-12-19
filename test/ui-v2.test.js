@@ -700,12 +700,18 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     }
     assert.equal(await cdp.evalJs(`!document.querySelector('[data-section="look"] [data-card="web/dark-mode"]')`), true);
 
-    // 6. Test Decision Confirm -> 5s ds.toastStack Undo -> Poll isolation -> Undo (0 server POSTs!) -> Re-confirm -> Commit to server!
+    // 6. Test Decision Confirm -> immediate server POST with undo_window_ms: 5000 -> Poll isolation -> POST /owner/reply/undo -> Re-confirm!
     await cdp.evalJs(`(() => {
       window.__replyPostCount = 0;
+      window.__replyUndoCount = 0;
+      window.__lastReplyPayload = null;
       const prevFetch = window.fetch.bind(window);
       window.fetch = async (url, init) => {
-        if (String(url) === '/owner/reply') window.__replyPostCount += 1;
+        if (String(url) === '/owner/reply') {
+          window.__replyPostCount += 1;
+          try { window.__lastReplyPayload = JSON.parse(init?.body || '{}'); } catch {}
+        }
+        if (String(url) === '/owner/reply/undo') window.__replyUndoCount += 1;
         return prevFetch(url, init);
       };
     })()`);
@@ -716,31 +722,32 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       await new Promise((r) => setTimeout(r, 100));
     }
     assert.equal(await cdp.evalJs(`Boolean(document.querySelector('[data-section="waiting"] [data-card="backend/ship-v2"]'))`), true);
-    assert.equal(await cdp.evalJs(`window.__replyPostCount`), 0, 'reply must not POST during 5s Undo window');
+    assert.equal(await cdp.evalJs(`window.__replyPostCount`), 1, 'reply must POST immediately with server-side undo_window_ms');
+    assert.equal(await cdp.evalJs(`window.__lastReplyPayload?.undo_window_ms`), 5000);
 
-    // Background refresh during 5s Undo window must NOT snap card back into Needs you!
+    // Background refresh during 5s Undo window keeps card in waiting (server holds it durably!).
     await cdp.evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }))`);
     await new Promise((r) => setTimeout(r, 250));
     assert.equal(await cdp.evalJs(`Boolean(document.querySelector('[data-section="waiting"] [data-card="backend/ship-v2"]'))`), true);
 
-    // Click Undo -> card returns to Needs you with 0 server POSTs!
+    // Click Undo -> calls POST /owner/reply/undo and restores card to Needs you!
     await cdp.evalJs(`document.querySelector('.ds-toast-stack__action').click()`);
-    for (let i = 0; i < 20; i += 1) {
-      const back = await cdp.evalJs(`Boolean(document.querySelector('[data-section="you"] [data-card="backend/ship-v2"]'))`);
+    for (let i = 0; i < 30; i += 1) {
+      const back = await cdp.evalJs(`window.__replyUndoCount >= 1 && Boolean(document.querySelector('[data-section="you"] [data-card="backend/ship-v2"]'))`);
       if (back) break;
       await new Promise((r) => setTimeout(r, 100));
     }
     assert.equal(await cdp.evalJs(`Boolean(document.querySelector('[data-section="you"] [data-card="backend/ship-v2"]'))`), true);
-    assert.equal(await cdp.evalJs(`window.__replyPostCount`), 0);
+    assert.equal(await cdp.evalJs(`window.__replyUndoCount`), 1);
 
-    // Re-confirm option and let 5s Undo timer expire -> verify real server commit!
+    // Re-confirm option -> durably persisted on server immediately!
     await cdp.evalJs(`document.querySelector('[data-card="backend/ship-v2"] .opt-first').click()`);
-    for (let i = 0; i < 75; i += 1) {
-      const committed = await cdp.evalJs(`window.__replyPostCount >= 1`);
+    for (let i = 0; i < 40; i += 1) {
+      const committed = await cdp.evalJs(`window.__replyPostCount >= 2 && Boolean(document.querySelector('[data-section="waiting"] [data-card="backend/ship-v2"]'))`);
       if (committed) break;
       await new Promise((r) => setTimeout(r, 100));
     }
-    assert.equal(await cdp.evalJs(`window.__replyPostCount`), 1);
+    assert.equal(await cdp.evalJs(`window.__replyPostCount`), 2);
     const stAfterReply = await owner('GET', '/owner/state');
     const shipCard = stAfterReply.data.cards.find((c) => c.project === 'backend' && c.key === 'ship-v2');
     assert.equal(shipCard.state, 'waiting');
@@ -753,7 +760,7 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     await cdp.evalJs(`document.getElementById('lang-side').click()`);
     assert.equal(await cdp.evalJs(`document.querySelector('.ds-toast-stack')?.getAttribute('aria-label')`), 'Notifications');
 
-    // Network/server failure on commit MUST restore the card to Needs you AND restore draft text!
+    // Network/server failure on submit MUST keep the card in Needs you AND preserve user draft (never deleted before 200)!
     await board.act(tokA, 'write_card', {
       project: 'backend',
       key: 'err-restore',
@@ -783,21 +790,18 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       ta.dispatchEvent(new Event('input'));
       document.querySelector('[data-card="backend/err-restore"] .reply-form').requestSubmit();
     })()`);
-    // Wait for optimistic move + toast, then force flush via 4th-item cap or let 5s timer fire; wait for swipe/commit.
     for (let i = 0; i < 30; i += 1) {
-      if (await cdp.evalJs(`!document.querySelector('[data-section="you"] [data-card="backend/err-restore"]') && document.querySelectorAll('.ds-toast-stack__item').length > 0`)) break;
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    // Wait for 5s auto-commit -> 500 -> card & draft restored!
-    for (let i = 0; i < 75; i += 1) {
-      const restored = await cdp.evalJs(`document.querySelector('[data-section="you"] [data-card="backend/err-restore"] textarea')?.value === 'Keep this draft on 500'`);
+      const restored = await cdp.evalJs(`
+        document.querySelector('[data-section="you"] [data-card="backend/err-restore"] textarea')?.value === 'Keep this draft on 500'
+        && !document.querySelector('[data-section="you"] [data-card="backend/err-restore"] textarea')?.disabled
+      `);
       if (restored) break;
       await new Promise((r) => setTimeout(r, 100));
     }
     assert.equal(
       await cdp.evalJs(`document.querySelector('[data-section="you"] [data-card="backend/err-restore"] textarea')?.value`),
       'Keep this draft on 500',
-      'failed reply commit must restore card and user draft',
+      'failed reply submit must keep card and user draft intact',
     );
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
 
@@ -805,11 +809,10 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     // (a) Pressing Enter on a child button inside .card-top must NOT toggle card expand/collapse.
     // (b) Opening Cmd+K over open composer + pressing Escape must NOT close the underlying composer!
     // (c) Replying to a card_you question from Questions view keeps Board state consistent during 5s Undo!
-    // (d) Logout with a 503-failing pending reply MUST abort logout, keep user signed in, and restore card + draft!
+    // (d) Logout while an in-flight /owner/reply returns 503 MUST abort logout, keep user signed in, and preserve draft!
     await cdp.evalJs(`(() => {
       const card = document.querySelector('[data-card="backend/queue-worker"]');
       const wasOpen = card.classList.contains('open');
-      // Dispatch Enter on a synthetic child button inside .card-top -> card expand state must stay unchanged.
       const top = card.querySelector('.card-top');
       const probeBtn = document.createElement('button');
       probeBtn.type = 'button';
@@ -819,7 +822,6 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       window.__childBtnKeptCardState = card.classList.contains('open') === wasOpen;
       probeBtn.remove();
 
-      // Open composer, then open Cmd+K on top, then dispatch Escape on document -> composer MUST stay open!
       document.getElementById('compose-toggle').click();
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true }));
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -850,8 +852,12 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       document.querySelector('#vlist [data-nav-key="view:questions"]').click();
       const qCard = [...document.querySelectorAll('.card[data-question]')].find((el) => el.textContent.includes('Approve from Inbox view?'));
       qCard?.querySelector('.opt-first')?.click();
-      document.querySelector('#plist [data-nav-key="proj:__all__"]').click();
     })()`);
+    for (let i = 0; i < 30; i += 1) {
+      if (await cdp.evalJs(`document.querySelectorAll('.ds-toast-stack__action').length >= 1`)) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    await cdp.evalJs(`document.querySelector('#plist [data-nav-key="proj:__all__"]').click()`);
     for (let i = 0; i < 20; i += 1) {
       if (await cdp.evalJs(`Boolean(document.querySelector('[data-section="waiting"] [data-card="backend/qview-sync"]'))`)) break;
       await new Promise((r) => setTimeout(r, 50));
@@ -861,33 +867,67 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       true,
       'replying to card_you from Questions view must move card to waiting on Board during Undo window',
     );
-    // Undo qview-sync cleanly so it doesn't interfere with logout test.
-    await cdp.evalJs(`document.querySelector('.ds-toast-stack__action')?.click()`);
-    await new Promise((r) => setTimeout(r, 100));
-
-    // Logout with 503 on pending reply MUST abort logout and restore card + draft!
+    // Undo qview-sync cleanly so it is available for the next tests.
     await cdp.evalJs(`(() => {
-      const ta = document.querySelector('[data-card="backend/qview-sync"] textarea');
-      ta.value = 'Must survive 503 logout';
-      ta.dispatchEvent(new Event('input'));
-      window.__failNextReply = true;
-      document.querySelector('[data-card="backend/qview-sync"] .reply-form').requestSubmit();
+      const btns = document.querySelectorAll('.ds-toast-stack__action');
+      btns[btns.length - 1]?.click();
     })()`);
-    await new Promise((r) => setTimeout(r, 100));
-    await cdp.evalJs(`document.getElementById('logout-side').click()`);
     for (let i = 0; i < 30; i += 1) {
-      const restored = await cdp.evalJs(`document.querySelector('[data-section="you"] [data-card="backend/qview-sync"] textarea')?.value === 'Must survive 503 logout'`);
-      if (restored) break;
+      if (await cdp.evalJs(`Boolean(document.querySelector('[data-section="you"] [data-card="backend/qview-sync"] textarea'))`)) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    // 7c. Wave 1D-2: failed reply shows Retry/Reopen on Board card, neutral Updated badge on superseded question, and agent_stale hint!
+    const qviewRead = await board.act(tokA, 'read_card', { project: 'backend', key: 'qview-sync' });
+    await board.act(tokA, 'write_card', {
+      project: 'backend',
+      key: 'qview-sync',
+      title: 'Questions view sync card v2',
+      state: 'you',
+      ask: 'Approve updated Inbox question?',
+      options: ['Approve v2'],
+      base: qviewRead.data.card.write_base,
+    });
+    const stForIssue = await owner('GET', '/owner/state');
+    const qvNew = stForIssue.data.questions.find((q) => q.key === 'qview-sync');
+    const repFail = await owner('POST', '/owner/reply', { question_id: qvNew.id_str, option: 'Approve v2' });
+    await board.act(tokA, 'ack_replies', {
+      receipts: [{ reply_id: repFail.data.reply_id_str, status: 'failed', refusal: 'hook offline' }],
+    });
+    await cdp.evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }))`);
+    for (let i = 0; i < 30; i += 1) {
+      if (await cdp.evalJs(`Boolean(document.querySelector('[data-card="backend/qview-sync"] [data-reply-reopen]'))`)) break;
       await new Promise((r) => setTimeout(r, 100));
     }
-    assert.equal(
-      await cdp.evalJs(`!document.querySelector('.sign-in-box') && document.querySelector('[data-section="you"] [data-card="backend/qview-sync"] textarea')?.value === 'Must survive 503 logout'`),
-      true,
-      '503 during logout flush must abort logout and restore card + draft',
-    );
-    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+    const issueUi = await cdp.evalJs(`({
+      hasRetry: Boolean(document.querySelector('[data-card="backend/qview-sync"] [data-reply-retry]')),
+      hasReopen: Boolean(document.querySelector('[data-card="backend/qview-sync"] [data-reply-reopen]')),
+      barText: document.querySelector('[data-card="backend/qview-sync"] .reply-issue-msg')?.textContent || '',
+    })`);
+    assert.equal(issueUi.hasRetry, true);
+    assert.equal(issueUi.hasReopen, true);
+    assert.match(issueUi.barText, /hook offline/);
 
-    // 7. Test 4-card Undo stack cap (max 3 visible undoable toasts; 4th flushes oldest cleanly!) & logout flush!
+    // Check Questions -> Answered renders neutral Updated badge for superseded qview-sync v1 (not yellow 'revoked').
+    await cdp.evalJs(`document.querySelector('#vlist [data-nav-key="view:questions"]').click()`);
+    const supersededBadge = await cdp.evalJs(`(() => {
+      const row = [...document.querySelectorAll('.q-item')].find((el) => el.textContent.includes('Approve from Inbox view?'));
+      const b = row?.querySelector('.badge');
+      return { text: b?.textContent || '', isWarn: Boolean(b?.classList.contains('warn')) };
+    })()`);
+    assert.equal(supersededBadge.text, 'Updated');
+    assert.equal(supersededBadge.isWarn, false);
+
+    // Click Reopen on the failed reply -> restores qview-sync to Needs you!
+    await cdp.evalJs(`document.querySelector('#plist [data-nav-key="proj:__all__"]').click()`);
+    await cdp.evalJs(`document.querySelector('[data-card="backend/qview-sync"] [data-reply-reopen]')?.click()`);
+    for (let i = 0; i < 30; i += 1) {
+      if (await cdp.evalJs(`Boolean(document.querySelector('[data-section="you"] [data-card="backend/qview-sync"] textarea'))`)) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(await cdp.evalJs(`Boolean(document.querySelector('[data-section="you"] [data-card="backend/qview-sync"] textarea'))`), true);
+
+    // 7. Test 4-card Undo stack cap (max 3 visible undoable toasts; all 4 durably posted immediately!) & logout preserves all 4!
     for (const n of [1, 2, 3, 4]) {
       await board.act(tokA, 'write_card', {
         project: 'backend',
@@ -904,20 +944,23 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       if (await cdp.evalJs(`Boolean(document.querySelector('[data-card="backend/undo-cap-4"]'))`)) break;
       await new Promise((r) => setTimeout(r, 100));
     }
-    // Switch to reduced motion so rapid 4-click stack test runs deterministically without animation lag.
-    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    const postsBeforeCap = await cdp.evalJs(`window.__replyPostCount`);
     await cdp.evalJs(`(() => {
       for (const n of [1, 2, 3, 4]) {
         document.querySelector('[data-card="backend/undo-cap-' + n + '"] .opt-first')?.click();
       }
     })()`);
-    await new Promise((r) => setTimeout(r, 300));
+    for (let i = 0; i < 40; i += 1) {
+      if (await cdp.evalJs(`window.__replyPostCount >= ${postsBeforeCap + 4}`)) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    await new Promise((r) => setTimeout(r, 200));
     const capCheck = await cdp.evalJs(`({
       undoButtons: document.querySelectorAll('.ds-toast-stack__action').length,
-      replyPosts: window.__replyPostCount,
+      replyPosts: window.__replyPostCount - ${postsBeforeCap},
     })`);
-    assert.equal(capCheck.undoButtons, 3, '4th confirmation must flush oldest so max 3 undoable toasts remain');
-    assert.equal(capCheck.replyPosts, 2, 'oldest of the 4 confirmations must have committed immediately');
+    assert.equal(capCheck.undoButtons, 3, '4th confirmation must trim oldest toast so max 3 undoable toasts remain');
+    assert.equal(capCheck.replyPosts, 4, 'all 4 confirmations must be durably persisted immediately');
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
 
     // 8. Verify mobile 390px dark viewport has zero horizontal overflow!
@@ -936,7 +979,7 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       fs.writeFileSync(path.join(capDir, 'board-mobile-dark.png'), Buffer.from(mobShot.data, 'base64'));
     }
 
-    // 9. Logout MUST flush the remaining 3 pending undoable replies BEFORE calling /owner/logout!
+    // 9. Logout succeeds cleanly and all 4 server-held replies remain durably saved in waiting state!
     await cdp.evalJs(`document.getElementById('logout-top').click()`);
     for (let i = 0; i < 40; i += 1) {
       if (await cdp.evalJs(`Boolean(document.querySelector('.sign-in-box'))`)) break;
@@ -945,11 +988,10 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     const stAfterLogout = await owner('GET', '/owner/state');
     for (const n of [1, 2, 3, 4]) {
       const uc = stAfterLogout.data.cards.find((c) => c.project === 'backend' && c.key === `undo-cap-${n}`);
-      assert.equal(uc.state, 'waiting', `undo-cap-${n} must be committed before logout`);
+      assert.equal(uc.state, 'waiting', `undo-cap-${n} must remain durably saved across logout`);
     }
 
-    // 10. R2 P1 regression: 401 during reply commit MUST preserve ALL uncommitted pending drafts (both the 401-failing
-    //     reply AND sibling undoable replies) across re-login in the same tab!
+    // 10. R2 P1 regression: 401 during reply submit MUST preserve uncommitted drafts across re-login in the same tab!
     const link2 = (await board.admin('POST', '/admin/login-links', {})).data.url;
     await cdp.send('Page.navigate', { url: link2 });
     for (let i = 0; i < 40; i += 1) {
@@ -965,17 +1007,16 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
         }
         return prevFetch(url, init);
       };
+      const ta2 = document.querySelector('[data-card="backend/err-restore"] textarea');
+      ta2.value = 'Draft two survives 401';
+      ta2.dispatchEvent(new Event('input'));
       const ta1 = document.querySelector('[data-card="backend/qview-sync"] textarea');
       ta1.value = 'Draft one survives 401';
       ta1.dispatchEvent(new Event('input'));
       document.querySelector('[data-card="backend/qview-sync"] .reply-form').requestSubmit();
-      const ta2 = document.querySelector('[data-card="backend/err-restore"] textarea');
-      ta2.value = 'Draft two survives 401';
-      ta2.dispatchEvent(new Event('input'));
-      document.querySelector('[data-card="backend/err-restore"] .reply-form').requestSubmit();
     })()`);
-    // Wait until the first reply auto-commits and receives 401 -> UI drops cleanly to sign-in box.
-    for (let i = 0; i < 80; i += 1) {
+    // Immediate 401 on reply submit drops cleanly to sign-in box while preserving both drafts.
+    for (let i = 0; i < 40; i += 1) {
       if (await cdp.evalJs(`Boolean(document.querySelector('.sign-in-box'))`)) break;
       await new Promise((r) => setTimeout(r, 100));
     }

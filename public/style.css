@@ -682,6 +682,21 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
   border-left: 3px solid var(--fill);
   padding-left: 8px;
 }
+.reply-issue-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px 10px 30px;
+  border-top: 1px dashed var(--line);
+  background: color-mix(in srgb, var(--stop) 5%, transparent);
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.reply-issue-bar[hidden] { display: none; }
+.reply-issue-msg { color: var(--stop); font-weight: var(--w-med); }
+.reply-issue-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .opt-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .opt-btn {
   min-height: 36px;

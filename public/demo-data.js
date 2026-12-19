@@ -486,6 +486,7 @@ function parseBool(raw, field) {
 
 export function createDemoStore({ latencyMs = 60 } = {}) {
   const db = buildInitialState();
+  const questionArchive = new Map();
 
   const wait = () => (latencyMs > 0 ? new Promise((r) => setTimeout(r, latencyMs)) : Promise.resolve());
 
@@ -530,6 +531,56 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
       const sortedCards = [...db.cards].sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
       const sortedQuestions = [...db.questions].sort((a, b) => a.id - b.id);
 
+      const nowMs = Date.now();
+      const STALE_AGENT_MS = 2 * 60 * 60 * 1000;
+      const latestReplyByCard = new Map();
+      for (const a of db.answered) {
+        if (a.source === 'card_you' && a.project && a.key && a.reply_id && !a.withdrawn_at) {
+          const cid = `${a.project}/${a.key}`;
+          if (!latestReplyByCard.has(cid)) latestReplyByCard.set(cid, a);
+        }
+      }
+      const mappedCards = sortedCards.map((c) => {
+        const ag = c.holder ? agById.get(c.holder) : null;
+        const lastSeenMs = ag?.last_seen_at ? Date.parse(ag.last_seen_at) : NaN;
+        const agentStale = Boolean(
+          ag && (ag.revoked_at || (c.state === 'doing' && (!Number.isFinite(lastSeenMs) || (nowMs - lastSeenMs) > STALE_AGENT_MS))),
+        );
+        let replyIssue = null;
+        let pendingUndo = null;
+        const latestR = latestReplyByCard.get(`${c.project}/${c.key}`);
+        if (c.state === 'waiting' && latestR) {
+          const holdMs = latestR.hold_until ? Date.parse(latestR.hold_until) : NaN;
+          if (!latestR.acked_at && !latestR.reply_withdrawn_at && Number.isFinite(holdMs) && holdMs > nowMs) {
+            pendingUndo = {
+              reply_id: latestR.reply_id,
+              reply_id_str: latestR.reply_id_str,
+              question_id: latestR.id,
+              question_id_str: latestR.id_str,
+              hold_until: latestR.hold_until,
+            };
+          } else if (latestR.receipt === 'failed' || latestR.receipt === 'checking' || latestR.reply_withdrawn_at) {
+            replyIssue = {
+              reply_id: latestR.reply_id,
+              reply_id_str: latestR.reply_id_str,
+              question_id: latestR.id,
+              question_id_str: latestR.id_str,
+              status: latestR.receipt || 'returned',
+              refusal: latestR.refusal ?? null,
+              agent_revoked: Boolean(latestR.agent_revoked_at),
+            };
+          }
+        }
+        return { ...c, agent_stale: agentStale, reply_issue: replyIssue, pending_undo: pendingUndo };
+      });
+      const mappedAnswered = db.answered.slice(0, 50).map((a) => {
+        const holdMs = a.hold_until ? Date.parse(a.hold_until) : NaN;
+        if (!a.acked_at && !a.reply_withdrawn_at && Number.isFinite(holdMs) && holdMs <= nowMs) {
+          return { ...a, fetched_at: a.hold_until, acked_at: a.hold_until, receipt: 'delivered' };
+        }
+        return a;
+      });
+
       return {
         status: 200,
         data: {
@@ -538,9 +589,9 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
           tz: db.tz,
           preview_origins: [],
           projects: structuredClone(sortedProjects()),
-          cards: structuredClone(sortedCards),
+          cards: structuredClone(mappedCards),
           questions: structuredClone(sortedQuestions),
-          answered: structuredClone(db.answered.slice(0, 50)),
+          answered: structuredClone(mappedAnswered),
           open_tasks: structuredClone(openTasks),
           open_tasks_total: db.open_tasks.length,
           has_more_open_tasks: hasMoreOpenTasks,
@@ -576,6 +627,13 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
       if (questionId === null) {
         return { status: 400, data: { error: 'invalid_input', message: 'question_id is required' } };
       }
+      let undoWindowMs = 0;
+      if (body?.undo_window_ms !== undefined && body?.undo_window_ms !== null) {
+        if (!Number.isInteger(body.undo_window_ms) || body.undo_window_ms < 0 || body.undo_window_ms > 15000) {
+          return { status: 400, data: { error: 'invalid_input', message: 'undo_window_ms must be an integer from 0 to 15000' } };
+        }
+        undoWindowMs = body.undo_window_ms;
+      }
       const idx = db.questions.findIndex((q) => q.id === questionId);
       if (idx < 0) {
         if (db.answered.some((a) => a.id === questionId)) {
@@ -586,13 +644,13 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
       const q = db.questions[idx];
       const ag = db.agents.find((a) => a.id === q.agent_id);
       if (!ag || ag.revoked_at) {
-        return { status: 409, data: { error: 'withdrawn', message: 'The agent was removed; nobody would read this reply' } };
+        return { status: 409, data: { error: 'agent_revoked', message: 'The agent was removed; nobody would read this reply' } };
       }
       let card = null;
       if (q.source === 'card_you') {
         card = db.cards.find((c) => c.project === q.project && c.key === q.key) ?? null;
         if (!card || card.state !== 'you' || card.holder !== q.agent_id) {
-          return { status: 409, data: { error: 'withdrawn', message: 'This card is no longer waiting on this decision' } };
+          return { status: 409, data: { error: 'question_superseded', message: 'This card is no longer waiting on this decision' } };
         }
       }
       let answer;
@@ -615,8 +673,10 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
       }
 
       db.questions.splice(idx, 1);
+      questionArchive.set(q.id, structuredClone(q));
       const replyId = ++db.nextId;
       const nowIso = new Date().toISOString();
+      const holdUntil = undoWindowMs > 0 ? new Date(Date.now() + undoWindowMs).toISOString() : null;
       db.answered.unshift({
         id: q.id,
         id_str: q.id_str,
@@ -631,15 +691,18 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
         created_at: q.created_at,
         answered_at: nowIso,
         withdrawn_at: null,
+        superseded_by: null,
+        superseded_by_str: null,
         reply_id: replyId,
         reply_id_str: String(replyId),
         reply: answer,
         reply_kind: kind,
-        fetched_at: nowIso,
-        acked_at: nowIso,
-        receipt: 'delivered',
+        fetched_at: holdUntil ? null : nowIso,
+        acked_at: holdUntil ? null : nowIso,
+        receipt: holdUntil ? null : 'delivered',
         refusal: null,
         reply_withdrawn_at: null,
+        hold_until: holdUntil,
       });
       if (card) {
         card.state = 'waiting';
@@ -655,8 +718,149 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
         agent: q.agent_id,
         kind,
         text: answer,
+        ...(holdUntil ? { hold_until: holdUntil } : {}),
       });
-      return { status: 200, data: { ok: true, reply_id: replyId, reply_id_str: String(replyId) } };
+      return { status: 200, data: { ok: true, reply_id: replyId, reply_id_str: String(replyId), hold_until: holdUntil } };
+    }
+
+    if (p === '/owner/reply/undo') {
+      const replyId = parsePosInt(body?.reply_id, { allowZero: false });
+      if (replyId === null) {
+        return { status: 400, data: { error: 'invalid_input', message: 'reply_id is required' } };
+      }
+      const idx = db.answered.findIndex((a) => a.reply_id === replyId);
+      if (idx < 0) return { status: 404, data: { error: 'not_found' } };
+      const a = db.answered[idx];
+      const holdMs = a.hold_until ? Date.parse(a.hold_until) : NaN;
+      if (a.acked_at || a.fetched_at || a.reply_withdrawn_at || !Number.isFinite(holdMs) || holdMs <= Date.now()) {
+        return { status: 409, data: { error: 'undo_expired', message: 'The undo window has expired or the reply was already delivered' } };
+      }
+      db.answered.splice(idx, 1);
+      const origQ = questionArchive.get(a.id);
+      if (origQ) {
+        db.questions.push(origQ);
+        questionArchive.delete(a.id);
+      }
+      if (a.source === 'card_you') {
+        const card = db.cards.find((c) => c.project === a.project && c.key === a.key);
+        if (card && card.state === 'waiting' && card.holder === a.agent_id) {
+          card.state = 'you';
+          card.answered_at = null;
+          card.last_answer = null;
+          card.updated_at = new Date().toISOString();
+          card.updated_by = 'owner';
+          card.version += 1;
+        }
+      }
+      recordAudit('owner', 'reply.undo', a.project, `reply:${replyId}`, {
+        question_id: a.id,
+        question_id_str: a.id_str,
+        agent: a.agent_id,
+      });
+      return {
+        status: 200,
+        data: {
+          ok: true,
+          undone: true,
+          reply_id: replyId,
+          reply_id_str: String(replyId),
+          question_id: a.id,
+          question_id_str: a.id_str,
+        },
+      };
+    }
+
+    if (p === '/owner/reply/retry') {
+      const replyId = parsePosInt(body?.reply_id, { allowZero: false });
+      if (replyId === null) {
+        return { status: 400, data: { error: 'invalid_input', message: 'reply_id is required' } };
+      }
+      const action = body?.action === undefined ? 'retry' : String(body.action);
+      if (action !== 'retry' && action !== 'reopen') {
+        return { status: 400, data: { error: 'invalid_input', message: 'action must be retry or reopen' } };
+      }
+      const idx = db.answered.findIndex((a) => a.reply_id === replyId);
+      if (idx < 0) return { status: 404, data: { error: 'not_found' } };
+      const a = db.answered[idx];
+      if (a.receipt === 'delivered') {
+        return { status: 409, data: { error: 'already_delivered', message: 'This reply was already delivered' } };
+      }
+      if (a.receipt !== 'failed' && a.receipt !== 'checking' && !a.reply_withdrawn_at) {
+        return { status: 409, data: { error: 'not_retryable', message: 'Only failed, checking, or returned replies can be retried or reopened' } };
+      }
+      const ag = db.agents.find((x) => x.id === a.agent_id);
+      if (!ag || ag.revoked_at) {
+        return { status: 409, data: { error: 'agent_revoked', message: 'The agent was removed; nobody would receive this reply' } };
+      }
+      if (a.withdrawn_at) {
+        return { status: 409, data: { error: 'question_superseded', message: 'This question was replaced or closed' } };
+      }
+      const card = a.source === 'card_you'
+        ? (db.cards.find((c) => c.project === a.project && c.key === a.key) ?? null)
+        : null;
+      if (a.source === 'card_you' && (!card || card.state !== 'waiting' || card.holder !== a.agent_id)) {
+        return { status: 409, data: { error: 'card_state_changed', message: 'The card has already moved on and cannot be retried or reopened' } };
+      }
+      if (action === 'retry') {
+        const newId = ++db.nextId;
+        const nowIso = new Date().toISOString();
+        a.reply_id = newId;
+        a.reply_id_str = String(newId);
+        a.fetched_at = nowIso;
+        a.acked_at = nowIso;
+        a.receipt = 'delivered';
+        a.refusal = null;
+        a.reply_withdrawn_at = null;
+        recordAudit('owner', 'reply.retry', a.project, `reply:${newId}`, {
+          superseded_reply_id: replyId,
+          superseded_reply_id_str: String(replyId),
+          question_id: a.id,
+          question_id_str: a.id_str,
+          agent: a.agent_id,
+        });
+        return {
+          status: 200,
+          data: {
+            ok: true,
+            action: 'retry',
+            reply_id: newId,
+            reply_id_str: String(newId),
+            superseded_reply_id: replyId,
+            superseded_reply_id_str: String(replyId),
+          },
+        };
+      }
+      db.answered.splice(idx, 1);
+      const origQ = questionArchive.get(a.id) ?? {
+        id: a.id,
+        id_str: a.id_str,
+        source: a.source,
+        card_id: a.card_id,
+        agent_id: a.agent_id,
+        agent_label: a.agent_label,
+        project: a.project,
+        key: a.key,
+        body: a.body,
+        suggest: card?.suggest ?? null,
+        options: card?.options ?? null,
+        created_at: a.created_at,
+      };
+      db.questions.push(origQ);
+      questionArchive.delete(a.id);
+      if (card) {
+        card.state = 'you';
+        card.answered_at = null;
+        card.last_answer = null;
+        card.updated_at = new Date().toISOString();
+        card.updated_by = 'owner';
+        card.version += 1;
+      }
+      recordAudit('owner', 'reply.reopen', a.project, `question:${a.id_str}`, {
+        cancelled_reply_id: replyId,
+        cancelled_reply_id_str: String(replyId),
+        agent: a.agent_id,
+      });
+      return { status: 200, data: { ok: true, action: 'reopen', question_id: a.id, question_id_str: a.id_str } };
     }
 
     if (p === '/owner/seen') {
