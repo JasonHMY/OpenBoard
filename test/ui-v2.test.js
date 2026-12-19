@@ -611,28 +611,54 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     }
     assert.equal(await cdp.evalJs(`!document.querySelector('[data-section="look"] [data-card="web/dark-mode"]')`), true);
 
-    // 6. Test Decision Confirm -> immediate server POST with undo_window_ms: 5000 -> Poll isolation -> POST /owner/reply/undo -> Re-confirm!
+    // 6. Observe the real requests, including an undo response held past the optimistic render.
+    async function waitForUi(condition, description) {
+      for (let i = 0; i < 80; i += 1) {
+        if (await cdp.evalJs(`Boolean(${condition})`)) return;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert.fail(`Timed out waiting for ${description}`);
+    }
+
+    async function waitForUndo(key, count, control) {
+      // The option can appear before undo completes. Card actions stay disabled until refresh.
+      const card = `[data-section="you"] [data-card="backend/${key}"]`;
+      await waitForUi(`window.__undoStatuses[${count - 1}] === 200
+        && document.querySelector('${card} [data-card-close]:enabled')
+        && document.querySelector('${card} ${control}:enabled')`, `${key} ready after undo`);
+      assert.equal(await cdp.evalJs('window.__undoStatuses.length'), count);
+      assert.equal(await cdp.evalJs(`window.__undoStatuses[${count - 1}]`), 200);
+    }
+
     await cdp.evalJs(`(() => {
       window.__replyPostCount = 0;
-      window.__replyUndoCount = 0;
+      window.__replyStatuses = [];
+      window.__undoStatuses = [];
       window.__lastReplyPayload = null;
+      const firstUndo = new Promise(resolve => { window.__releaseUndo = resolve; });
       const prevFetch = window.fetch.bind(window);
       window.fetch = async (url, init) => {
         if (String(url) === '/owner/reply') {
-          window.__replyPostCount += 1;
+          const index = window.__replyPostCount++;
           try { window.__lastReplyPayload = JSON.parse(init?.body || '{}'); } catch {}
+          const response = await prevFetch(url, init);
+          if (index === window.__heldPostIndex) await window.__fourthReply;
+          window.__replyStatuses[index] = response.status;
+          return response;
         }
-        if (String(url) === '/owner/reply/undo') window.__replyUndoCount += 1;
+        if (String(url) === '/owner/reply/undo') {
+          const index = window.__undoStatuses.push(null) - 1;
+          const response = await prevFetch(url, init);
+          if (index === 0) await firstUndo;
+          window.__undoStatuses[index] = response.status;
+          return response;
+        }
         return prevFetch(url, init);
       };
     })()`);
     await cdp.evalJs(`document.querySelector('[data-card="backend/ship-v2"] .opt-first').click()`);
-    for (let i = 0; i < 40; i += 1) {
-      const moved = await cdp.evalJs(`Boolean(document.querySelector('[data-section="waiting"] [data-card="backend/ship-v2"]')) && Boolean(document.querySelector('.ds-toast-stack__action'))`);
-      if (moved) break;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    assert.equal(await cdp.evalJs(`Boolean(document.querySelector('[data-section="waiting"] [data-card="backend/ship-v2"]'))`), true);
+    await waitForUi(`document.querySelector('[data-section="waiting"] [data-card="backend/ship-v2"]')
+      && document.querySelector('.ds-toast-stack__action')`, 'saved decision and Undo button');
     assert.equal(await cdp.evalJs(`window.__replyPostCount`), 1, 'reply must POST immediately with server-side undo_window_ms');
     assert.equal(await cdp.evalJs(`window.__lastReplyPayload?.undo_window_ms`), 5000);
 
@@ -641,24 +667,19 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     await new Promise((r) => setTimeout(r, 250));
     assert.equal(await cdp.evalJs(`Boolean(document.querySelector('[data-section="waiting"] [data-card="backend/ship-v2"]'))`), true);
 
-    // Click Undo -> calls POST /owner/reply/undo and restores card to Needs you!
+    // The optimistic card is visible but not ready for another decision.
     await cdp.evalJs(`document.querySelector('.ds-toast-stack__action').click()`);
-    for (let i = 0; i < 30; i += 1) {
-      const back = await cdp.evalJs(`window.__replyUndoCount >= 1 && Boolean(document.querySelector('[data-section="you"] [data-card="backend/ship-v2"]'))`);
-      if (back) break;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    assert.equal(await cdp.evalJs(`Boolean(document.querySelector('[data-section="you"] [data-card="backend/ship-v2"]'))`), true);
-    assert.equal(await cdp.evalJs(`window.__replyUndoCount`), 1);
+    await waitForUi(`window.__undoStatuses.length === 1
+      && document.querySelector('[data-section="you"] [data-card="backend/ship-v2"] [data-card-close]:disabled')`,
+      'optimistic undo while the response is held');
+    await cdp.evalJs('window.__releaseUndo()');
+    await waitForUndo('ship-v2', 1, '.opt-first');
 
-    // Re-confirm option -> durably persisted on server immediately!
     await cdp.evalJs(`document.querySelector('[data-card="backend/ship-v2"] .opt-first').click()`);
-    for (let i = 0; i < 40; i += 1) {
-      const committed = await cdp.evalJs(`window.__replyPostCount >= 2 && Boolean(document.querySelector('[data-section="waiting"] [data-card="backend/ship-v2"]'))`);
-      if (committed) break;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    assert.equal(await cdp.evalJs(`window.__replyPostCount`), 2);
+    await waitForUi(`window.__replyStatuses[1] === 200
+      && document.querySelector('[data-section="waiting"] [data-card="backend/ship-v2"]')`, 'saved second decision');
+    assert.equal(await cdp.evalJs('window.__replyPostCount'), 2);
+    assert.deepEqual(await cdp.evalJs('window.__replyStatuses'), [200, 200]);
     const stAfterReply = await owner('GET', '/owner/state');
     const shipCard = stAfterReply.data.cards.find((c) => c.project === 'backend' && c.key === 'ship-v2');
     assert.equal(shipCard.state, 'waiting');
@@ -764,29 +785,14 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       const qCard = [...document.querySelectorAll('.card[data-question]')].find((el) => el.textContent.includes('Approve from Inbox view?'));
       qCard?.querySelector('.opt-first')?.click();
     })()`);
-    for (let i = 0; i < 30; i += 1) {
-      if (await cdp.evalJs(`document.querySelectorAll('.ds-toast-stack__action').length >= 1`)) break;
-      await new Promise((r) => setTimeout(r, 50));
-    }
+    const inboxUndo = `[...document.querySelectorAll('.ds-toast-stack__item')]
+      .find(item => item.textContent.includes('Approve Inbox'))?.querySelector('.ds-toast-stack__action')`;
+    await waitForUi(inboxUndo, 'Inbox reply Undo button');
     await cdp.evalJs(`document.querySelector('#plist [data-nav-key="proj:__all__"]').click()`);
-    for (let i = 0; i < 20; i += 1) {
-      if (await cdp.evalJs(`Boolean(document.querySelector('[data-section="waiting"] [data-card="backend/qview-sync"]'))`)) break;
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    assert.equal(
-      await cdp.evalJs(`Boolean(document.querySelector('[data-section="waiting"] [data-card="backend/qview-sync"]'))`),
-      true,
-      'replying to card_you from Questions view must move card to waiting on Board during Undo window',
-    );
-    // Undo qview-sync cleanly so it is available for the next tests.
-    await cdp.evalJs(`(() => {
-      const btns = document.querySelectorAll('.ds-toast-stack__action');
-      btns[btns.length - 1]?.click();
-    })()`);
-    for (let i = 0; i < 30; i += 1) {
-      if (await cdp.evalJs(`Boolean(document.querySelector('[data-section="you"] [data-card="backend/qview-sync"] textarea'))`)) break;
-      await new Promise((r) => setTimeout(r, 50));
-    }
+    await waitForUi(`document.querySelector('[data-section="waiting"] [data-card="backend/qview-sync"]')`,
+      'Inbox reply in the waiting section');
+    await cdp.evalJs(`(${inboxUndo}).click()`);
+    await waitForUndo('qview-sync', 2, 'textarea');
 
     // 7c. Wave 1D-2: 409 question_superseded migrates user draft into the new question's textarea (P1-1),
     // failed reply shows Retry/Reopen on Board card AND Questions->Answered, neutral Updated badge, agent_stale hint, and 503-logout abort!
@@ -934,17 +940,27 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       if (await cdp.evalJs(`Boolean(document.querySelector('[data-card="backend/undo-cap-4"]'))`)) break;
       await new Promise((r) => setTimeout(r, 100));
     }
-    const postsBeforeCap = await cdp.evalJs(`window.__replyPostCount`);
-    await cdp.evalJs(`(() => {
+    // Send all four immediately, but let the first three render before the fourth response.
+    const postsBeforeCap = await cdp.evalJs(`(() => {
+      const before = window.__replyPostCount;
+      window.__heldPostIndex = before + 3;
+      window.__fourthReply = new Promise(resolve => { window.__releaseFourth = resolve; });
       for (const n of [1, 2, 3, 4]) {
-        document.querySelector('[data-card="backend/undo-cap-' + n + '"] .opt-first')?.click();
+        document.querySelector('[data-card="backend/undo-cap-' + n + '"] .opt-first').click();
       }
+      return before;
     })()`);
-    for (let i = 0; i < 40; i += 1) {
-      if (await cdp.evalJs(`window.__replyPostCount >= ${postsBeforeCap + 4}`)) break;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    await new Promise((r) => setTimeout(r, 200));
+    const waitingForCap = n => `document.querySelector('[data-section="waiting"] [data-card="backend/undo-cap-${n}"]')`;
+    // A background refresh can show waiting even while the browser is still missing the response.
+    const capToasts = numbers => `${JSON.stringify(numbers)}.every(n =>
+      [...document.querySelectorAll('.ds-toast-stack__msg')].some(el => el.textContent.endsWith('Yes ' + n)))`;
+    await waitForUi(`window.__replyPostCount === ${postsBeforeCap + 4}
+      && ${capToasts([1, 2, 3])}`, 'four immediate requests and three saved replies');
+    await cdp.evalJs('window.__releaseFourth()');
+    await waitForUi(`${[1, 2, 3, 4].map(waitingForCap).join(' && ')}
+      && ${capToasts([2, 3, 4])} && document.querySelectorAll('.ds-toast-stack__action').length === 3`,
+      'four saved replies and three Undo buttons');
+    assert.deepEqual(await cdp.evalJs(`window.__replyStatuses.slice(${postsBeforeCap})`), [200, 200, 200, 200]);
     const capCheck = await cdp.evalJs(`({
       undoButtons: document.querySelectorAll('.ds-toast-stack__action').length,
       replyPosts: window.__replyPostCount - ${postsBeforeCap},
@@ -960,17 +976,10 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     }
     assert.equal(await cdp.evalJs(`Boolean(document.querySelector('[data-card="backend/undo-cap-1"] [data-card-undo]'))`), true);
     await cdp.evalJs(`document.querySelector('[data-card="backend/undo-cap-1"] [data-card-undo]').click()`);
-    for (let i = 0; i < 30; i += 1) {
-      if (await cdp.evalJs(`Boolean(document.querySelector('[data-section="you"] [data-card="backend/undo-cap-1"]'))`)) break;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    assert.equal(await cdp.evalJs(`Boolean(document.querySelector('[data-section="you"] [data-card="backend/undo-cap-1"]'))`), true);
-    // Re-confirm undo-cap-1 so all 4 are waiting for logout check below.
-    await cdp.evalJs(`document.querySelector('[data-card="backend/undo-cap-1"] .opt-first')?.click()`);
-    for (let i = 0; i < 30; i += 1) {
-      if (await cdp.evalJs(`Boolean(document.querySelector('[data-section="waiting"] [data-card="backend/undo-cap-1"]'))`)) break;
-      await new Promise((r) => setTimeout(r, 100));
-    }
+    await waitForUndo('undo-cap-1', 3, '.opt-first');
+    await cdp.evalJs(`document.querySelector('[data-card="backend/undo-cap-1"] .opt-first').click()`);
+    await waitForUi(`window.__replyStatuses[${postsBeforeCap + 4}] === 200 && ${waitingForCap(1)}`,
+      'first trimmed reply saved again before logout');
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
 
     // 8. Verify mobile 390px dark viewport has zero horizontal overflow!
