@@ -10,7 +10,8 @@ import { createRichBodyRenderer, hydrateInteractiveBlocks, hydrateMeters } from 
 
 const APP_VERSION = document.querySelector('meta[name="ob-app-version"]')?.content;
 const cardUiState = new Map();
-const IS_DEMO = location.pathname === '/demo';
+const STATIC_DEMO = document.querySelector('meta[name="openboard-static-demo"]')?.content === '1';
+const IS_DEMO = STATIC_DEMO || location.pathname === '/demo';
 const DEMO_PREVIEW_PATH = '/demo-preview.html';
 const ALL_PROJECT = '__all__';
 const THEMES = ['auto', 'light', 'dark'];
@@ -172,6 +173,11 @@ function showStatusError(msg, opts) {
 const flowRegistry = new WeakMap();
 function setFlowCount(host, value) {
   const num = Number(value) || 0;
+  // Static exports cannot authorize NumberFlow's shadow stylesheet.
+  if (!CSP_NONCE) {
+    host.textContent = String(num);
+    return;
+  }
   const locales = currentLocale();
   const existing = flowRegistry.get(host);
   if (existing && existing.el?.isConnected && host.contains(existing.el)) {
@@ -1375,7 +1381,7 @@ function render({ animateFlip = false } = {}) {
   if (!d) {
     teardownBoardRegistry();
     main.replaceChildren(h('div', { class: 'panel sign-in-box' },
-      h('img', { src: '/icon.svg', alt: '', width: 48, height: 48 }),
+      h('img', { src: STATIC_DEMO ? './icon.svg' : '/icon.svg', alt: '', width: 48, height: 48 }),
       h('h2', { text: t('signInTitle') }),
       ui.error ? h('p', { class: 'error-text', text: ui.error }) : null,
       h('p', { class: 'muted', text: t('signInBody') }),
@@ -1557,7 +1563,8 @@ function resolvePreviewTarget(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return null;
   const trimmed = raw.trim();
   if (IS_DEMO) {
-    if (trimmed === DEMO_PREVIEW_PATH) return { href: DEMO_PREVIEW_PATH, allowDrawer: true };
+    const href = STATIC_DEMO ? '.' + DEMO_PREVIEW_PATH : DEMO_PREVIEW_PATH;
+    if (trimmed === DEMO_PREVIEW_PATH || trimmed === href) return { href, allowDrawer: true };
     const u = parseHttpsPreviewUrl(trimmed);
     return u ? { href: u.toString(), allowDrawer: false } : null;
   }

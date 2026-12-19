@@ -257,3 +257,32 @@ export const leaveAgent = (pool, id) => tx(pool, async (c) => {
   const revoked = await revokeIn(c, id, actor);
   return { revoked_at: revoked.revoked_at, ...(await releaseIn(c, id, actor)) };
 });
+
+// Owner-initiated revoke + release in one transaction; idempotent if already revoked and released.
+export const revokeAndReleaseAgent = (pool, id, actor = 'owner') => tx(pool, async (c) => {
+  let revoked;
+  try {
+    revoked = await revokeIn(c, id, actor);
+  } catch (err) {
+    if (err instanceof AgentError && err.code === 'no_agent') {
+      throw new AgentError(404, 'not_found', err.message);
+    }
+    throw err;
+  }
+  const counts = await releaseIn(c, id, actor);
+  const { rows } = await c.query(
+    'select id, label, kind, channel, route_version, route_bound_by, permissions, revoked_at, last_seen_at, created_at from agents where id = $1',
+    [id],
+  );
+  const already = revoked.already &&
+    counts.cards_handed_back === 0 &&
+    counts.withdrawn_questions === 0 &&
+    counts.replies_returned === 0 &&
+    counts.tasks_returned === 0;
+  return {
+    agent: rows[0],
+    revoked_at: revoked.revoked_at,
+    already,
+    ...counts,
+  };
+});

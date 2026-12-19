@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { ACTIONS, Rejection, Revoked, allows, hasAction, runAction } from './actions.js';
 import {
   AgentError, agentForToken, checkPermissions, createAgent, getAgent, leaveAgent, listAgents, releaseAgent, revokeAgent,
-  setManifest, touchAgent, updateAgentRoute,
+  revokeAndReleaseAgent, setManifest, touchAgent, updateAgentRoute,
 } from './agents.js';
 import { loadConfig } from './config.js';
 import { audit, createPool, getBoardInstanceId, isSqlite, migrate, tx } from './db.js';
@@ -149,6 +149,15 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     if (req.method === 'GET' && p === '/healthz') {
       await pool.query('select 1');
       return send(res, 200, { ok: true, version: VERSION });
+    }
+    if (req.method === 'GET' && (p === '/demo/' || p === '/login/')) {
+      res.writeHead(302, {
+        ...SECURITY_HEADERS,
+        ...hstsHeaders,
+        location: `${p.slice(0, -1)}${url.search}`,
+        'cache-control': 'no-store',
+      });
+      return res.end();
     }
     if (req.method === 'GET' && HTML_ROUTES.has(p)) {
       const nonce = crypto.randomBytes(16).toString('base64url');
@@ -434,6 +443,10 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     if (rest === 'reply/undo' && req.method === 'POST') return send(res, 200, await ownerReplyUndo(await readJson(req)));
     if (rest === 'reply/retry' && req.method === 'POST') return send(res, 200, await ownerReplyRetry(await readJson(req)));
     if (rest === 'seen' && req.method === 'POST') return send(res, 200, await ownerSeen(await readJson(req)));
+    if (rest === 'card/close' && req.method === 'POST') return send(res, 200, await ownerCardClose(await readJson(req)));
+    if (rest === 'card/snooze' && req.method === 'POST') return send(res, 200, await ownerCardSnooze(await readJson(req)));
+    if (rest === 'agents/revoke' && req.method === 'POST') return send(res, 200, await ownerAgentRevoke(await readJson(req)));
+    if (rest === 'invites' && req.method === 'POST') return send(res, 201, await ownerCreateInvite(await readJson(req)));
     if (rest === 'task' && req.method === 'POST') return send(res, 200, await ownerTask(await readJson(req)));
     if (rest === 'task/withdraw' && req.method === 'POST') return send(res, 200, await ownerTaskWithdraw(await readJson(req)));
     if (rest === 'task/retry' && req.method === 'POST') return send(res, 200, await ownerTaskRetry(await readJson(req)));
@@ -931,6 +944,257 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       await audit(c, { actor: 'owner', action: 'card.seen', project, target: key });
       return { ok: true, seen_at: updated.rows[0].seen_at };
     });
+  }
+
+  function parseOwnerCardTarget(body) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new HttpError(400, { error: 'invalid_input', message: 'request body must be a JSON object' });
+    }
+    const project = typeof body.project === 'string' ? body.project.trim() : '';
+    const key = typeof body.key === 'string' ? body.key.trim() : '';
+    if (!project || project.includes('\u0000') || !key || key.includes('\u0000')) {
+      throw new HttpError(400, { error: 'invalid_input', message: 'project and key are required' });
+    }
+    let version = null;
+    if (body.version !== undefined && body.version !== null) {
+      if (!Number.isInteger(body.version) || body.version < 1) {
+        throw new HttpError(400, { error: 'invalid_input', message: 'version must be a positive integer' });
+      }
+      version = body.version;
+    }
+    return { project, key, version };
+  }
+
+  function parseFutureIsoOrNull(raw) {
+    if (raw === null) return null;
+    if (typeof raw !== 'string' || raw.length > 64 || raw.includes('\u0000')) {
+      throw new HttpError(400, { error: 'invalid_input', message: 'due_at must be null or a future ISO-8601 timestamp' });
+    }
+    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:\d{2})$/i.exec(raw);
+    if (!m) {
+      throw new HttpError(400, { error: 'invalid_input', message: 'due_at must be null or a future ISO-8601 timestamp' });
+    }
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    const hh = Number(m[4]);
+    const mm = Number(m[5]);
+    const ss = m[6] === undefined ? 0 : Number(m[6]);
+    const cal = new Date(Date.UTC(y, mo - 1, d));
+    if (cal.getUTCFullYear() !== y || cal.getUTCMonth() !== mo - 1 || cal.getUTCDate() !== d ||
+        hh > 23 || mm > 59 || ss > 59) {
+      throw new HttpError(400, { error: 'invalid_input', message: 'due_at must be a valid calendar timestamp' });
+    }
+    const ms = Date.parse(raw);
+    if (!Number.isFinite(ms) || ms <= Date.now()) {
+      throw new HttpError(400, { error: 'invalid_input', message: 'due_at must be in the future' });
+    }
+    return new Date(ms).toISOString();
+  }
+
+  async function hasPendingCardUndo(c, cardId, nowIso) {
+    const { rows } = await c.query(
+      `select 1
+       from messages r
+       join messages q on q.id = r.question_id
+       where r.kind = 'reply'
+         and r.acked_at is null
+         and r.cancelled_at is null
+         and r.withdrawn_at is null
+         and r.superseded_by is null
+         and r.hold_until is not null
+         and r.hold_until > ${tsParam(c, 2)}
+         and q.kind = 'question'
+         and q.source = 'card_you'
+         and q.card_id = cast($1 as bigint)
+       limit 1`,
+      [cardId, nowIso],
+    );
+    return rows.length > 0;
+  }
+
+  async function ownerCardClose(body) {
+    const { project, key, version: expectedVersion } = parseOwnerCardTarget(body);
+    return tx(pool, async (c) => {
+      // Strict global lock order: cards -> messages.
+      const { rows } = await c.query(
+        `select c.id, p.name as project, c.key, c.title, c.state, c.body, c.holder, c.version,
+                c.ask, c.suggest, c.options, c.steps, c.due_at, c.look, c.seen_at, c.answered_at, c.last_answer, c.preview_url,
+                c.created_at, c.updated_at, c.updated_by
+         from cards c join projects p on p.id = c.project_id
+         where p.name = $1 and c.key = $2
+         for update of c`,
+        [project, key],
+      );
+      const card = rows[0];
+      if (!card) throw new HttpError(404, { error: 'not_found' });
+      const nowIso = new Date().toISOString();
+      if (await hasPendingCardUndo(c, card.id, nowIso)) {
+        throw new HttpError(409, { error: 'pending_undo', message: 'Card has a pending owner decision in its undo window' });
+      }
+      if (expectedVersion !== null && Number(card.version) !== expectedVersion) {
+        throw new HttpError(409, { error: 'stale_version', message: 'Card was updated since you last loaded it', current_version: card.version });
+      }
+      if (card.state === 'done' && !card.look) {
+        const { id: _id, ...publicCard } = card;
+        return { ok: true, card: publicCard, unchanged: true };
+      }
+      const updatedRes = await c.query(
+        `update cards
+         set state = 'done',
+             look = $2,
+             ask = null,
+             suggest = null,
+             options = null,
+             due_at = null,
+             version = version + 1,
+             updated_at = now(),
+             updated_by = 'owner'
+         where id = cast($1 as bigint)
+         returning key, title, state, body, holder, version,
+                   ask, suggest, options, steps, due_at, look, seen_at, answered_at, last_answer, preview_url,
+                   created_at, updated_at, updated_by`,
+        [card.id, false],
+      );
+      await c.query(
+        `update messages
+         set withdrawn_at = now()
+         where card_id = cast($1 as bigint)
+           and source = 'card_you'
+           and kind = 'question'
+           and answered_at is null
+           and withdrawn_at is null`,
+        [card.id],
+      );
+      const updated = updatedRes.rows[0];
+      await audit(c, {
+        actor: 'owner',
+        action: 'card.close',
+        project,
+        target: key,
+        detail: { prev_state: card.state, version: updated.version },
+      });
+      return { ok: true, card: { project, ...updated } };
+    });
+  }
+
+  async function ownerCardSnooze(body) {
+    const { project, key, version: expectedVersion } = parseOwnerCardTarget(body);
+    if (!Object.hasOwn(body, 'due_at')) {
+      throw new HttpError(400, { error: 'invalid_input', message: 'due_at is required (null or future ISO-8601 timestamp)' });
+    }
+    const dueAt = parseFutureIsoOrNull(body.due_at);
+    const park = body.park === undefined ? false : body.park;
+    if (typeof park !== 'boolean') {
+      throw new HttpError(400, { error: 'invalid_input', message: 'park must be a boolean' });
+    }
+    return tx(pool, async (c) => {
+      // Strict global lock order: cards -> messages.
+      const { rows } = await c.query(
+        `select c.id, p.name as project, c.key, c.title, c.state, c.body, c.holder, c.version,
+                c.ask, c.suggest, c.options, c.steps, c.due_at, c.look, c.seen_at, c.answered_at, c.last_answer, c.preview_url,
+                c.created_at, c.updated_at, c.updated_by
+         from cards c join projects p on p.id = c.project_id
+         where p.name = $1 and c.key = $2
+         for update of c`,
+        [project, key],
+      );
+      const card = rows[0];
+      if (!card) throw new HttpError(404, { error: 'not_found' });
+      const nowIso = new Date().toISOString();
+      if (await hasPendingCardUndo(c, card.id, nowIso)) {
+        throw new HttpError(409, { error: 'pending_undo', message: 'Card has a pending owner decision in its undo window' });
+      }
+      if (expectedVersion !== null && Number(card.version) !== expectedVersion) {
+        throw new HttpError(409, { error: 'stale_version', message: 'Card was updated since you last loaded it', current_version: card.version });
+      }
+      if (card.state === 'done' && dueAt !== null) {
+        throw new HttpError(409, { error: 'card_done', message: 'Cannot snooze a completed card' });
+      }
+      let updatedRes;
+      if (park && card.state !== 'done') {
+        updatedRes = await c.query(
+          `update cards
+           set state = 'waiting',
+               ask = null,
+               suggest = null,
+               options = null,
+               due_at = ${tsParam(c, 2)},
+               version = version + 1,
+               updated_at = now(),
+               updated_by = 'owner'
+           where id = cast($1 as bigint)
+           returning key, title, state, body, holder, version,
+                     ask, suggest, options, steps, due_at, look, seen_at, answered_at, last_answer, preview_url,
+                     created_at, updated_at, updated_by`,
+          [card.id, dueAt],
+        );
+        await c.query(
+          `update messages
+           set withdrawn_at = now()
+           where card_id = cast($1 as bigint)
+             and source = 'card_you'
+             and kind = 'question'
+             and answered_at is null
+             and withdrawn_at is null`,
+          [card.id],
+        );
+      } else {
+        updatedRes = await c.query(
+          `update cards
+           set due_at = ${tsParam(c, 2)},
+               version = version + 1,
+               updated_at = now(),
+               updated_by = 'owner'
+           where id = cast($1 as bigint)
+           returning key, title, state, body, holder, version,
+                     ask, suggest, options, steps, due_at, look, seen_at, answered_at, last_answer, preview_url,
+                     created_at, updated_at, updated_by`,
+          [card.id, dueAt],
+        );
+      }
+      const updated = updatedRes.rows[0];
+      await audit(c, {
+        actor: 'owner',
+        action: 'card.snooze',
+        project,
+        target: key,
+        detail: { due_at: dueAt, park, version: updated.version },
+      });
+      return { ok: true, card: { project, ...updated } };
+    });
+  }
+
+  async function ownerAgentRevoke(body) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new HttpError(400, { error: 'invalid_input', message: 'request body must be a JSON object' });
+    }
+    if (typeof body.id !== 'string' || !body.id.trim() || body.id.includes('\u0000')) {
+      throw new HttpError(400, { error: 'invalid_input', message: 'id is required' });
+    }
+    const out = await revokeAndReleaseAgent(pool, body.id.trim(), 'owner');
+    return { ok: true, ...out };
+  }
+
+  async function ownerCreateInvite(body) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new HttpError(400, { error: 'invalid_input', message: 'request body must be a JSON object' });
+    }
+    const minutes = body.minutes === undefined ? 60 : body.minutes;
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 7 * 24 * 60) {
+      throw new HttpError(400, { error: 'invalid_input', message: 'minutes must be an integer from 1 to 10080' });
+    }
+    const rawPerms = body.permissions ?? { v: 1, projects: '*', actions: '*' };
+    if (containsBoardSecret(JSON.stringify(rawPerms ?? null), config.adminKey)) {
+      throw new HttpError(422, { error: 'credential_blocked', message: 'permissions must not hold board secrets' });
+    }
+    const perms = checkPermissions(rawPerms);
+    if (containsBoardSecret(JSON.stringify(perms), config.adminKey)) {
+      throw new HttpError(422, { error: 'credential_blocked', message: 'permissions must not hold board secrets' });
+    }
+    const code = await createInvite(pool, { permissions: perms, minutes }, 'owner');
+    const expires_at = new Date(Date.now() + minutes * 60_000).toISOString();
+    return { ok: true, code, expires_at, minutes, permissions: perms };
   }
 
   async function ownerTask(body) {
