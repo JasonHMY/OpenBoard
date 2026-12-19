@@ -194,7 +194,7 @@ describe('Login-free interactive Demo mode (/demo)', () => {
     // 3. Task creation, recipient validation, ascending tasks_after pagination, retry & withdraw.
     assert.equal((await store.handle('/owner/task', { project: 'api-server', agent_id: 'missing', text: 'x' })).status, 404);
     assert.equal((await store.handle('/owner/task', { project: 'cli-tools', agent_id: 'legacy-bot', text: 'x' })).status, 409);
-    assert.equal((await store.handle('/owner/task', { project: 'web-app', agent_id: 'openbot-ops', text: 'x' })).status, 403);
+    assert.equal((await store.handle('/owner/task', { project: 'web-app', agent_id: 'cursor-ops', text: 'x' })).status, 403);
     assert.equal((await store.handle('/owner/task', { project: 'api-server', text: 'ambiguous' })).status, 409);
 
     const t1 = await store.handle('/owner/task', { project: 'web-app', agent_id: 'codex-worker', text: 'Task A' });
@@ -219,7 +219,7 @@ describe('Login-free interactive Demo mode (/demo)', () => {
 
     // Retry rejects revoked/unauthorized/unknown recipients without mutating original task.
     assert.equal((await store.handle('/owner/task/retry', { task_id: t1.data.task_id_str, agent_id: 'legacy-bot' })).status, 409);
-    assert.equal((await store.handle('/owner/task/retry', { task_id: t1.data.task_id_str, agent_id: 'openbot-ops' })).status, 403);
+    assert.equal((await store.handle('/owner/task/retry', { task_id: t1.data.task_id_str, agent_id: 'cursor-ops' })).status, 403);
     assert.equal((await store.handle('/owner/task/retry', { task_id: t1.data.task_id_str, agent_id: 'ghost' })).status, 404);
     const retryOk = await store.handle('/owner/task/retry', { task_id: t1.data.task_id_str, agent_id: 'claude-code' });
     assert.equal(retryOk.status, 200);

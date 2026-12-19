@@ -71,7 +71,7 @@ function buildInitialAudit() {
   const actions = [
     ['agent:claude-code', 'write_card', 'api-server', 'oauth-rollout', { state: 'you', version: 4 }],
     ['agent:codex-worker', 'write_card', 'web-app', 'release-report', { state: 'done', look: true, version: 3 }],
-    ['agent:openbot-ops', 'write_card', 'infra-ops', 'canary-check', { state: 'stopped', version: 2 }],
+    ['agent:cursor-ops', 'write_card', 'infra-ops', 'canary-check', { state: 'stopped', version: 2 }],
     ['agent:claude-code', 'write_card', 'api-server', 'queue-retries', { state: 'doing', version: 5 }],
     ['owner', 'reply.send', 'web-app', 'dark-contrast', { option: 'Ship v2 tokens' }],
     ['agent:codex-worker', 'ack_replies', 'web-app', 'dark-contrast', { receipt: 'delivered' }],
@@ -124,12 +124,21 @@ function buildInitialState() {
         revoked_at: null,
       },
       {
-        id: 'openbot-ops',
-        label: 'OpenBot',
-        kind: 'openbot',
+        id: 'cursor-ops',
+        label: 'Cursor',
+        kind: 'cursor',
         channel: 'pull',
         permissions: { v: 1, projects: ['infra-ops', 'api-server'], actions: ['read_card', 'write_card', 'ask_owner', 'fetch_replies', 'ack_replies'] },
         last_seen_at: isoOffset(4),
+        revoked_at: null,
+      },
+      {
+        id: 'gemini-cli',
+        label: 'Gemini CLI',
+        kind: 'gemini-cli',
+        channel: 'pull',
+        permissions: { v: 1, projects: ['cli-tools', 'infra-ops'], actions: ['read_card', 'write_card', 'ask_owner', 'fetch_replies', 'ack_replies'] },
+        last_seen_at: isoOffset(5),
         revoked_at: null,
       },
       {
@@ -152,12 +161,17 @@ function buildInitialState() {
         version: 4,
         body: [
           'Dual-signing soak test passed across staging with zero invalidations.',
+          'Metrics: Soak pass rate = 99.98% (+0.12% positive) | Replay errors = 0 (clean positive) | Rollback = 15s (instant accent)',
+          'Diff: Signing key config',
+          '| Field | Before | After |',
+          '| --- | --- | --- |',
+          '| Key algorithm | RSA-256 | Ed25519 |',
+          '| Rotation window | manual | dual-sign 24h |',
+          '| Session TTL | 7d | 7d |',
           'Progress: 4/5 rollout gates complete',
-          '| Check | Result |',
-          '| --- | --- |',
-          '| Token replay guard | [done] verified |',
-          '| Mobile session refresh | [done] 99.98% ok |',
-          '| Production switch | [needs you] awaiting window |',
+          'Details: Staging verification checklist',
+          '- Verified token replay guard across 12,000 synthetic refreshes',
+          '- Confirmed instant rollback switch under 15 seconds in staging',
         ].join('\n'),
         ask: 'Switch production signing keys at 14:00 today or hold for Monday morning?',
         suggest: 'Approve 14:00 window (low traffic, instant rollback ready)',
@@ -179,7 +193,12 @@ function buildInitialState() {
         state: 'you',
         holder: 'codex-worker',
         version: 2,
-        body: 'All 126 SQLite and PostgreSQL parity tests passed with clean tarball manifest.',
+        body: [
+          'All 150 SQLite and PostgreSQL parity tests passed with clean tarball manifest.',
+          'Options: Release rollout plan',
+          '- Tag v0.2.0-rc.1 [Recommended] | Run 24h smoke check before stable tag | + Catch packaging edge cases early | - Adds 1 day before latest tag | Impact: Zero breaking risk for existing users',
+          '- Publish v0.2.0 now | Ship directly to npm latest today | + Immediate access to new features | - Rollback requires a patch release | Impact: All new installs pick up v0.2.0 immediately',
+        ].join('\n'),
         ask: 'Publish openboard-ai v0.2.0 now or keep as release candidate?',
         suggest: 'Tag v0.2.0-rc.1 first for 24h smoke testing',
         options: ['Tag v0.2.0-rc.1', 'Publish v0.2.0 now'],
@@ -219,7 +238,7 @@ function buildInitialState() {
         key: 'canary-check',
         title: 'Canary health probe timeout on EU edge node',
         state: 'stopped',
-        holder: 'openbot-ops',
+        holder: 'cursor-ops',
         version: 2,
         body: 'Waiting for upstream TLS certificate rotation to propagate on edge-eu-2.',
         ask: null,
@@ -237,7 +256,7 @@ function buildInitialState() {
         last_answer: null,
         preview_url: null,
         updated_at: isoOffset(25),
-        updated_by: 'agent:openbot-ops',
+        updated_by: 'agent:cursor-ops',
       },
       {
         project: 'api-server',
@@ -293,7 +312,7 @@ function buildInitialState() {
         key: 'preset-audit',
         title: 'Verify zero-write detect matrix across Linux containers',
         state: 'queued',
-        holder: 'codex-worker',
+        holder: 'gemini-cli',
         version: 1,
         body: 'Queued behind sqlite-vacuum completion.',
         ask: null,
@@ -307,7 +326,7 @@ function buildInitialState() {
         last_answer: null,
         preview_url: null,
         updated_at: isoOffset(44),
-        updated_by: 'agent:codex-worker',
+        updated_by: 'agent:gemini-cli',
       },
       {
         project: 'web-app',
@@ -484,9 +503,64 @@ function parseBool(raw, field) {
   return { ok: true, value: raw };
 }
 
+function parseCardTarget(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, status: 400, data: { error: 'invalid_input', message: 'request body must be a JSON object' } };
+  }
+  const project = typeof body.project === 'string' ? body.project.trim() : '';
+  const key = typeof body.key === 'string' ? body.key.trim() : '';
+  if (!project || project.includes('\u0000') || !key || key.includes('\u0000')) {
+    return { ok: false, status: 400, data: { error: 'invalid_input', message: 'project and key are required' } };
+  }
+  let version = null;
+  if (body.version !== undefined && body.version !== null) {
+    if (!Number.isInteger(body.version) || body.version < 1) {
+      return { ok: false, status: 400, data: { error: 'invalid_input', message: 'version must be a positive integer' } };
+    }
+    version = body.version;
+  }
+  return { ok: true, project, key, version };
+}
+
+function parseFutureIsoOrNull(raw) {
+  if (raw === null) return { ok: true, value: null };
+  if (typeof raw !== 'string' || raw.length > 64 || raw.includes('\u0000')) {
+    return { ok: false, status: 400, data: { error: 'invalid_input', message: 'due_at must be null or a future ISO-8601 timestamp' } };
+  }
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:\d{2})$/i.exec(raw);
+  if (!m) {
+    return { ok: false, status: 400, data: { error: 'invalid_input', message: 'due_at must be null or a future ISO-8601 timestamp' } };
+  }
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const hh = Number(m[4]);
+  const mm = Number(m[5]);
+  const ss = m[6] === undefined ? 0 : Number(m[6]);
+  const cal = new Date(Date.UTC(y, mo - 1, d));
+  if (cal.getUTCFullYear() !== y || cal.getUTCMonth() !== mo - 1 || cal.getUTCDate() !== d ||
+      hh > 23 || mm > 59 || ss > 59) {
+    return { ok: false, status: 400, data: { error: 'invalid_input', message: 'due_at must be a valid calendar timestamp' } };
+  }
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms) || ms <= Date.now()) {
+    return { ok: false, status: 400, data: { error: 'invalid_input', message: 'due_at must be in the future' } };
+  }
+  return { ok: true, value: new Date(ms).toISOString() };
+}
+
+function checkDemoPermissions(p) {
+  const list = (v) => v === '*' || (Array.isArray(v) && v.every((x) => typeof x === 'string' && x.length <= 80));
+  if (!p || typeof p !== 'object' || p.v !== 1 || !list(p.projects) || !list(p.actions)) {
+    return { ok: false, status: 400, data: { error: 'invalid_permissions', message: 'permissions must be {"v":1,"projects":"*"|[...],"actions":"*"|[...]}' } };
+  }
+  return { ok: true, value: { v: 1, projects: p.projects, actions: p.actions } };
+}
+
 export function createDemoStore({ latencyMs = 60 } = {}) {
   const db = buildInitialState();
   const questionArchive = new Map();
+  let inviteSeq = 0;
 
   const wait = () => (latencyMs > 0 ? new Promise((r) => setTimeout(r, latencyMs)) : Promise.resolve());
 
@@ -877,6 +951,272 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
       if (!card.seen_at) card.seen_at = new Date().toISOString();
       recordAudit('owner', 'card.seen', project, key, {});
       return { status: 200, data: { ok: true, seen_at: card.seen_at } };
+    }
+
+    if (p === '/owner/card/close') {
+      const target = parseCardTarget(body);
+      if (!target.ok) return { status: target.status, data: target.data };
+      const { project, key, version: expectedVersion } = target;
+      const card = db.cards.find((c) => c.project === project && c.key === key);
+      if (!card) return { status: 404, data: { error: 'not_found' } };
+      const nowMs = Date.now();
+      const hasPendingUndo = db.answered.some((a) => (
+        a.source === 'card_you' &&
+        a.project === project &&
+        a.key === key &&
+        !a.acked_at &&
+        !a.reply_withdrawn_at &&
+        a.hold_until &&
+        Date.parse(a.hold_until) > nowMs
+      ));
+      if (hasPendingUndo) {
+        return { status: 409, data: { error: 'pending_undo', message: 'Card has a pending owner decision in its undo window' } };
+      }
+      if (expectedVersion !== null && Number(card.version) !== expectedVersion) {
+        return { status: 409, data: { error: 'stale_version', message: 'Card was updated since you last loaded it', current_version: card.version } };
+      }
+      if (card.state === 'done' && !card.look) {
+        return { status: 200, data: { ok: true, card: structuredClone(card), unchanged: true } };
+      }
+      const nowIso = new Date().toISOString();
+      const prevState = card.state;
+      card.state = 'done';
+      card.look = false;
+      card.ask = null;
+      card.suggest = null;
+      card.options = null;
+      card.due_at = null;
+      card.version += 1;
+      card.updated_at = nowIso;
+      card.updated_by = 'owner';
+      for (let i = db.questions.length - 1; i >= 0; i -= 1) {
+        const q = db.questions[i];
+        if (q.source === 'card_you' && q.project === project && q.key === key) {
+          db.questions.splice(i, 1);
+          const ag = db.agents.find((a) => a.id === q.agent_id);
+          db.answered.unshift({
+            ...q,
+            agent_revoked_at: ag?.revoked_at ?? null,
+            answered_at: null,
+            withdrawn_at: nowIso,
+            superseded_by: null,
+            superseded_by_str: null,
+            reply_id: null,
+            reply_id_str: null,
+            reply: null,
+            reply_kind: null,
+            fetched_at: null,
+            acked_at: null,
+            receipt: null,
+            refusal: null,
+            reply_withdrawn_at: null,
+            hold_until: null,
+          });
+        }
+      }
+      recordAudit('owner', 'card.close', project, key, { prev_state: prevState, version: card.version });
+      return { status: 200, data: { ok: true, card: structuredClone(card) } };
+    }
+
+    if (p === '/owner/card/snooze') {
+      const target = parseCardTarget(body);
+      if (!target.ok) return { status: target.status, data: target.data };
+      const { project, key, version: expectedVersion } = target;
+      if (!Object.hasOwn(body, 'due_at')) {
+        return { status: 400, data: { error: 'invalid_input', message: 'due_at is required (null or future ISO-8601 timestamp)' } };
+      }
+      const parsedDue = parseFutureIsoOrNull(body.due_at);
+      if (!parsedDue.ok) return { status: parsedDue.status, data: parsedDue.data };
+      const park = body.park === undefined ? false : body.park;
+      if (typeof park !== 'boolean') {
+        return { status: 400, data: { error: 'invalid_input', message: 'park must be a boolean' } };
+      }
+      const card = db.cards.find((c) => c.project === project && c.key === key);
+      if (!card) return { status: 404, data: { error: 'not_found' } };
+      const nowMs = Date.now();
+      const hasPendingUndo = db.answered.some((a) => (
+        a.source === 'card_you' &&
+        a.project === project &&
+        a.key === key &&
+        !a.acked_at &&
+        !a.reply_withdrawn_at &&
+        a.hold_until &&
+        Date.parse(a.hold_until) > nowMs
+      ));
+      if (hasPendingUndo) {
+        return { status: 409, data: { error: 'pending_undo', message: 'Card has a pending owner decision in its undo window' } };
+      }
+      if (expectedVersion !== null && Number(card.version) !== expectedVersion) {
+        return { status: 409, data: { error: 'stale_version', message: 'Card was updated since you last loaded it', current_version: card.version } };
+      }
+      if (card.state === 'done' && parsedDue.value !== null) {
+        return { status: 409, data: { error: 'card_done', message: 'Cannot snooze a completed card' } };
+      }
+      const nowIso = new Date().toISOString();
+      if (park && card.state !== 'done') {
+        card.state = 'waiting';
+        card.ask = null;
+        card.suggest = null;
+        card.options = null;
+        for (let i = db.questions.length - 1; i >= 0; i -= 1) {
+          const q = db.questions[i];
+          if (q.source === 'card_you' && q.project === project && q.key === key) {
+            db.questions.splice(i, 1);
+            const ag = db.agents.find((a) => a.id === q.agent_id);
+            db.answered.unshift({
+              ...q,
+              agent_revoked_at: ag?.revoked_at ?? null,
+              answered_at: null,
+              withdrawn_at: nowIso,
+              superseded_by: null,
+              superseded_by_str: null,
+              reply_id: null,
+              reply_id_str: null,
+              reply: null,
+              reply_kind: null,
+              fetched_at: null,
+              acked_at: null,
+              receipt: null,
+              refusal: null,
+              reply_withdrawn_at: null,
+              hold_until: null,
+            });
+          }
+        }
+      }
+      card.due_at = parsedDue.value;
+      card.version += 1;
+      card.updated_at = nowIso;
+      card.updated_by = 'owner';
+      recordAudit('owner', 'card.snooze', project, key, { due_at: parsedDue.value, park, version: card.version });
+      return { status: 200, data: { ok: true, card: structuredClone(card) } };
+    }
+
+    if (p === '/owner/agents/revoke') {
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return { status: 400, data: { error: 'invalid_input', message: 'request body must be a JSON object' } };
+      }
+      if (typeof body.id !== 'string' || !body.id.trim() || body.id.includes('\u0000')) {
+        return { status: 400, data: { error: 'invalid_input', message: 'id is required' } };
+      }
+      const id = body.id.trim();
+      const ag = db.agents.find((a) => a.id === id);
+      if (!ag) return { status: 404, data: { error: 'not_found', message: `No agent ${id}` } };
+      const nowIso = new Date().toISOString();
+      const alreadyRevoked = Boolean(ag.revoked_at);
+      if (!alreadyRevoked) {
+        ag.revoked_at = nowIso;
+        recordAudit('owner', 'token.revoke', null, id, {});
+      }
+      let cardsHandedBack = 0;
+      for (const c of db.cards) {
+        if (c.holder === id && c.state !== 'done') {
+          c.holder = null;
+          if (c.state === 'you') c.state = 'waiting';
+          c.version += 1;
+          c.updated_at = nowIso;
+          c.updated_by = 'system';
+          cardsHandedBack += 1;
+          recordAudit('system', 'card.handback', c.project, c.key, {
+            version: c.version,
+            state: c.state,
+            note: `agent ${id} was removed; card returned to the project owner`,
+          });
+        }
+      }
+      let withdrawnQuestions = 0;
+      for (let i = db.questions.length - 1; i >= 0; i -= 1) {
+        const q = db.questions[i];
+        if (q.agent_id === id) {
+          db.questions.splice(i, 1);
+          withdrawnQuestions += 1;
+          db.answered.unshift({
+            ...q,
+            agent_revoked_at: ag.revoked_at,
+            answered_at: null,
+            withdrawn_at: nowIso,
+            superseded_by: null,
+            superseded_by_str: null,
+            reply_id: null,
+            reply_id_str: null,
+            reply: null,
+            reply_kind: null,
+            fetched_at: null,
+            acked_at: null,
+            receipt: null,
+            refusal: null,
+            reply_withdrawn_at: null,
+            hold_until: null,
+          });
+        }
+      }
+      let repliesReturned = 0;
+      for (const a of db.answered) {
+        if (a.agent_id === id) a.agent_revoked_at = ag.revoked_at;
+        if (a.agent_id === id && a.reply_id && !a.acked_at && !a.reply_withdrawn_at) {
+          a.reply_withdrawn_at = nowIso;
+          a.receipt = 'checking';
+          a.refusal = 'agent removed before handling it';
+          repliesReturned += 1;
+        }
+      }
+      let tasksReturned = 0;
+      for (const tk of db.open_tasks) {
+        if (tk.agent_id === id && !tk.acked_at && !tk.withdrawn_at && !tk.cancelled_at && !tk.superseded_by) {
+          tk.withdrawn_at = nowIso;
+          tk.receipt = 'checking';
+          tk.refusal = 'agent removed before handling it';
+          tasksReturned += 1;
+        }
+      }
+      const counts = {
+        withdrawn_questions: withdrawnQuestions,
+        replies_returned: repliesReturned,
+        tasks_returned: tasksReturned,
+        cards_handed_back: cardsHandedBack,
+      };
+      recordAudit('owner', 'agent.remove', null, id, counts);
+      const already = alreadyRevoked &&
+        cardsHandedBack === 0 &&
+        withdrawnQuestions === 0 &&
+        repliesReturned === 0 &&
+        tasksReturned === 0;
+      return {
+        status: 200,
+        data: {
+          ok: true,
+          agent: structuredClone(ag),
+          revoked_at: ag.revoked_at,
+          already,
+          ...counts,
+        },
+      };
+    }
+
+    if (p === '/owner/invites') {
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return { status: 400, data: { error: 'invalid_input', message: 'request body must be a JSON object' } };
+      }
+      const minutes = body.minutes === undefined ? 60 : body.minutes;
+      if (!Number.isInteger(minutes) || minutes < 1 || minutes > 7 * 24 * 60) {
+        return { status: 400, data: { error: 'invalid_input', message: 'minutes must be an integer from 1 to 10080' } };
+      }
+      const rawPerms = body.permissions ?? { v: 1, projects: '*', actions: '*' };
+      if (CREDENTIAL.test(JSON.stringify(rawPerms ?? null))) {
+        return { status: 422, data: { error: 'credential_blocked', message: 'permissions must not hold board secrets' } };
+      }
+      const checked = checkDemoPermissions(rawPerms);
+      if (!checked.ok) return { status: checked.status, data: checked.data };
+      const perms = checked.value;
+      inviteSeq += 1;
+      const suffix = `${String(inviteSeq).padStart(4, '0')}${Math.random().toString(36).slice(2, 6).padEnd(4, '0')}`;
+      const code = `demo_invite_${suffix}`;
+      const expires_at = new Date(Date.now() + minutes * 60_000).toISOString();
+      recordAudit('owner', 'invite.create', null, null, { minutes, projects: perms.projects });
+      return {
+        status: 201,
+        data: { ok: true, code, expires_at, minutes, permissions: perms },
+      };
     }
 
     if (p === '/owner/task') {
