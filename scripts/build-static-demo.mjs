@@ -97,29 +97,65 @@ function transformManifest(rawJson) {
   return `${JSON.stringify(manifest, null, 2)}\n`;
 }
 
+const transforms = new Map([
+  ['index.html', transformIndexHtml],
+  ['demo-preview.html', transformDemoPreviewHtml],
+  ['manifest.webmanifest', transformManifest],
+]);
+
+function ensureDirectory(dir) {
+  let current = path.parse(dir).root;
+  for (const part of dir.slice(current.length).split(path.sep)) {
+    current = path.join(current, part);
+    let entry = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!entry) {
+      fs.mkdirSync(current);
+      entry = fs.lstatSync(current);
+    }
+    if (!entry.isDirectory()) {
+      throw new Error(`Expected a directory, not a file or symbolic link: ${current}`);
+    }
+  }
+}
+
+function outputPath(target) {
+  // macOS exposes temporary directories through these two system aliases.
+  if (process.platform === 'darwin') {
+    for (const alias of ['/var', '/tmp']) {
+      if (target.startsWith(alias + '/') && fs.realpathSync.native(alias) === '/private' + alias) {
+        return '/private' + target;
+      }
+    }
+  }
+  return target;
+}
+
 export function buildStaticDemo(outDir = path.join(ROOT, 'dist-demo')) {
   const targetDir = path.resolve(outDir);
-  if (targetDir === ROOT || targetDir === path.parse(targetDir).root) {
-    throw new Error(`Refusing to overwrite protected directory: ${targetDir}`);
+  const output = outputPath(targetDir);
+  ensureDirectory(output);
+  const real = fs.realpathSync.native(output);
+  if (real === path.parse(real).root ||
+      [ROOT, process.cwd()].some(dir => dir === real || dir.startsWith(real + path.sep))) {
+    throw new Error(`Refusing to build in a protected directory: ${targetDir}`);
   }
-  fs.rmSync(targetDir, { recursive: true, force: true });
-  fs.mkdirSync(targetDir, { recursive: true });
+  if (fs.readdirSync(output).length) {
+    throw new Error(`Static demo output must be a new or empty directory: ${targetDir}`);
+  }
 
   for (const rel of STATIC_DEMO_FILES) {
     const srcPath = path.join(PUBLIC_DIR, rel);
-    const dstPath = path.join(targetDir, rel);
+    const dstPath = path.join(output, rel);
     if (!fs.existsSync(srcPath)) {
       throw new Error(`Missing required static demo asset: public/${rel}`);
     }
-    fs.mkdirSync(path.dirname(dstPath), { recursive: true });
-    if (rel === 'index.html') {
-      fs.writeFileSync(dstPath, transformIndexHtml(fs.readFileSync(srcPath, 'utf8')), 'utf8');
-    } else if (rel === 'demo-preview.html') {
-      fs.writeFileSync(dstPath, transformDemoPreviewHtml(fs.readFileSync(srcPath, 'utf8')), 'utf8');
-    } else if (rel === 'manifest.webmanifest') {
-      fs.writeFileSync(dstPath, transformManifest(fs.readFileSync(srcPath, 'utf8')), 'utf8');
+    const transform = transforms.get(rel);
+    const text = transform && transform(fs.readFileSync(srcPath, 'utf8'));
+    ensureDirectory(path.dirname(dstPath));
+    if (transform) {
+      fs.writeFileSync(dstPath, text, { flag: 'wx' });
     } else {
-      fs.copyFileSync(srcPath, dstPath);
+      fs.copyFileSync(srcPath, dstPath, fs.constants.COPYFILE_EXCL);
     }
   }
   return { outDir: targetDir, files: [...STATIC_DEMO_FILES] };

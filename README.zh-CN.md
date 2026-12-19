@@ -33,7 +33,7 @@
   体验操作不会改动真实卡片。
 </p>
 
-如果源码包含静态演示构建脚本，可运行 `node scripts/build-static-demo.mjs` 生成静态版本。
+在源码目录运行 `node scripts/build-static-demo.mjs` 可将静态演示导出到 `dist-demo`，也可用 `--out <目录>` 指定新目录或空目录。已有文件不会被覆盖。
 
 </div>
 

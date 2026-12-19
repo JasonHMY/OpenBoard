@@ -33,7 +33,7 @@
   Try it without signing in or changing your cards.
 </p>
 
-For a static copy, run `node scripts/build-static-demo.mjs` in a checkout that includes the demo builder.
+From a source checkout, run `node scripts/build-static-demo.mjs` to export to `dist-demo`, or use `--out <dir>` to choose a new or empty directory. Existing files are never overwritten.
 
 </div>
 

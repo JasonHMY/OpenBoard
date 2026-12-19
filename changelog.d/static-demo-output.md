@@ -1,0 +1,1 @@
+- Fixed: The static demo builder now requires a new or empty output directory and preserves existing files, including files from interrupted builds.
