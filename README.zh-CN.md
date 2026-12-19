@@ -62,12 +62,15 @@
 仅需 **Node 24+**（使用 Node 内置 `node:sqlite` —— 无需 Docker、无需 PostgreSQL、无需 `npm ci`）：
 
 ```sh
-./bin/board detect                                          # 只读环境检测（零写入）
-./bin/board up                                              # 启动本机 SQLite 看板（http://127.0.0.1:8080）并输出登录链接
-./bin/board agent add my-agent --preset claude-code         # 内置预设：t3, claude-code, codex, openbot, generic
-./bin/board status                                          # 查看运行模式、健康状态、地址、数据库路径与进程号
-./bin/board down                                            # 停止本地服务
+git clone https://github.com/<owner>/OpenBoard.git && cd OpenBoard
+./bin/board detect                                                               # 只读环境检测（零写入）
+./bin/board up                                                                   # 启动本机 SQLite 看板（http://127.0.0.1:8080）并输出登录链接
+./bin/board agent add my-agent --preset claude-code --entry /path/to/your-project/CLAUDE.md
+./bin/board status                                                               # 查看运行模式、健康状态、地址、数据库路径与进程号
+./bin/board down                                                                 # 停止本地服务
 ```
+
+如需免贴明文 Token 接入 MCP 客户端，可使用本地 stdio MCP 桥接：`./bin/board --as my-agent mcp`。
 
 可选开机自启：`./bin/board service install`（macOS `launchd` / Linux `systemd --user`）与 `./bin/board service uninstall`。
 
@@ -76,15 +79,16 @@
 需要 Docker 与 Compose v2（纯拉取模式下宿主机 Node 24 可选）：
 
 ```sh
-./bin/board detect                                          # 只读环境检测（零写入）
-./bin/board doctor                                          # 检查 Docker 与 8080 端口
-./bin/board setup                                           # 生成含随机密钥的 .env
-docker compose up -d --build --wait --wait-timeout 600      # 启动看板服务（http://127.0.0.1:8080）
-./bin/board init                                            # 创建首个项目并生成一次性登录链接
-./bin/board agent add my-agent --preset claude-code         # 内置预设：t3, claude-code, codex, openbot, generic
+git clone https://github.com/<owner>/OpenBoard.git && cd OpenBoard
+./bin/board detect                                                               # 只读环境检测（零写入）
+./bin/board doctor                                                               # 检查 Docker 与 8080 端口
+./bin/board setup                                                                # 生成含随机密钥的 .env
+docker compose up -d --build --wait --wait-timeout 600                           # 启动看板服务（http://127.0.0.1:8080）
+./bin/board init                                                                 # 创建首个项目并生成一次性登录链接
+./bin/board agent add my-agent --preset claude-code --entry /path/to/your-project/CLAUDE.md
 ```
 
-移除单个 Agent 使用 `./bin/board agent remove <id>`，彻底卸载使用 `./bin/board uninstall`（自动核验 `Residue: 0`；本地模式卸载前会先执行 SQLite WAL checkpoint，并将 `board.db` 移入同卷 `~/.Trash`，无废纸篓时则明确提示后永久删除）。
+移除单个 Agent 使用 `./bin/board agent remove <id>`，彻底卸载使用 `./bin/board uninstall`（默认核验受控路径与常见客户端配置零残留 `Residue: 0`，如需全盘扫描 `$HOME` 可加 `--deep`；本地模式卸载前会先执行 SQLite WAL checkpoint，并将 `board.db` 移入 macOS `~/.Trash` 或 Linux XDG 废纸篓，废纸篓不可用时再退回直接删除）。
 
 ## 系统架构
 

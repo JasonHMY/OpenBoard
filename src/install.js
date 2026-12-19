@@ -589,7 +589,7 @@ function undoHookFile(home, entry, id, force) {
 
 // Compute all write-ahead recovery/digest fields BEFORE touching disk, so even a crash between
 // writing the config file and finishEntry() leaves complete undo metadata in the manifest.
-export function planHookConfigEntry({ configPath, format, id, nodePath = process.execPath, scriptPath }) {
+export function planHookConfigEntry({ configPath, format, id, nodePath = process.execPath, scriptPath, cliCommand = null }) {
   const abs = path.resolve(String(configPath));
   const fmt = format || (abs.toLowerCase().endsWith('.toml') ? 'toml' : 'json');
   if (fmt !== 'json' && fmt !== 'toml') {
@@ -622,7 +622,8 @@ export function planHookConfigEntry({ configPath, format, id, nodePath = process
     if (stopList.some((x) => isPlainJsonObject(x) && x.wb_hook_id === wbHookId)) {
       throw new Error(`${abs} already has a hook entry for ${wbHookId}`);
     }
-    const cmd = `${shellQuote(nodePath)} ${shellQuote(scriptPath)} --agent ${id}`;
+    const cliArg = cliCommand ? ` --cli ${shellQuote(cliCommand)}` : '';
+    const cmd = `${shellQuote(nodePath)} ${shellQuote(scriptPath)} --agent ${id}${cliArg}`;
     const item = {
       wb_hook_id: wbHookId,
       hooks: [{ type: 'command', command: cmd }],
@@ -651,10 +652,11 @@ export function planHookConfigEntry({ configPath, format, id, nodePath = process
   }
   const src = existing ?? '';
   const { firstTableOffset } = scanTomlDocument(src, abs);
+  const notifyArgs = [nodePath, scriptPath, '--agent', id, ...(cliCommand ? ['--cli', cliCommand] : [])];
   const block = [
     begin,
     `# wb_hook_id = ${JSON.stringify(wbHookId)}`,
-    `notify = [${JSON.stringify(nodePath)}, ${JSON.stringify(scriptPath)}, "--agent", ${JSON.stringify(id)}]`,
+    `notify = [${notifyArgs.map((x) => JSON.stringify(x)).join(', ')}]`,
     end,
   ].join('\n');
 

@@ -23,6 +23,7 @@ import {
   readLocalEnv, readServerService, stopLocalServer,
 } from './local-server.js';
 import { probeLocalServerLock } from './local-lock.js';
+import { runStdioMcpBridge } from './mcp-stdio.js';
 
 // The Node half of `board`. bin/board handles setup, uninstall and the environment check, then hands
 // everything else to this file (on the host, or inside the app image).
@@ -86,7 +87,7 @@ export function parseArgs(argv) {
     const name = a.slice(2, eq > 0 ? eq : undefined);
     let value = true;
     if (eq > 0) value = a.slice(eq + 1);
-    else if (!['json', 'force', 'local', 'deep', 'help', 'look', 'clear-options', 'clear-steps', 'allow-local-http', 'no-load', 'with-hook', 'foreground'].includes(name)) {
+    else if (!['json', 'force', 'local', 'deep', 'help', 'look', 'clear-options', 'clear-steps', 'allow-local-http', 'no-load', 'with-hook', 'foreground', 'allow-repo-entry'].includes(name)) {
       if (i + 1 >= argv.length) throw new CliError(2, `--${name} needs a value`);
       value = argv[++i];
     }
@@ -223,7 +224,8 @@ function entryLines(s, id, publicUrl) {
     `- \`${cli} replies\` fetches owner replies; after handling one, \`${cli} ack <reply_id>\`.`,
     '',
     'Your channel is pull: nobody wakes you. Run `replies` when you start work and while you wait for an answer.',
-    `The same seven actions are at POST ${publicUrl}/api/v1/<action> and over MCP at ${publicUrl}/mcp (header Authorization: Bearer <token>).`,
+    `Or connect via local stdio MCP (reads the token file automatically; never paste tokens): \`${cli} mcp\``,
+    `The same seven actions are at POST ${publicUrl}/api/v1/<action> and over HTTP MCP at ${publicUrl}/mcp (header Authorization: Bearer <token>).`,
   ];
 }
 
@@ -232,6 +234,31 @@ function authoritativeBoardUrl(s, explicitUrl, fallbackPublicUrl) {
   if (s.env.BOARD_URL) return String(s.env.BOARD_URL).replace(/\/+$/, '');
   if (s.localUrl && s.url === s.localUrl) return String(fallbackPublicUrl).replace(/\/+$/, '');
   return String(s.url || fallbackPublicUrl).replace(/\/+$/, '');
+}
+
+function realpathOrResolve(target) {
+  const abs = path.resolve(target);
+  try {
+    return fs.realpathSync(abs);
+  } catch {
+    try {
+      return path.join(fs.realpathSync(path.dirname(abs)), path.basename(abs));
+    } catch {
+      return abs;
+    }
+  }
+}
+
+function assertNotOwnRepoEntry(root, entryPath) {
+  const realRoot = realpathOrResolve(root);
+  const realEntry = realpathOrResolve(entryPath);
+  const base = path.basename(realEntry);
+  if ((base === 'CLAUDE.md' || base === 'AGENTS.md') && path.dirname(realEntry) === realRoot) {
+    throw new CliError(
+      2,
+      `Refusing to write agent instructions into OpenBoard's own ${base} (${realEntry}). Pass --entry /path/to/your-project/${base} or run from your target project directory.`,
+    );
+  }
 }
 
 // contract 5.1: each step is written to the manifest before it happens.
@@ -246,6 +273,15 @@ async function installAgent(s, id, opts, register) {
   }
   if (readManifest(s.home, id)) throw new CliError(1, `${id} is already installed on this machine (${manifestPath(s.home, id)}). Remove it first.`);
   if (opts.entry === true) throw new CliError(2, '--entry needs a file path');
+  if (opts.entry && !opts['allow-repo-entry']) {
+    assertNotOwnRepoEntry(s.root, String(opts.entry));
+  }
+  if (opts['with-hook'] && (s.env.BOARD_HOST_NODE24 === '0' || Boolean(s.localUrl))) {
+    throw new CliError(
+      2,
+      '--with-hook requires Node 24+ on the host machine because the reminder hook runs outside Docker. Install Node 24+ on the host, or add the agent without --with-hook.',
+    );
+  }
   const manifest = newManifest(id, s.env);
   if (opts.boardUrl) manifest.board_url = opts.boardUrl;
   const site = beginEntry(s.home, manifest, { type: 'site_agent_row', target: `agents/${id}` });
@@ -295,8 +331,9 @@ async function installAgent(s, id, opts, register) {
           configPath: cfgPath,
           format: opts['hook-format'] ? String(opts['hook-format']) : undefined,
           id,
-          nodePath: s.localUrl ? 'node' : process.execPath,
+          nodePath: process.execPath,
           scriptPath: filePlan.path,
+          cliCommand: path.join(s.root, 'bin', 'board'),
         });
         step(
           s.home,
@@ -542,6 +579,28 @@ async function doctor(s, id, flags = {}) {
   const code = hits.length ? 1 : unreadable.length ? 2 : 0;
   out(`   doctor ${id}: ${hits.length} hits, checked ${paths.size} paths${unreadable.length ? `, ${unreadable.length} sources unreadable` : ''} -> exit ${code}`);
   return code;
+}
+
+function listManifestPaths(s) {
+  const paths = new Set();
+  let names = [];
+  try {
+    names = fs.readdirSync(agentsDir(s.home)).filter((n) => /^wb-agent\..+\.manifest\.json$/.test(n));
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  for (const name of names) {
+    const id = name.slice('wb-agent.'.length, -'.manifest.json'.length);
+    const manifest = readManifest(s.home, id);
+    if (!manifest || !Array.isArray(manifest.entries)) continue;
+    for (const entry of manifest.entries) {
+      if (typeof entry?.path === 'string' && entry.path && !entry.path.includes('\n')) {
+        paths.add(entry.path);
+      }
+    }
+  }
+  for (const p of paths) out(p);
+  return 0;
 }
 
 // Used by `board uninstall`: stop shared relay FIRST (never skipped by --force),
@@ -1056,12 +1115,13 @@ Owner and setup:
   board audit [--limit 50] [--before ID] [--json]
   board sessions revoke                 sign the owner out everywhere
   board doctor <agent_id> [--deep]      zero-residue check for one agent (exit 0 only on zero hits)
-  board uninstall [--check] [--force] [--local|--docker]
+  board uninstall [--check] [--force] [--deep] [--local|--docker]
                                         remove agents, server/containers, volumes, images and files
 
 Agents (--as <id>, or BOARD_AGENT):
   board join --code <invite> --id <id> (--kind <kind> | --preset NAME) [--url URL] [--entry FILE]
              [--with-hook [--hook-config FILE] [--hook-format json|toml]]
+  board mcp --as <id>                   run a local stdio MCP bridge (no plaintext token in MCP config)
   board whoami | projects | cards [PROJECT] [--state S]
   board card read PROJECT KEY
   board card write PROJECT KEY --base <write_base|new> [--title T] [--state S] [--body B | --body-file F]
@@ -1078,7 +1138,7 @@ Exit codes: 0 done; 1 refused, failed or residue found; 2 usage error or the boa
 export async function main(argv, env = process.env) {
   const { pos, flags } = parseArgs(argv);
   const [cmd, sub, ...rest] = pos;
-  const allowConflict = !cmd || flags.help || ['help', 'status', '_stop-local', '_clean-local-files', '_uninstall-agents', '_stop-relay', '_clean-relay-files'].includes(cmd);
+  const allowConflict = !cmd || flags.help || ['help', 'status', '_stop-local', '_clean-local-files', '_uninstall-agents', '_list-manifest-paths', '_stop-relay', '_clean-relay-files'].includes(cmd);
   const s = settings(env, { allowConflict });
   const as = flags.as ?? env.BOARD_AGENT ?? null;
   if (!cmd || flags.help || cmd === 'help') {
@@ -1330,8 +1390,15 @@ export async function main(argv, env = process.env) {
       out(`Reply ${r.reply_id_str ?? r.reply_id} queued for the agent.`);
       return 0;
     }
+    case '_list-manifest-paths':
+      return listManifestPaths(s);
     case '_uninstall-agents':
       return uninstallAgents(s, flags);
+    case 'mcp': {
+      const target = forAgent(s, as);
+      const token = agentToken(s, as);
+      return runStdioMcpBridge({ url: target.url, token });
+    }
     case 'whoami': {
       const r = await call(forAgent(s, as), 'GET', '/api/v1/me', { token: agentToken(s, as) });
       json(r.data);

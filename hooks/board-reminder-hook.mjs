@@ -5,6 +5,7 @@
 
 const MAX_STDIN_BYTES = 64 * 1024;
 const AGENT_ID_RE = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+const CLI_CMD_RE = /^[A-Za-z0-9_./@-]{1,256}$/;
 const SHORT_ACK_RE = /^(?:ok(?:ay)?|k|done|yes|no|yep|nope|sure|thanks?|thank you|thx|ty|got it|ack|lgtm|roger|copy|noted|\+1|\u6536\u5230|\u597d\u7684|\u597d|\u884c|\u55ef|\u8c22\u8c22|\u660e\u767d|\u4e86\u89e3)$/i;
 
 function failOpen() {
@@ -17,6 +18,7 @@ process.stdout.on('error', failOpen);
 
 function parseCli(argv) {
   let agentId = null;
+  let cliCmd = null;
   let inlineJson = null;
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -30,11 +32,21 @@ function parseCli(argv) {
       if (AGENT_ID_RE.test(candidate)) agentId = candidate;
       continue;
     }
+    if (a === '--cli' && i + 1 < argv.length) {
+      const candidate = argv[++i];
+      if (CLI_CMD_RE.test(candidate) && !candidate.includes('..')) cliCmd = candidate;
+      continue;
+    }
+    if (a.startsWith('--cli=')) {
+      const candidate = a.slice('--cli='.length);
+      if (CLI_CMD_RE.test(candidate) && !candidate.includes('..')) cliCmd = candidate;
+      continue;
+    }
     if (!a.startsWith('-') && a.trim().startsWith('{')) {
       inlineJson = a;
     }
   }
-  return { agentId, inlineJson };
+  return { agentId, cliCmd, inlineJson };
 }
 
 function readBoundedStdin(timeoutMs) {
@@ -112,7 +124,7 @@ function isShortAck(text) {
 async function main() {
   const rawTimeout = Number(process.env.WB_HOOK_TIMEOUT_MS);
   const timeoutMs = Number.isInteger(rawTimeout) && rawTimeout >= 50 && rawTimeout <= 1000 ? rawTimeout : 300;
-  const { agentId, inlineJson } = parseCli(process.argv.slice(2));
+  const { agentId, cliCmd, inlineJson } = parseCli(process.argv.slice(2));
 
   let raw = inlineJson;
   if (raw === null) {
@@ -134,9 +146,10 @@ async function main() {
     return failOpen();
   }
 
+  const cli = cliCmd || 'openboard';
   const asFlag = agentId ? ` --as ${agentId}` : '';
   process.stdout.write(
-    `[openboard] Update your card (board${asFlag} card write) if this task changed state, and check board${asFlag} replies when awaiting owner input.\n`,
+    `[openboard] Update your card (${cli}${asFlag} card write) if this task changed state, and check ${cli}${asFlag} replies when awaiting owner input.\n`,
   );
   process.exit(0);
 }

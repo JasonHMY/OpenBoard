@@ -141,16 +141,16 @@ other_checkout() {
     --format '{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null | sort -u)
 }
 
-# Host-only commands (push relay, stop/clean relay) must execute directly on the host with Node 24.
+# Host-only commands (push relay, local SQLite, stdio MCP) must execute directly on the host with Node 24.
 run_cli_host() {
-  have_node24 || die 'host push relay commands require Node 24 or newer on this machine'
-  BOARD_ROOT="$root" BOARD_HOME="$board_home" node "$root/src/cli.js" "$@"
+  have_node24 || die 'this host command requires Node 24 or newer on this machine'
+  BOARD_ROOT="$root" BOARD_HOME="$board_home" BOARD_HOST_NODE24=1 node "$root/src/cli.js" "$@"
 }
 
 # Same paths inside and outside the container, so files the CLI writes land where the agent expects them.
 run_cli() {
   if [[ ${BOARD_USE_DOCKER:-} != 1 ]] && have_node24; then
-    BOARD_ROOT="$root" BOARD_HOME="$board_home" node "$root/src/cli.js" "$@"
+    BOARD_ROOT="$root" BOARD_HOME="$board_home" BOARD_HOST_NODE24=1 node "$root/src/cli.js" "$@"
     return
   fi
   has_compose_file || die 'needs Node 24 or newer (Docker CLI fallback is only available in a full repository checkout)'
@@ -170,6 +170,7 @@ run_cli() {
   BOARD_DB_VOLUME="$db_vol" compose run --rm --no-deps -T --user "$user" "${mounts[@]}" -w "$PWD" \
     -e HOME="$HOME" -e BOARD_ROOT="$root" -e BOARD_HOME="$board_home" -e BOARD_AGENT="${BOARD_AGENT:-}" \
     -e BOARD_MACHINE="$(uname -n)" -e BOARD_URL="${BOARD_URL:-}" -e BOARD_LOCAL_URL=http://app:8080 \
+    -e BOARD_HOST_NODE24=0 \
     cli "$@"
 }
 
@@ -484,9 +485,10 @@ cmd_doctor_env() {
 
 # Machine-wide check after uninstall. $1: images that were present before the install (space separated) or
 # "unknown"; $2: "no" when .env was there before setup and so is not the install's to remove;
-# $3: mode ("docker" or "local", default "docker").
+# $3: mode ("docker" or "local", default "docker"); $4: deep (0/1); $5: newline-separated manifest paths.
 residue_check() {
-  local before=${1-unknown} env_created=${2:-yes} mode=${3:-docker} hits=0 n img dir found
+  local before=${1-unknown} env_created=${2:-yes} mode=${3:-docker} deep=${4:-0} manifest_paths=${5:-}
+  local hits=0 n img dir found p
   if [[ $mode == local ]]; then
     say '   docker: not used in local mode'
   elif have_docker; then
@@ -530,24 +532,68 @@ residue_check() {
   else
     say "   $root/.env: present"; hits=$((hits + 1))
   fi
-  for dir in ${BOARD_SCAN_DIRS:-$HOME}; do
-    [[ -d $dir ]] || continue
-    found=$(find "$dir" \( -path "$root" -o -path "$root/*" \) -prune -o -type f -size -5000k \
-      -exec grep -lIE "$token_pattern" {} + 2>/dev/null || true)
+  if [[ -n ${BOARD_SCAN_DIRS:-} ]] || ((deep == 1)); then
+    for dir in ${BOARD_SCAN_DIRS:-$HOME}; do
+      [[ -d $dir ]] || continue
+      found=$(find "$dir" \( -path "$root" -o -path "$root/*" \) -prune -o -type f -size -5000k \
+        -exec grep -lIE "$token_pattern" {} + 2>/dev/null || true)
+      if [[ -n $found ]]; then
+        say "   agent tokens still in files under $dir:"
+        say "$found" | sed 's/^/     /'
+        hits=$((hits + $(say "$found" | wc -l | tr -d ' ')))
+      else
+        say "   agent tokens under $dir: none"
+      fi
+    done
+  else
+    local -a targets=()
+    if [[ -e $board_home ]]; then targets+=("$board_home"); fi
+    if [[ -n $manifest_paths ]]; then
+      while IFS= read -r p; do
+        [[ -n $p && -e $p ]] && targets+=("$p")
+      done <<<"$manifest_paths"
+    fi
+    local known_cfg
+    for known_cfg in \
+      "$HOME/.claude.json" \
+      "$HOME/.claude" \
+      "$HOME/.codex" \
+      "$HOME/.cursor" \
+      "$HOME/.gemini" \
+      "$HOME/.config/claude" \
+      "$HOME/.config/codex"; do
+      [[ -e $known_cfg ]] && targets+=("$known_cfg")
+    done
+    found=''
+    for p in "${targets[@]+"${targets[@]}"}"; do
+      if [[ -f $p && ! -L $p ]]; then
+        if grep -qIE "$token_pattern" "$p" 2>/dev/null; then
+          found+="${found:+$'\n'}$p"
+        fi
+      elif [[ -d $p && ! -L $p ]]; then
+        local dir_hits
+        dir_hits=$(find "$p" \( -path "$root" -o -path "$root/*" \) -prune -o -type f -size -5000k \
+          -exec grep -lIE "$token_pattern" {} + 2>/dev/null || true)
+        if [[ -n $dir_hits ]]; then
+          found+="${found:+$'\n'}$dir_hits"
+        fi
+      fi
+    done
     if [[ -n $found ]]; then
-      say "   agent tokens still in files under $dir:"
+      found=$(printf '%s\n' "$found" | sort -u)
+      say '   agent tokens still in managed or known client config paths:'
       say "$found" | sed 's/^/     /'
       hits=$((hits + $(say "$found" | wc -l | tr -d ' ')))
     else
-      say "   agent tokens under $dir: none"
+      say '   agent tokens in managed and known client config paths: none (pass --deep to scan all of $HOME)'
     fi
-  done
+  fi
   say "Residue: $hits"
   ((hits == 0))
 }
 
 cmd_uninstall_local() {
-  local force=${1:-0} legacy='' legacy_rc=0
+  local force=${1:-0} deep=${2:-0} legacy='' legacy_rc=0 manifest_paths=''
   local force_args=()
   if ((force == 1)); then force_args=(--force); fi
   have_node24_sqlite || die 'uninstalling local SQLite mode requires Node 24+ with built-in node:sqlite'
@@ -565,6 +611,7 @@ cmd_uninstall_local() {
   run_cli_host _stop-local ${force_args[@]+"${force_args[@]}"} || die 'could not stop the local OpenBoard server; aborting uninstall before touching agents or data.'
   say '2. Undo every agent installed on this machine'
   if [[ -d $board_home/agents ]] && [[ -n $(ls -A "$board_home/agents") ]]; then
+    manifest_paths=$(run_cli_host _list-manifest-paths 2>/dev/null || true)
     run_cli_host _uninstall-agents ${force_args[@]+"${force_args[@]}"} || die 'some agent files could not be undone (see above). Fix them, or rerun with --force.'
   else
     say '   none'
@@ -578,7 +625,7 @@ cmd_uninstall_local() {
   if [[ -d $board_home/agents ]]; then rmdir -- "$board_home/agents" 2>/dev/null || say "   $board_home/agents is not empty; left in place"; fi
   if [[ -d $board_home ]]; then rmdir -- "$board_home" 2>/dev/null || say "   $board_home is not empty; left in place"; fi
   say '4. Residue check:'
-  residue_check unknown no local
+  residue_check unknown no local "$deep" "$manifest_paths"
 }
 
 cmd_uninstall_docker() {
@@ -587,7 +634,7 @@ cmd_uninstall_docker() {
     existing_root=$(install_value ENV_ROOT)
     die "Docker mode uninstall requires the repository checkout${existing_root:+ ($existing_root)} (missing $root/docker-compose.yml). Run ./bin/board uninstall there."
   fi
-  local force=${1:-0}
+  local force=${1:-0} deep=${2:-0} manifest_paths=''
   local force_args=()
   if ((force == 1)); then force_args=(--force); fi
   local before=unknown env_created=unknown env_root='' img other legacy='' legacy_rc=0 db_vol
@@ -615,6 +662,7 @@ cmd_uninstall_docker() {
   fi
   say '1. Undo every agent installed on this machine'
   if [[ -d $board_home/agents ]] && [[ -n $(ls -A "$board_home/agents") ]]; then
+    manifest_paths=$(run_cli _list-manifest-paths 2>/dev/null || true)
     run_cli _uninstall-agents ${force_args[@]+"${force_args[@]}"} || die 'some agent files could not be undone (see above). Fix them, or rerun with --force.'
   else
     say '   none'
@@ -653,51 +701,72 @@ cmd_uninstall_docker() {
   if [[ -d $board_home/agents ]]; then rmdir -- "$board_home/agents" 2>/dev/null || say "   $board_home/agents is not empty; left in place"; fi
   if [[ -d $board_home ]]; then rmdir -- "$board_home" 2>/dev/null || say "   $board_home is not empty; left in place"; fi
   say '4. Residue check:'
-  residue_check "$before" "$env_created" docker
+  residue_check "$before" "$env_created" docker "$deep" "$manifest_paths"
 }
 
 cmd_uninstall() {
-  local check=0 force=0 want_mode='' arg
+  local check=0 force=0 deep=0 want_mode='' arg
   for arg in "$@"; do
     case $arg in
       --check) check=1 ;;
       --force) force=1 ;;
+      --deep) deep=1 ;;
       --local) [[ -z $want_mode ]] || die 'use only one of --local or --docker'; want_mode=local ;;
       --docker) [[ -z $want_mode ]] || die 'use only one of --local or --docker'; want_mode=docker ;;
-      *) die 'usage: board uninstall [--check] [--force] [--local|--docker]' ;;
+      *) die 'usage: board uninstall [--check] [--force] [--deep] [--local|--docker]' ;;
     esac
   done
   if ((check == 1)); then
     say 'Residue check:'
     if [[ $want_mode == local ]] || [[ -z $want_mode && -f $board_home/local.env && ! -f $board_home/install.env && ! -f $root/.env ]]; then
-      residue_check unknown no local
+      residue_check unknown no local "$deep"
     else
-      residue_check unknown
+      residue_check unknown yes docker "$deep"
     fi
     return
   fi
   if [[ $want_mode == local ]]; then
     has_local_mode || die "no local SQLite installation found at $board_home/local.env"
-    cmd_uninstall_local "$force"
+    cmd_uninstall_local "$force" "$deep"
     return
   fi
   if [[ $want_mode == docker ]]; then
-    cmd_uninstall_docker "$force"
+    cmd_uninstall_docker "$force" "$deep"
     return
   fi
   if has_mode_conflict; then
     die "mode conflict: both local SQLite ($board_home/local.env) and Docker settings exist. Run ./bin/board uninstall --local or ./bin/board uninstall --docker."
   fi
   if has_local_mode; then
-    cmd_uninstall_local "$force"
+    cmd_uninstall_local "$force" "$deep"
   else
-    cmd_uninstall_docker "$force"
+    cmd_uninstall_docker "$force" "$deep"
   fi
 }
 
 has_relay_artifacts() {
   [[ -e $board_home/relay-service.json || -e $board_home/relay.pid || -e $board_home/relay.lock ]]
 }
+
+first_subcmd() {
+  local skip=0 a
+  for a in "$@"; do
+    if ((skip == 1)); then skip=0; continue; fi
+    case $a in
+      --as|--url) skip=1 ;;
+      --as=*|--url=*) ;;
+      -*) ;;
+      *) printf '%s' "$a"; return 0 ;;
+    esac
+  done
+  return 0
+}
+
+subcmd=$(first_subcmd "$@")
+if [[ $subcmd == mcp ]]; then
+  run_cli_host "$@"
+  exit $?
+fi
 
 case ${1:-} in
   detect) shift; cmd_detect "$@" ;;

@@ -787,7 +787,98 @@ export async function localDoctorCheck({ home } = {}) {
   return { ok: bad === 0, lines };
 }
 
-export function cleanupLocalFiles({ home, env = process.env } = {}) {
+function moveFileWithExdevFallback(src, dest) {
+  try {
+    fs.renameSync(src, dest);
+  } catch (e) {
+    if (e.code !== 'EXDEV') throw e;
+    const tmp = `${dest}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+    const nofollow = fs.constants.O_NOFOLLOW || 0;
+    const data = fs.readFileSync(src);
+    const fd = fs.openSync(tmp, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | nofollow, 0o600);
+    try {
+      fs.writeFileSync(fd, data);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, dest);
+    fs.unlinkSync(src);
+  }
+}
+
+function encodeTrashPath(absPath) {
+  return absPath
+    .split('/')
+    .map((seg) => encodeURIComponent(seg).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`))
+    .join('/');
+}
+
+function formatXdgDeletionDate(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+export function moveDbToTrash(dbPath, { env = process.env, platform = process.platform, checkpointed = true } = {}) {
+  const homeDir = env.HOME || os.homedir();
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const baseName = `openboard-board-${stamp}-${crypto.randomBytes(3).toString('hex')}.db`;
+  const macTrash = path.join(homeDir, '.Trash');
+
+  if (platform === 'darwin') {
+    if (!fs.existsSync(macTrash) || !fs.lstatSync(macTrash).isDirectory()) return null;
+    const dest = path.join(macTrash, baseName);
+    moveFileWithExdevFallback(dbPath, dest);
+    if (!checkpointed) {
+      for (const suffix of ['-wal', '-shm']) {
+        if (fs.existsSync(`${dbPath}${suffix}`)) {
+          try { moveFileWithExdevFallback(`${dbPath}${suffix}`, `${dest}${suffix}`); } catch {}
+        }
+      }
+    }
+    return dest;
+  }
+
+  // Linux / Freedesktop XDG Trash specification: $XDG_DATA_HOME/Trash/{files,info}.
+  const dataHome = env.XDG_DATA_HOME ? path.resolve(env.XDG_DATA_HOME) : path.join(homeDir, '.local', 'share');
+  const trashRoot = path.join(dataHome, 'Trash');
+  const filesDir = path.join(trashRoot, 'files');
+  const infoDir = path.join(trashRoot, 'info');
+  fs.mkdirSync(filesDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(infoDir, { recursive: true, mode: 0o700 });
+  for (const d of [trashRoot, filesDir, infoDir]) {
+    const st = fs.lstatSync(d);
+    if (st.isSymbolicLink() || !st.isDirectory()) return null;
+  }
+  const infoPath = path.join(infoDir, `${baseName}.trashinfo`);
+  const dest = path.join(filesDir, baseName);
+  const absSrc = path.resolve(dbPath);
+  const trashInfo = `[Trash Info]\nPath=${encodeTrashPath(absSrc)}\nDeletionDate=${formatXdgDeletionDate()}\n`;
+  const nofollow = fs.constants.O_NOFOLLOW || 0;
+  const fd = fs.openSync(infoPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | nofollow, 0o600);
+  try {
+    fs.writeFileSync(fd, trashInfo, 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  try {
+    moveFileWithExdevFallback(dbPath, dest);
+    if (!checkpointed) {
+      for (const suffix of ['-wal', '-shm']) {
+        if (fs.existsSync(`${dbPath}${suffix}`)) {
+          try { moveFileWithExdevFallback(`${dbPath}${suffix}`, `${dest}${suffix}`); } catch {}
+        }
+      }
+    }
+  } catch (err) {
+    try { fs.unlinkSync(infoPath); } catch {}
+    throw err;
+  }
+  return dest;
+}
+
+export function cleanupLocalFiles({ home, env = process.env, platform = process.platform } = {}) {
   const lockPath = localLockPath(home);
   if (probeLocalServerLock(lockPath).held) {
     return { ok: false, note: `local server lock (${lockPath}) is still held; refusing to delete local files` };
@@ -809,28 +900,12 @@ export function cleanupLocalFiles({ home, env = process.env } = {}) {
     } catch {
       checkpointed = false;
     }
-    const homeDir = env.HOME || os.homedir();
-    const trashDir = path.join(homeDir, '.Trash');
-    let moved = false;
     try {
-      if (fs.existsSync(trashDir) && fs.lstatSync(trashDir).isDirectory()) {
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-        const dest = path.join(trashDir, `openboard-board-${stamp}-${crypto.randomBytes(3).toString('hex')}.db`);
-        fs.renameSync(dbPath, dest);
-        if (!checkpointed) {
-          for (const suffix of ['-wal', '-shm']) {
-            if (fs.existsSync(`${dbPath}${suffix}`)) {
-              try { fs.renameSync(`${dbPath}${suffix}`, `${dest}${suffix}`); } catch {}
-            }
-          }
-        }
-        trashedTo = dest;
-        moved = true;
-      }
+      trashedTo = moveDbToTrash(dbPath, { env, platform, checkpointed });
     } catch {
-      moved = false;
+      trashedTo = null;
     }
-    if (!moved) {
+    if (!trashedTo) {
       fs.unlinkSync(dbPath);
       deletedDbPath = dbPath;
     }
