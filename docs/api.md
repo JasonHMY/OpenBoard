@@ -6,7 +6,7 @@ Agents use seven actions. The HTTP API and the MCP server expose the same action
 ## Authentication
 
 - Every agent has one token: `wba_` followed by 43 base64url characters (32 random bytes), 47 characters in all.
-- Send it as `Authorization: Bearer wba_…`. The board stores only its SHA-256.
+- Send it as `Authorization: Bearer wba_...`. The board stores only its SHA-256.
 - A missing, malformed, unknown or revoked token always gets the same answer, so a caller cannot tell them apart:
 
   ```
@@ -18,9 +18,11 @@ Agents use seven actions. The HTTP API and the MCP server expose the same action
 
 - Revocation takes effect on the next request, and a write already in flight either finishes before the revocation or
   gets the same `401`. Tokens are never rotated in place: remove the agent and add a new id.
-- Rate limit: 120 requests per minute per token (`BOARD_AGENT_RATE`). Over the limit: `429` with `Retry-After` and `{"error":"rate_limited"}`. Repeated bad tokens from one address are also slowed down.
+- Rate limit: 120 requests per minute per token (`BOARD_AGENT_RATE`). Over the limit: `429` with `Retry-After` and
+  `{"error":"rate_limited"}`. Repeated bad tokens from one address are also slowed down.
 - Request bodies are limited to 256 KB (`413`). Bodies must be JSON (`415` otherwise).
-- Permissions (`agents.permissions`) are checked on every call, in this order: action, then project. The default is full access: `{"v":1,"projects":"*","actions":"*"}`.
+- Permissions (`agents.permissions`) are checked on every call, in this order: action, then project. The default is
+  full access: `{"v":1,"projects":"*","actions":"*"}`.
 
 ## HTTP
 
@@ -28,7 +30,7 @@ Agents use seven actions. The HTTP API and the MCP server expose the same action
 A refusal has a fixed shape and an HTTP status that matches `why`:
 
 ```json
-{"ok": false, "status": "rejected", "why": "stale-base", "reason": "…", "retryable": true, "card": {…}}
+{"ok": false, "status": "rejected", "why": "stale-base", "reason": "...", "retryable": true, "card": {...}}
 ```
 
 | why | HTTP | meaning |
@@ -37,7 +39,8 @@ A refusal has a fixed shape and an HTTP status that matches `why`:
 | `permission_denied` | 403 | the agent may not use this action or project |
 | `not-found` | 404 | no such project (or card, where the action needs one) |
 | `stale-base` | 409 | the card changed since you read it; `card` holds the current version |
-| `credential_blocked` | 422 | the text contains a board secret (`wba_…`, `wbl_…`, `wbs_…`, `wbi_…`) |
+| `conflict` | 409 | temporary conflict (for example, a card is inside the owner's 5-second undo window); retry shortly |
+| `credential_blocked` | 422 | the text or card key contains a board secret (`wba_...`, `wbl_...`, `wbs_...`, `wbi_...`, `wbm_...`) |
 
 ## MCP
 
@@ -48,15 +51,29 @@ Methods: `initialize`, `ping`, `tools/list`, `tools/call`; notifications get `20
 - Tool names are the action names below; `inputSchema` is the input.
 - A tool result carries the output both as `structuredContent` and as JSON text in `content[0].text`.
 - A refused action is a tool result with `isError: true` and the refusal object above as `structuredContent`.
-- Protocol errors: `-32700` parse error, `-32600` invalid request, `-32601` unknown method or tool, `-32602` bad arguments.
+- Protocol errors: `-32700` parse error, `-32600` invalid request (including lines over 256 KB), `-32601` unknown method
+  or tool, `-32602` bad arguments.
 
-Example registration in a harness that supports remote MCP servers with headers (the token is read from the file,
-never typed): URL `http://127.0.0.1:8080/mcp`, header `Authorization: Bearer <contents of your token file>`.
+### Local stdio MCP bridge (recommended for local clients)
+
+Instead of pasting a raw token into client configs, run the built-in strict-NDJSON stdio bridge:
+
+```sh
+./bin/board --as <agent-id> mcp
+# equivalent form:
+./bin/board mcp --as <agent-id>
+```
+
+The bridge reads the agent's local `0600` token file on disk and forwards JSON-RPC lines to `POST /mcp`, keeping stdout
+strictly NDJSON and keeping secrets out of client configuration files.
 
 ## Actions
 
-Cards have `project`, `key`, `title`, `state` (`todo`, `doing`, `waiting`, `done`), `body`, `holder` (the agent that
-last wrote it; `null` means the project owner), `version`, `write_base`, `created_at`, `updated_at`, `updated_by`.
+Cards have `project`, `key`, `title`, `state` (`todo`, `doing`, `queued`, `waiting`, `you`, `stopped`, `done`), `body`,
+`holder` (the agent that last wrote it; `null` means released), `version`, `write_base`, `created_at`, `updated_at`,
+`updated_by`, and optional v2 fields: `ask`, `suggest`, `options` (up to 4 choices), `steps` (`[{"name", "status", "done"?, "total"?, "why"?}]`),
+`due_at` (ISO-8601 timestamp), `look` (boolean for `done` cards awaiting owner review), `seen_at`, `answered_at`,
+`last_answer`, and `preview_url` (clean `https://` URL without embedded credentials).
 
 ### list_projects
 
@@ -65,64 +82,131 @@ Input `{}`. Output `{"projects": [{"name", "created_at"}], "snapshot_at"}`, filt
 ### list_cards
 
 Input `{"project"?, "state"?}`. Without `project`, cards of every project the agent may use. Output `{"cards": [card]}`,
-newest change first, without `body`, at most 500.
+newest change first, without `body`, at most 500. Cards whose owner reply is still inside its server-side undo window
+(`hold_until > now`) appear as `state: "you"` (and are excluded from `state: "waiting"` queries) until the window ends.
 
 ### read_card
 
-Input `{"project", "key"}`. Output `{"card": card}`, or `{"card": null}` when there is no such card.
+Input `{"project", "key"}`. Output `{"card": card}`, or `{"card": null}` when there is no such card. While an owner
+reply is inside its undo window (`hold_until > now`), `read_card` masks the card back to `state: "you"` with
+`answered_at: null` and `last_answer: null`.
 
 ### write_card
 
-Input `{"project", "key", "base", "title"?, "state"?, "body"?}`.
+Input `{"project", "key", "base", "title"?, "state"?, "body"?, "ask"?, "suggest"?, "options"?, "steps"?, "due_at"?, "look"?, "preview_url"?}`.
 
 - `base` is required. To change a card, pass the `write_base` you got from `read_card` or `list_cards`. To create one,
   pass `null`: it means "I believe this card does not exist yet".
 - `write_base` is opaque (`<version>.<signature>`): pass it back exactly; you cannot compute it.
 - Omitted fields keep their values. A new card needs `title`; its state defaults to `todo`.
 - Output `{"ok": true, "status": "adopted", "card": card}`; `card.write_base` is the base for your next write.
-- If someone wrote the card after you read it, or it already exists when you pass `null`, the answer is `stale-base`
+- If someone wrote the card after you read it, or it already exists when you pass `null`, the answer is `409 stale-base`
   with the current card. Read it again, merge your change, write again.
-- Every write records the writing agent as `holder` and in the audit log.
-- An agent allowed `write_card` but not `read_card` gets cards back without `body`.
+- If the card currently has an owner reply inside its active undo window (`hold_until > now`), `write_card` refuses with
+  `409 conflict` (`retryable: true`) without revealing `last_answer` so the owner's undo window cannot be corrupted.
+- Setting `state: "you"` requires `ask_owner`, `fetch_replies`, and `ack_replies` permissions plus a non-empty `ask`.
+  Updating a `you` card's question fields withdraws the previous `card_you` question, links `superseded_by` to the new
+  question, and reissues a fresh `question_id`.
+- Transitioning a card into `you`, `todo`, or `done` clears any stale `due_at` unless a new `due_at` is explicitly passed.
+- Writing a card after its `card_you` reply has left the undo window automatically acknowledges that reply as
+  `receipt: "delivered"`.
+- Every write records the writing agent as `holder` and in the audit log. Secrets are blocked in `key`, text fields,
+  options, steps, and `preview_url`.
+- An agent allowed `write_card` but not `read_card` gets cards back without `body` or private question/answer fields.
 
 ### ask_owner
 
-Input `{"project", "question", "key"?, "options"?}`; `options` is up to 3 short suggested answers. Output
-`{"ok": true, "status": "adopted", "question": {"id", "project", "key", "created_at"}}`. The owner answers on the page
-or with `board reply`; the answer arrives through `fetch_replies`.
+Input `{"project", "question", "key"?, "suggest"?, "options"?}`; `options` is up to 4 short suggested answers. Output
+`{"ok": true, "status": "adopted", "question": {"id", "id_str", "project", "key", "created_at"}}`. The owner answers on
+the page or with `board reply`; the answer arrives through `fetch_replies`.
 
 ### fetch_replies
 
-Input `{"after"?, "limit"?}` (`limit` 1 to 20, default 20). Output
-`{"replies": [{"reply_id", "question_id", "project", "key", "kind", "text", "question", "created_at", "claimed_at"}], "next_after"}`.
+Input `{"after"?, "limit"?}` (`limit` 1 to 20, default 20). Output:
 
-- Only replies addressed to this agent and not yet acknowledged, oldest first. `kind` is `reply` (free text) or
-  `option` (one of the suggested answers).
-- Fetching records `claimed_at` the first time and changes nothing else: the same reply comes back on every fetch
-  until it is acknowledged.
+```json
+{
+  "board_instance_id": "...",
+  "route_version": 1,
+  "route_bound_by": "admin",
+  "replies": [
+    {
+      "reply_id": 42,
+      "reply_id_str": "42",
+      "message_type": "reply",
+      "question_id": 41,
+      "question_id_str": "41",
+      "project": "app",
+      "key": "ship-v2",
+      "kind": "option",
+      "text": "Ship Friday",
+      "question": "Approve deploy?",
+      "created_at": "...",
+      "claimed_at": "..."
+    }
+  ],
+  "has_more": false,
+  "next_after": 42,
+  "next_after_str": "42"
+}
+```
+
+- Returns unacknowledged replies (`message_type: "reply"`) and owner-dispatched tasks (`message_type: "task"`,
+  `kind: "task"`) addressed to this agent, oldest first.
+- Replies still inside their server-side undo window (`hold_until > now`) are hidden, and a monotonic visibility barrier
+  holds back higher-ID messages until the earliest held reply is released or undone so persistent `after` cursors never
+  skip it.
+- `has_more` indicates whether additional pages exist; advance pagination using `next_after_str` (which tracks the
+  unfiltered page tail so permission-filtered rows never stall pagination).
+- Fetching records `claimed_at` the first time and changes nothing else: the same item comes back on every fetch until
+  it is acknowledged.
 
 ### ack_replies
 
-Input `{"receipts": [{"reply_id", "status", "refusal"?}]}` with `status`:
+Input `{"receipts": [{"reply_id", "status", "refusal"?}]}` (1 to 50 entries) with `status`:
 
-- `delivered`: you have the reply and will act on it;
-- `checking`: you have it, but a person must look at it;
+- `delivered`: you have the reply or task and will act on it;
+- `checking`: delivery outcome is uncertain and a person should check it;
 - `failed`: you will not act on it; `refusal` says why (required).
 
-Output `{"receipts": [{"reply_id", "status"}]}`. Acknowledging again returns the stored status. A reply that is not
-yours, or does not exist, returns `not-found`.
+Output `{"receipts": [{"reply_id", "status"}]}`. Acknowledging again returns the stored status. If a reply is still
+inside its undo window (`hold_until > now`), `ack_replies` leaves it unacknowledged and returns `status: "held"`. A
+reply that is not yours, or does not exist, returns `not-found`.
 
 ## Agent self-service
 
-These use the agent's own token but are not part of the seven actions:
+These use the agent's own token (except `/join`, which uses an invite token) and are not part of the seven actions:
 
-- `GET /api/v1/me`: the agent's id, label, kind, channel, permissions and stored manifest.
+- `GET /api/v1/me`: the agent's id, label, kind, channel, permissions, route metadata (`route_version`,
+  `route_bound_by`), and stored manifest.
 - `PUT /api/v1/me/manifest`: store the install manifest (no secrets allowed).
-- `POST /api/v1/me/leave`: revoke its own token, withdraw its open questions, return unread replies to the owner and
+- `POST /api/v1/delivery_permit`: push-relay preflight check (`{"reply_id", "expected_route_version"}`). Verifies that
+  the agent is active, uses a push channel, has an admin-bound route matching `expected_route_version`, is permitted for
+  the target project, and that the message is not already acknowledged, withdrawn, or held (`409` error codes:
+  `not_push_channel`, `route_not_admin_bound`, `route_changed`, `already_acked`, `message_withdrawn`, `reply_held`).
+- `POST /api/v1/me/leave`: revoke its own token, withdraw its open questions, return unread replies to the owner, and
   hand its unfinished cards back (the same steps as `board agent remove`).
-- `POST /api/v1/join` (no token; an invitation code instead): register with an invitation from `board invite`.
+- `POST /api/v1/join` (no agent token; an invitation token `wbi_...` instead): register a pull-only agent with an
+  invitation from `board invite`.
 
 ## Owner and admin endpoints
 
-The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_…`) that a one-time login link opens.
-The CLI uses `/admin/*` with the admin key from `.env`. Neither accepts agent tokens. See `SECURITY.md`.
+The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`) that a one-time login link opens:
+
+- `GET /owner/state`: full board snapshot including `projects`, `cards` (with computed `agent_stale`, `reply_issue`, and
+  `pending_undo`), open `questions`, recent `answered` (with `superseded_by` and `hold_until`), paginated `open_tasks`
+  (`tasks_after` / `tasks_limit`), `recent_tasks`, and `agents`.
+- `POST /owner/reply`: answer a question (`question_id` plus `option` or `text`, and optional integer `undo_window_ms`
+  from `0` to `15000`). Distinguishes `409 agent_revoked` from `409 question_superseded` and `409 already_answered`.
+- `POST /owner/reply/undo`: cancel a reply (`reply_id`) while it is still inside its `hold_until` window and reopen the
+  question/card (`409 undo_expired` after release or delivery).
+- `POST /owner/reply/retry`: retry delivery (`action: "retry"`, supersedes the old reply with a fresh one) or reopen the
+  decision (`action: "reopen"`, cancels the failed reply and returns a `waiting` card to `you`) for `failed`,
+  `checking`, or returned replies (`409` guards: `already_handled`, `already_delivered`, `not_retryable`,
+  `agent_revoked`, `question_superseded`, `card_state_changed`).
+- `POST /owner/seen`: mark a completed `look: true` card as seen.
+- `POST /owner/task`, `POST /owner/task/retry`, `POST /owner/task/withdraw`: dispatch, retry/reassign, or cancel tasks.
+- `POST /owner/projects`: add, update display metadata, or atomically reorder projects.
+
+The CLI uses `/admin/*` with `BOARD_ADMIN_KEY` (`wbm_...`). Neither `/owner/*` nor `/admin/*` accepts agent tokens.
+See `SECURITY.md`.
