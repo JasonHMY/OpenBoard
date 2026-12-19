@@ -18,7 +18,7 @@ import {
 } from './install.js';
 import { isAllowedUrlIp, loadRelayState, loadRelayTargets, relayLockPath, relayStatePath, relayTargetsPath, runRelayOnce, startRelayLoop } from './relay.js';
 import {
-  assertNotNpxRoot, cleanupLocalFiles, detectModeConflict, getBoardStatus, localDoctorCheck,
+  assertNotNpxRoot, cleanupLocalFiles, detectModeConflict, getBoardStatus, localDoctorCheck, localHistoryMatcher,
   localEnvPath, localLockPath, localServiceInstall, localServiceUninstall, localUp,
   readLocalEnv, readServerService, stopLocalServer, systemdQuote,
 } from './local-server.js';
@@ -574,6 +574,7 @@ async function doctor(s, id, flags = {}) {
         if (!a.revoked_at) hits.push(`board: ${id} is registered and its token works`);
         if (a.unfinished_cards) hits.push(`board: ${a.unfinished_cards} unfinished cards still held by ${id}`);
         if (a.undelivered_replies) hits.push(`board: ${a.undelivered_replies} owner replies still queued for ${id}`);
+        if (a.undelivered_tasks > 0) hits.push(`board: ${a.undelivered_tasks} tasks still assigned to ${id}`);
         if (a.open_questions) hits.push(`board: ${a.open_questions} open questions from ${id}`);
       } else if (r.status !== 404) {
         unreadable.push(`the board (answered ${r.status})`);
@@ -591,7 +592,8 @@ async function doctor(s, id, flags = {}) {
   }
   if (flags.deep) for (const f of DEEP_FILES) files.add(path.join(s.env.HOME || '', f));
   const paths = new Set([s.home, ...files]);
-  for (const h of [...scanForId([s.home], id), ...scanForId([...files], id, { filesOnly: true })]) {
+  const homeHits = scanForId([s.home], id, { isHistory: localHistoryMatcher(s) });
+  for (const h of [...homeHits, ...scanForId([...files], id, { filesOnly: true })]) {
     hits.push(`file: ${h.path}${h.line ? `:${h.line}` : ''} (${h.why ?? 'mentions the id'})${h.excerpt ? `  ${h.excerpt}` : ''}`);
   }
   // A copy of the token in a file that does not name the agent (for example an MCP client config).

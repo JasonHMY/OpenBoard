@@ -1150,7 +1150,7 @@ export function idPattern(id) {
 const SECRETISH = /(?:^relay-targets\.json(?:\.tmp\..*)?$|\.token$|\.env$|secret|credential|token)/i;
 
 // Find every mention of the id under the given paths. Excerpts never show secrets.
-export function scanForId(paths, id, { maxBytes = 5 * 1024 * 1024, filesOnly = false } = {}) {
+export function scanForId(paths, id, { maxBytes = 5 * 1024 * 1024, filesOnly = false, isHistory } = {}) {
   const re = idPattern(id);
   const hits = [];
   const seen = new Set();
@@ -1174,10 +1174,12 @@ export function scanForId(paths, id, { maxBytes = 5 * 1024 * 1024, filesOnly = f
     if (!st.isFile()) return;
     if (re.test(path.basename(p))) hits.push({ path: p, why: 'file name' });
     if (st.size > maxBytes) return;
-    const text = fs.readFileSync(p, 'utf8');
-    text.split('\n').forEach((line, i) => {
+    const bytes = fs.readFileSync(p);
+    if (!filesOnly && isHistory?.(p, st, bytes)) return;
+    const hide = SECRETISH.test(path.basename(p)) || bytes.includes(0) || /\.(?:db|sqlite3?)(?:-wal|-shm|-journal)?$/i.test(p);
+    bytes.toString('utf8').split('\n').forEach((line, i) => {
       if (!re.test(line)) return;
-      hits.push({ path: p, line: i + 1, excerpt: SECRETISH.test(path.basename(p)) ? undefined : mask(line).slice(0, 160) });
+      hits.push({ path: p, line: i + 1, excerpt: hide ? undefined : mask(line).slice(0, 160) });
     });
   };
   for (const p of paths) visit(path.resolve(p));

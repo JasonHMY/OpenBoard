@@ -84,6 +84,48 @@ export function readLocalEnv(home) {
   return parseEnvFile(localEnvPath(home));
 }
 
+// Agent ids in the local board's SQLite history are expected after removal.
+// Match only its private files, never a same-named project file or a token.
+export function localHistoryMatcher({ mode, home, url, adminKey }) {
+  if (mode !== 'local-sqlite') return;
+  const owned = (st) => st.uid === process.getuid() && !(st.mode & 0o077);
+  try {
+    const cfg = readLocalEnv(home);
+    if (cfg?.MODE !== 'local-sqlite' || !adminKey || cfg.BOARD_ADMIN_KEY !== adminKey ||
+        !cfg.BOARD_PORT || cfg.BOARD_PUBLIC_URL?.replace(/\/+$/, '') !== url ||
+        !owned(fs.lstatSync(localEnvPath(home)))) return;
+    const file = parseSqliteUrl(cfg.DATABASE_URL);
+    if (file === ':memory:') return;
+    const db = path.resolve(file);
+    const dir = fs.lstatSync(path.dirname(db));
+    const st = fs.lstatSync(db);
+    if (!dir.isDirectory() || !owned(dir) || !st.isFile() || !owned(st)) return;
+    const header = Buffer.alloc(100);
+    const fd = fs.openSync(db, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      if (fs.readSync(fd, header) !== header.length || header.toString('latin1', 0, 16) !== 'SQLite format 3\0') return;
+    } finally { fs.closeSync(fd); }
+    const pageSize = header.readUInt16BE(16) === 1 ? 65536 : header.readUInt16BE(16);
+    if (pageSize < 512 || pageSize > 65536 || (pageSize & (pageSize - 1)) || st.size % pageSize) return;
+
+    // SQLite fileformat2 and walformat: the sidecar name alone is not proof.
+    return (p, stat, bytes) => {
+      if (!owned(stat)) return false;
+      if (p === db) return stat.ino === st.ino && stat.dev === st.dev && bytes.subarray(0, 18).equals(header.subarray(0, 18));
+      if (p === db + '-wal') return bytes.length >= 32 && [0x377f0682, 0x377f0683].includes(bytes.readUInt32BE()) &&
+        bytes.readUInt32BE(4) === 3007000 && bytes.readUInt32BE(8) === pageSize;
+      if (p === db + '-shm') return bytes.length >= 32768 && bytes[12] === 1 &&
+        (bytes.readUInt32LE() === 3007000 || bytes.readUInt32BE() === 3007000);
+      if (p === db + '-journal') return bytes.length >= 28 && bytes.toString('hex', 0, 8) === 'd9d505f920a163d7' &&
+        bytes.readUInt32BE(24) === pageSize;
+      return false;
+    };
+  } catch {
+    // If the configuration or database cannot be verified, keep scanning.
+    return;
+  }
+}
+
 export function readServerPid(home) {
   try {
     const raw = fs.readFileSync(serverPidPath(home), 'utf8').trim();

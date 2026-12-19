@@ -1,0 +1,1 @@
+- Fixed: Removing a local agent no longer flags its SQLite history as leftover instructions. The check still reports credentials, project files and tasks awaiting handback without printing database contents.
