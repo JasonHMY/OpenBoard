@@ -437,9 +437,11 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       pool.query(`select q.card_id, q.id as question_id, a.revoked_at as agent_revoked_at,
                          r.id as reply_id, r.receipt, r.refusal, r.withdrawn_at, r.hold_until, r.acked_at
                   from messages q
+                  join cards c on c.id = q.card_id
                   join messages r on r.question_id = q.id and r.cancelled_at is null and r.superseded_by is null
                   join agents a on a.id = q.agent_id
-                  where q.kind = 'question' and q.source = 'card_you' and q.card_id is not null
+                  where c.state = 'waiting'
+                    and q.kind = 'question' and q.source = 'card_you' and q.card_id is not null
                     and q.withdrawn_at is null
                   order by r.id desc`),
       pool.query(`select t.id, t.agent_id, a.label as agent_label, a.revoked_at as agent_revoked_at, p.name as project,
@@ -474,7 +476,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       const ag = c.holder ? agentById.get(c.holder) : null;
       const lastSeenMs = ag?.last_seen_at ? new Date(ag.last_seen_at).getTime() : NaN;
       const agentStale = Boolean(
-        ag && (
+        c.state !== 'done' && ag && (
           ag.revoked_at ||
           (c.state === 'doing' && (!Number.isFinite(lastSeenMs) || (nowMs - lastSeenMs) > STALE_AGENT_MS))
         ),
@@ -744,8 +746,8 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
   async function ownerReplyRetry(body) {
     const replyId = parsePgBigInt(body?.reply_id);
     if (!replyId) throw new HttpError(400, { error: 'invalid_input', message: 'reply_id is required' });
-    const action = body?.action === undefined ? 'retry' : String(body.action);
-    if (action !== 'retry' && action !== 'reopen') {
+    const action = body?.action === undefined ? 'retry' : body.action;
+    if (typeof action !== 'string' || (action !== 'retry' && action !== 'reopen')) {
       throw new HttpError(400, { error: 'invalid_input', message: 'action must be retry or reopen' });
     }
     const pre = await pool.query(

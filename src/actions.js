@@ -263,7 +263,10 @@ async function getHeldCardIds(db, cardIds, nowIso) {
 
 function maskHeldCardRow(row, heldCardIds) {
   if (!row || !heldCardIds.has(String(row.id))) return row;
-  return { ...row, state: 'you', answered_at: null, last_answer: null };
+  const masked = { ...row, state: 'you' };
+  if (row.answered_at !== undefined) masked.answered_at = null;
+  if (row.last_answer !== undefined) masked.last_answer = null;
+  return masked;
 }
 
 async function listCards({ pool, agent, baseKey }, input) {
@@ -471,6 +474,13 @@ async function writeCard({ pool, agent, baseKey, adminKey }, input) {
       if (version === null) throw new Rejection('invalid-input', 'base is not a write_base from this board; read the card again');
       if (!now) throw new Rejection('not-found', `No card ${key} in ${project.name}; write with base null to create it`);
       if (now.version !== version) throw stale(baseKey, project.name, await maskForStale(now), `The card is at version ${now.version}, not ${version}`, shown);
+    }
+
+    if (now && now.state === 'waiting') {
+      const held = await getHeldCardIds(c, [now.id], nowIso);
+      if (held.size > 0) {
+        throw new Rejection('conflict', 'Card has a pending owner decision in its undo window; retry shortly', { retryable: true });
+      }
     }
 
     const nextState = state ?? now?.state ?? 'todo';

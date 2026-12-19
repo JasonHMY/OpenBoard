@@ -136,6 +136,8 @@ describe('Wave 1 Batch 1D-1: server-side 5s Undo, reply retry/reopen, relay pagi
     assert.equal(listYou.data.cards.length, 1);
     assert.equal(listYou.data.cards[0].key, 'ship-check');
     assert.equal(listYou.data.cards[0].state, 'you');
+    assert.equal('answered_at' in listYou.data.cards[0], false, 'list_cards must not add answered_at on held card');
+    assert.equal('last_answer' in listYou.data.cards[0], false, 'list_cards must not add last_answer on held card');
 
     const listWaiting = await board.act(tok, 'list_cards', { project: 'Alpha', state: 'waiting' });
     assert.equal(listWaiting.status, 200);
@@ -153,6 +155,27 @@ describe('Wave 1 Batch 1D-1: server-side 5s Undo, reply retry/reopen, relay pagi
     assert.equal(staleWrite.data.why, 'stale-base');
     assert.equal(staleWrite.data.card.state, 'you');
     assert.equal(staleWrite.data.card.last_answer, null);
+
+    // P1-1 regression: write_card with current write_base (v2) during hold window MUST reject 409 conflict
+    // without leaking last_answer or mutating state (omit state, state='doing', state='you').
+    const baseV2 = readHeld.data.card.write_base;
+    for (const patch of [
+      { body: 'Minor body tweak during hold' },
+      { state: 'doing', title: 'Hijack to doing during hold' },
+      { state: 'you', title: 'Re-ask during hold', ask: 'New ask?' },
+    ]) {
+      const heldWrite = await board.act(tok, 'write_card', {
+        project: 'Alpha',
+        key: 'ship-check',
+        base: baseV2,
+        ...patch,
+      });
+      assert.equal(heldWrite.status, 409);
+      assert.equal(heldWrite.data.why, 'conflict');
+      assert.equal(heldWrite.data.retryable, true);
+      assert.equal(heldWrite.data.card, undefined);
+      assert.equal(JSON.stringify(heldWrite.data).includes('Ship'), false);
+    }
 
     // Queue a newer task (#N+1) right after held reply (#N).
     const taskRes = await owner('POST', '/owner/task', {
@@ -350,7 +373,11 @@ describe('Wave 1 Batch 1D-1: server-side 5s Undo, reply retry/reopen, relay pagi
     const r2Id = retried.data.reply_id_str;
     assert.notEqual(r2Id, r1Id);
 
-    // Retrying already-superseded r1 returns 409 already_handled.
+    // Retrying already-superseded r1 returns 409 already_handled; non-string action returns 400 invalid_input.
+    const badAction = await owner('POST', '/owner/reply/retry', { reply_id: r1Id, action: ['retry'] });
+    assert.equal(badAction.status, 400);
+    assert.equal(badAction.data.error, 'invalid_input');
+
     const dupRetry = await owner('POST', '/owner/reply/retry', { reply_id: r1Id, action: 'retry' });
     assert.equal(dupRetry.status, 409);
     assert.equal(dupRetry.data.error, 'already_handled');
@@ -411,7 +438,16 @@ describe('Wave 1 Batch 1D-1: server-side 5s Undo, reply retry/reopen, relay pagi
     const stStale = await owner('GET', '/owner/state');
     assert.equal(stStale.data.cards.find((c) => c.key === 'retry-card').agent_stale, true);
 
-    // Open a fresh question, then revoke agent -> ownerReply returns 409 agent_revoked.
+    // Open a fresh question and a historical done card, then revoke agent ->
+    // ownerReply returns 409 agent_revoked and historical done card stays agent_stale=false.
+    const cDone = await board.act(tok, 'write_card', {
+      project: 'Beta',
+      key: 'done-card',
+      base: null,
+      title: 'Finished earlier',
+      state: 'done',
+    });
+    assert.equal(cDone.status, 200);
     const cYou = await board.act(tok, 'write_card', {
       project: 'Beta',
       key: 'revoke-card',
@@ -424,6 +460,10 @@ describe('Wave 1 Batch 1D-1: server-side 5s Undo, reply retry/reopen, relay pagi
     const qRev = (await owner('GET', '/owner/state')).data.questions.find((q) => q.key === 'revoke-card');
     const revRes = await board.admin('POST', '/admin/agents/agent-b/revoke', {});
     assert.equal(revRes.status, 200);
+
+    const stAfterRev = await owner('GET', '/owner/state');
+    assert.equal(stAfterRev.data.cards.find((c) => c.key === 'done-card').agent_stale, false);
+    assert.equal(stAfterRev.data.cards.find((c) => c.key === 'revoke-card').agent_stale, true);
 
     const ansRevoked = await owner('POST', '/owner/reply', { question_id: qRev.id_str, text: 'Yes' });
     assert.equal(ansRevoked.status, 409);
