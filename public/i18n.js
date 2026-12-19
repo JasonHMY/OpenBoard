@@ -39,6 +39,10 @@ export const BODY_PATTERNS = {
 
 export const STRINGS = {
   en: {
+    recoverTask: 'Review your task draft',
+    recoverUnsent: 'Copy this unsent draft before leaving this tab.',
+    recoverSending: 'Delivery is unconfirmed. Check the task list before resending.',
+    discardTask: 'Discard draft',
     getStarted: 'Get started',
     cardClose: 'Close card',
     confirmClose: 'Close this card? Any open card question will be withdrawn.',
@@ -256,6 +260,10 @@ export const STRINGS = {
     tryDemo: 'Try interactive demo',
   },
   zh: {
+    recoverTask: '查看任务草稿',
+    recoverUnsent: '任务还没发出。离开这个标签页前，请先复制草稿。',
+    recoverSending: '还无法确认任务是否已发出。重新发送前，请先核对任务列表。',
+    discardTask: '丢弃草稿',
     getStarted: '开始使用',
     cardClose: '关闭卡片',
     confirmClose: '关闭这张卡片？卡片上待答的问题也会撤回。',

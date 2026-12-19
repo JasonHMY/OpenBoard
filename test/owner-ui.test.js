@@ -191,3 +191,79 @@ test('owner controls, attention changes and invite lifetime in isolated Chrome',
   assert.deepEqual(await evalJs("[el('#invite-code').value, document.title]"), ['', 'OpenBoard']);
   assert.deepEqual(errors, []);
 });
+
+test('a replacement login preserves task text in the old tab only, without resubmitting', { timeout: 30000 }, async t => {
+  const chrome = findChrome();
+  if (!chrome) return t.skip('Chrome unavailable');
+  const board = await startBoard();
+  t.after(() => board.close());
+  await board.project('first');
+  await board.addAgent('sender');
+  const { send, evalJs, on, close } = await openCdp(chrome, tempDir('draft-tabs'));
+  t.after(close);
+  await send('Page.enable');
+  const link = async () => (await board.admin('POST', '/admin/login-links', {})).data.url;
+  async function until(expression) {
+    for (let i = 0; i < 100; i++) {
+      if (await evalJs('Boolean(' + expression + ')')) return;
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    assert.fail('Expected browser state: ' + expression);
+  }
+  async function draft(submit) {
+    const loaded = new Promise(resolve => on('Page.loadEventFired', resolve));
+    await send('Page.navigate', { url: await link() });
+    await loaded;
+    await until("document.querySelector('.signed-in')");
+    await evalJs(`(() => {
+      const el = id => document.getElementById(id);
+      el('compose-toggle').click();
+      el('compose-agent').value = 'sender';
+      el('compose-agent').dispatchEvent(new Event('change'));
+      el('compose-text').value = 'keep in old tab';
+      window.originalSession = localStorage.getItem('wb-session');
+      window.posts = 0;
+      const previous = window.fetch;
+      window.fetch = (url, ...args) => {
+        if (url !== '/owner/task') return previous(url, ...args);
+        posts++;
+        return new Promise(resolve => { window.completeTask = status => resolve(Response.json({}, { status })); });
+      };
+      if (${submit}) el('compose-form').requestSubmit();
+    })()`);
+    assert.equal(await evalJs('posts'), Number(submit));
+  }
+  for (const status of [null, 503, 200]) {
+    const pending = status !== null;
+    await draft(pending);
+    await send('Runtime.evaluate', {
+      expression: 'window.peer = window.open(' + JSON.stringify(await link()) + ', "_blank"); true', userGesture: true,
+    });
+    await until("peer && peer.document.querySelector('.signed-in') && document.querySelector('.sign-in-box')");
+    assert.equal(await evalJs("document.querySelector('#task-recovery').open"), false);
+    await evalJs("document.querySelector('#task-recovery summary').click()");
+    assert.equal(await evalJs("document.querySelector('#recovered-task').value"), 'keep in old tab');
+    if (pending) await evalJs('completeTask(' + status + ')');
+    if (status === 200) await until("!document.querySelector('#task-recovery')");
+    assert.deepEqual(await evalJs(`[
+      !!localStorage.getItem('wb-session') && localStorage.getItem('wb-session') !== originalSession,
+      document.querySelector('#compose-text').value,
+      document.querySelector('#recovered-task')?.value ?? null,
+      document.querySelector('#recovered-task')?.readOnly ?? null,
+      peer.document.querySelector('#compose-text').value,
+      peer.document.querySelector('#recovered-task') === null,
+      JSON.stringify([localStorage,sessionStorage]).includes('keep in old tab'), posts
+    ]`), [true, '', status === 200 ? null : 'keep in old tab', status === 200 ? null : true, '', true, false, Number(pending)]);
+    if (status === 503) {
+      await evalJs("document.querySelector('#task-recovery button').click()");
+      assert.equal(await evalJs("document.querySelector('#task-recovery') === null"), true);
+    }
+    await evalJs("peer.document.querySelector('#logout-side').click()");
+    await until("!localStorage.getItem('wb-session') && !document.querySelector('#recovered-task')");
+    await evalJs('peer.close()');
+  }
+  await draft(false);
+  await evalJs("document.querySelector('#logout-side').click()");
+  await until("document.querySelector('.sign-in-box')");
+  assert.equal(await evalJs("!document.querySelector('#recovered-task') && !document.querySelector('#compose-text').value"), true);
+});

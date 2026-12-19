@@ -836,8 +836,26 @@ function focusedReplyQuestionKey(newData) {
 let loadSeq = 0;
 let loadingMoreTasks = false;
 
+// Only the displaced tab may recover this text. Never persist it or restore a recipient.
+let recoveredTask = null;
+function discardRecoveredTask() {
+  recoveredTask = null;
+  $('task-recovery')?.remove();
+}
+
 function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedDrafts = true, sessionChanged = false } = {}) {
   if (expectedEpoch !== sessionEpoch) return;
+  // A response can beat the other tab's storage event to the event loop.
+  if (!sessionChanged && session && !IS_DEMO) {
+    try {
+      const latest = localStorage.getItem('wb-session');
+      if (latest && latest !== session) sessionChanged = true;
+    } catch { /* Storage is unavailable. */ }
+  }
+  const draft = $('compose-text').value;
+  if (sessionChanged && preserveUncommittedDrafts && !loggingOut && draft.trim()) {
+    recoveredTask = { text: draft, sending: composeSubmitting, epoch: sessionEpoch };
+  }
   sessionEpoch += 1;
   closeInvite();
   ownerWrites.clear();
@@ -1478,6 +1496,12 @@ function render({ animateFlip = false } = {}) {
       h('h2', { text: t('signInTitle') }),
       ui.error ? h('p', { class: 'error-text', text: ui.error }) : null,
       h('p', { class: 'muted', text: t('signInBody') }),
+      recoveredTask && h('details', { id: 'task-recovery' },
+        h('summary', { text: t('recoverTask') }),
+        h('p', { class: 'muted', text: t(recoveredTask.sending ? 'recoverSending' : 'recoverUnsent') }),
+        h('textarea', { id: 'recovered-task', readonly: true, rows: 4, autocomplete: 'off',
+          'aria-label': t('recoverTask'), text: recoveredTask.text }),
+        h('button', { type: 'button', class: 'ghost-btn', text: t('discardTask'), onclick: discardRecoveredTask })),
       h('a', { class: 'ghost-btn demo-entry-btn', href: '/demo', text: t('tryDemo') })));
     return;
   }
@@ -3200,7 +3224,10 @@ $('compose-form').addEventListener('submit', async (ev) => {
       }
       return;
     }
-    if (reqEpoch !== sessionEpoch) return;
+    if (reqEpoch !== sessionEpoch) {
+      if (r.status === 200 && recoveredTask?.epoch === reqEpoch) discardRecoveredTask();
+      return;
+    }
     if (r.status === 401) {
       handleUnauthorized(reqEpoch);
       return;
@@ -3472,7 +3499,7 @@ window.addEventListener('pageshow', (ev) => {
 
 function idleForUpdate() {
   return !document.activeElement?.matches('input, textarea, select, [contenteditable]')
-    && !document.querySelector('dialog[open]') && !composerOpen && !composeSubmitting
+    && !document.querySelector('dialog[open]') && !composerOpen && !composeSubmitting && !recoveredTask
     && $('top-more').getAttribute('aria-expanded') === 'false'
     && !ui.drafts.size && !$('compose-text').value && !$('proj-new-slug').value && !$('proj-new-display').value
     && !pendingReplies.size && !optimisticUndos.size
@@ -3481,11 +3508,15 @@ function idleForUpdate() {
 
 $('refresh-now').addEventListener('click', () => location.reload());
 if (!IS_DEMO) {
+  window.addEventListener('pagehide', discardRecoveredTask);
   window.addEventListener('storage', event => {
-    if (event.storageArea !== localStorage || !session) return;
-    if (event.key === null || (event.key === 'wb-session' && event.newValue !== session)) {
+    if (event.storageArea !== localStorage) return;
+    const signedOut = event.key === null || (event.key === 'wb-session' && !event.newValue);
+    if (signedOut) discardRecoveredTask();
+    if (!session) return;
+    if (signedOut || (event.key === 'wb-session' && event.newValue !== session)) {
       // Never clear a replacement session written by another tab.
-      handleUnauthorized(sessionEpoch, { sessionChanged: true });
+      handleUnauthorized(sessionEpoch, { sessionChanged: true, preserveUncommittedDrafts: !signedOut });
     } else if (event.key === 'ob-notify' && event.newValue !== '1') {
       notifyEnabled = false;
       syncNotificationControls();
