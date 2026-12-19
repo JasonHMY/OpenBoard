@@ -34,6 +34,7 @@ export async function forwardMcpLine(line, { url, token, fetchImpl = fetch, stdo
   const isNotification = !isBatch && parsed && typeof parsed === 'object' && !Object.hasOwn(parsed, 'id');
 
   let res;
+  let text = '';
   try {
     res = await fetchImpl(`${url.replace(/\/+$/, '')}/mcp`, {
       method: 'POST',
@@ -44,6 +45,8 @@ export async function forwardMcpLine(line, { url, token, fetchImpl = fetch, stdo
       },
       body: trimmed,
     });
+    if (res.status === 202 || res.status === 204) return;
+    text = await res.text();
   } catch (err) {
     const msg = `Cannot reach OpenBoard MCP endpoint: ${err?.cause?.code ?? err?.message ?? 'network error'}`;
     if (isNotification) {
@@ -54,8 +57,6 @@ export async function forwardMcpLine(line, { url, token, fetchImpl = fetch, stdo
     return;
   }
 
-  if (res.status === 202 || res.status === 204) return;
-  const text = await res.text();
   if (!text.trim()) {
     if (!res.ok && !isNotification) {
       writeLine(stdout, rpcError(requestId, -32000, `OpenBoard MCP returned HTTP ${res.status}`));
@@ -85,11 +86,15 @@ export async function forwardMcpLine(line, { url, token, fetchImpl = fetch, stdo
 
 export async function runStdioMcpBridge({ url, token, stdin = process.stdin, stdout = process.stdout, stderr = process.stderr, fetchImpl = fetch }) {
   let buf = '';
+  let discarding = false;
   let chain = Promise.resolve();
   const enqueue = (line) => {
     chain = chain.then(() => forwardMcpLine(line, { url, token, fetchImpl, stdout, stderr })).catch((err) => {
       stderr.write(`openboard mcp: ${redact(err?.message ?? String(err))}\n`);
     });
+  };
+  const enqueueError = (code, message) => {
+    chain = chain.then(() => { writeLine(stdout, rpcError(null, code, message)); }).catch(() => {});
   };
 
   await new Promise((resolve, reject) => {
@@ -100,17 +105,25 @@ export async function runStdioMcpBridge({ url, token, stdin = process.stdin, std
       while (nl !== -1) {
         const line = buf.slice(0, nl);
         buf = buf.slice(nl + 1);
-        enqueue(line);
+        if (discarding) {
+          discarding = false;
+        } else {
+          enqueue(line);
+        }
         nl = buf.indexOf('\n');
       }
-      if (Buffer.byteLength(buf, 'utf8') > MAX_LINE_BYTES * 2) {
+      if (!discarding && Buffer.byteLength(buf, 'utf8') > MAX_LINE_BYTES) {
+        discarding = true;
         buf = '';
-        writeLine(stdout, rpcError(null, -32600, 'JSON-RPC line exceeds maximum size'));
+        enqueueError(-32600, 'JSON-RPC message exceeds 256 KB limit');
+      } else if (discarding) {
+        buf = '';
       }
     });
     stdin.on('end', () => {
-      if (buf.trim()) enqueue(buf);
+      if (!discarding && buf.trim()) enqueue(buf);
       buf = '';
+      discarding = false;
       resolve();
     });
     stdin.on('error', reject);

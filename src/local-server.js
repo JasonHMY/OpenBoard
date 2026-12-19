@@ -797,12 +797,17 @@ function moveFileWithExdevFallback(src, dest) {
     const data = fs.readFileSync(src);
     const fd = fs.openSync(tmp, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | nofollow, 0o600);
     try {
-      fs.writeFileSync(fd, data);
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
+      try {
+        fs.writeFileSync(fd, data);
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.renameSync(tmp, dest);
+    } catch (err) {
+      try { fs.unlinkSync(tmp); } catch {}
+      throw err;
     }
-    fs.renameSync(tmp, dest);
     fs.unlinkSync(src);
   }
 }
@@ -844,6 +849,14 @@ export function moveDbToTrash(dbPath, { env = process.env, platform = process.pl
   const trashRoot = path.join(dataHome, 'Trash');
   const filesDir = path.join(trashRoot, 'files');
   const infoDir = path.join(trashRoot, 'info');
+  for (const d of [dataHome, trashRoot, filesDir, infoDir]) {
+    try {
+      const st = fs.lstatSync(d);
+      if (st.isSymbolicLink() || !st.isDirectory()) return null;
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e;
+    }
+  }
   fs.mkdirSync(filesDir, { recursive: true, mode: 0o700 });
   fs.mkdirSync(infoDir, { recursive: true, mode: 0o700 });
   for (const d of [trashRoot, filesDir, infoDir]) {

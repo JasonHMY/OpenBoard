@@ -239,6 +239,33 @@ async function listProjects({ pool, agent }) {
   };
 }
 
+function tsParam(db, index) {
+  return isSqlite(db) ? `$${index}` : `cast($${index} as timestamptz)`;
+}
+
+async function getHeldCardIds(db, cardIds, nowIso) {
+  if (!cardIds.length) return new Set();
+  const ph = cardIds.map((_, i) => `cast($${i + 1} as bigint)`).join(', ');
+  const nowIdx = cardIds.length + 1;
+  const { rows } = await db.query(
+    `select distinct q.card_id
+     from messages r
+     join messages q on q.id = r.question_id
+     where r.kind = 'reply'
+       and r.cancelled_at is null and r.withdrawn_at is null and r.superseded_by is null
+       and r.hold_until is not null and r.hold_until > ${tsParam(db, nowIdx)}
+       and q.kind = 'question' and q.source = 'card_you'
+       and q.card_id in (${ph})`,
+    [...cardIds, nowIso],
+  );
+  return new Set(rows.map((r) => String(r.card_id)));
+}
+
+function maskHeldCardRow(row, heldCardIds) {
+  if (!row || !heldCardIds.has(String(row.id))) return row;
+  return { ...row, state: 'you', answered_at: null, last_answer: null };
+}
+
 async function listCards({ pool, agent, baseKey }, input) {
   const state = optionalEnum(input, 'state', READ_CARD_STATES);
   let projects;
@@ -253,13 +280,22 @@ async function listCards({ pool, agent, baseKey }, input) {
   const ids = projects.map((p) => p.id);
   const inPlaceholders = ids.map((_, i) => `cast($${i + 1} as bigint)`).join(', ');
   const stateParam = ids.length + 1;
+  const sqlStateFilter = state === 'you'
+    ? `state in ('you', 'waiting')`
+    : `(cast($${stateParam} as text) is null or state = $${stateParam})`;
+  const sqlParams = state === 'you' ? [...ids] : [...ids, state ?? null];
   const { rows } = await pool.query(
-    `select project_id, key, title, state, holder, version, created_at, updated_at, updated_by from cards
-     where project_id in (${inPlaceholders}) and (cast($${stateParam} as text) is null or state = $${stateParam})
-     order by updated_at desc, id desc limit 500`,
-    [...ids, state ?? null],
+    `select id, project_id, key, title, state, holder, version, created_at, updated_at, updated_by from cards
+     where project_id in (${inPlaceholders}) and ${sqlStateFilter}
+     order by updated_at desc, id desc limit 1000`,
+    sqlParams,
   );
-  return { cards: rows.map((r) => cardOut(baseKey, names.get(String(r.project_id)), r)) };
+  const nowIso = new Date().toISOString();
+  const waitingIds = rows.filter((r) => r.state === 'waiting').map((r) => r.id);
+  const heldCardIds = await getHeldCardIds(pool, waitingIds, nowIso);
+  const masked = rows.map((r) => maskHeldCardRow(r, heldCardIds));
+  const filtered = state ? masked.filter((r) => r.state === state) : masked;
+  return { cards: filtered.slice(0, 500).map((r) => cardOut(baseKey, names.get(String(r.project_id)), r)) };
 }
 
 const CARD_COLS = `id, key, title, state, body, holder, version,
@@ -273,7 +309,12 @@ async function readCard({ pool, baseKey }, input) {
     `select ${CARD_COLS} from cards where project_id = $1 and key = $2`,
     [project.id, key],
   );
-  return { card: rows.length ? cardOut(baseKey, project.name, rows[0]) : null };
+  if (!rows.length) return { card: null };
+  const row = rows[0];
+  const heldCardIds = row.state === 'waiting'
+    ? await getHeldCardIds(pool, [row.id], new Date().toISOString())
+    : new Set();
+  return { card: cardOut(baseKey, project.name, maskHeldCardRow(row, heldCardIds)) };
 }
 
 function parseNullableText(input, field, max) {
@@ -375,6 +416,7 @@ function sameJson(a, b) {
 
 async function writeCard({ pool, agent, baseKey, adminKey }, input) {
   const project = await existingProject(pool, input.project);
+  if (typeof input.key === 'string') blockCredentials(adminKey, input.key);
   const key = requireString(input, 'key', { pattern: KEY, max: 80 });
   if (!Object.hasOwn(input, 'base')) {
     throw new Rejection('invalid-input', 'base is required: the write_base you read, or null to create');
@@ -393,6 +435,7 @@ async function writeCard({ pool, agent, baseKey, adminKey }, input) {
 
   blockCredentials(
     adminKey,
+    key,
     title,
     body,
     askField.value,
@@ -414,14 +457,20 @@ async function writeCard({ pool, agent, baseKey, adminKey }, input) {
     await lockLiveAgent(c, agent.id);
     const current = await c.query(`select ${CARD_COLS} from cards where project_id = $1 and key = $2 for update`, [project.id, key]);
     const now = current.rows[0];
+    const nowIso = new Date().toISOString();
+    const maskForStale = async (row) => {
+      if (!row || row.state !== 'waiting') return row;
+      const held = await getHeldCardIds(c, [row.id], nowIso);
+      return maskHeldCardRow(row, held);
+    };
     if (input.base === null) {
-      if (now) throw stale(baseKey, project.name, now, 'The card already exists', shown);
+      if (now) throw stale(baseKey, project.name, await maskForStale(now), 'The card already exists', shown);
       if (!title) throw new Rejection('invalid-input', 'A new card needs a title');
     } else {
       const version = baseVersion(baseKey, project.name, key, input.base);
       if (version === null) throw new Rejection('invalid-input', 'base is not a write_base from this board; read the card again');
       if (!now) throw new Rejection('not-found', `No card ${key} in ${project.name}; write with base null to create it`);
-      if (now.version !== version) throw stale(baseKey, project.name, now, `The card is at version ${now.version}, not ${version}`, shown);
+      if (now.version !== version) throw stale(baseKey, project.name, await maskForStale(now), `The card is at version ${now.version}, not ${version}`, shown);
     }
 
     const nextState = state ?? now?.state ?? 'todo';
@@ -438,7 +487,8 @@ async function writeCard({ pool, agent, baseKey, adminKey }, input) {
       ? (optionsField.present ? optionsField.value : null)
       : (optionsField.present ? optionsField.value : (now?.options ?? null));
     const nextSteps = stepsField.present ? stepsField.value : (now?.steps ?? null);
-    const nextDueAt = dueAtField.present ? dueAtField.value : (now?.due_at ?? null);
+    const clearDueOnStateChange = Boolean(now) && now.state !== nextState && (nextState === 'you' || nextState === 'todo' || nextState === 'done');
+    const nextDueAt = dueAtField.present ? dueAtField.value : (clearDueOnStateChange ? null : (now?.due_at ?? null));
     const nextPreviewUrl = previewUrlField.present ? previewUrlField.value : (now?.preview_url ?? null);
 
     if (nextState === 'you') {
@@ -473,7 +523,7 @@ async function writeCard({ pool, agent, baseKey, adminKey }, input) {
       ));
       if (!rows.length) {
         const raced = await c.query(`select ${CARD_COLS} from cards where project_id = $1 and key = $2`, [project.id, key]);
-        throw stale(baseKey, project.name, raced.rows[0], 'The card already exists', shown);
+        throw stale(baseKey, project.name, await maskForStale(raced.rows[0]), 'The card already exists', shown);
       }
     } else {
       ({ rows } = await c.query(
@@ -523,19 +573,45 @@ async function writeCard({ pool, agent, baseKey, adminKey }, input) {
         sameJson(existingQ.options, nextOptions);
       if (!unchanged) {
         if (existingQ) {
+          // 3-step update: withdraw first to release unique partial index messages_open_card_you, insert newQ, then link superseded_by.
           await c.query('update messages set withdrawn_at = now() where id = $1', [existingQ.id]);
         }
-        await c.query(
+        const insertedQ = await c.query(
           `insert into messages (kind, source, card_id, agent_id, project_id, card_key, body, suggest, options)
-           values ('question', 'card_you', $1, $2, $3, $4, $5, $6, $7)`,
+           values ('question', 'card_you', $1, $2, $3, $4, $5, $6, $7)
+           returning id`,
           [
             saved.id, agent.id, project.id, key, nextAsk, nextSuggest,
             nextOptions === null ? null : JSON.stringify(nextOptions),
           ],
         );
+        if (existingQ && insertedQ.rows[0]?.id !== undefined) {
+          await c.query('update messages set superseded_by = cast($2 as bigint) where id = cast($1 as bigint)', [
+            existingQ.id,
+            insertedQ.rows[0].id,
+          ]);
+        }
       }
     } else if (existingQ) {
       await c.query('update messages set withdrawn_at = now() where id = $1', [existingQ.id]);
+    }
+
+    // Auto-ack released card_you replies for this agent when the agent advances an existing card.
+    // Replies keep source='ask_owner' and card_id=NULL per schema CHECK, so link via parent question q.
+    if (input.base !== null) {
+      await c.query(
+        `update messages
+         set acked_at = now(), fetched_at = coalesce(fetched_at, now()), receipt = 'delivered'
+         where kind = 'reply' and agent_id = $1
+           and acked_at is null and withdrawn_at is null and cancelled_at is null and superseded_by is null
+           and (hold_until is null or hold_until <= ${tsParam(c, 3)})
+           and exists (
+             select 1 from messages q
+             where q.id = messages.question_id and q.kind = 'question'
+               and q.source = 'card_you' and q.card_id = cast($2 as bigint)
+           )`,
+        [agent.id, saved.id, nowIso],
+      );
     }
 
     const card = cardOut(baseKey, project.name, saved);
@@ -595,27 +671,44 @@ async function fetchReplies({ pool, agent }, input) {
   const after = input.after === undefined ? '0' : parsePgBigInt(input.after, { allowZero: true });
   if (after === null) throw new Rejection('invalid-input', 'after must be 0 or a positive integer id');
   const limit = optionalInt(input, 'limit', 1, 20) ?? 20;
-  const { rows, instanceId, routeVersion, routeBoundBy } = await tx(pool, async (c) => {
+  const nowIso = new Date().toISOString();
+  const { rows, hasMore, instanceId, routeVersion, routeBoundBy } = await tx(pool, async (c) => {
     const agRes = await c.query(
       'select route_version, route_bound_by from agents where id = $1 and revoked_at is null for share',
       [agent.id],
     );
     if (!agRes.rows.length) throw new Revoked('agent revoked');
     const meta = await c.query('select instance_id from board_meta where id = 1');
+    // Monotonic visibility barrier: do not return messages with id > earliest active hold_until reply
+    // for this agent so persistent next_after cursors never skip a reply once its 5s undo window closes.
+    const heldRes = await c.query(
+      `select min(id) as min_held_id from messages
+       where agent_id = $1 and kind in ('reply', 'task')
+         and acked_at is null and withdrawn_at is null and cancelled_at is null and superseded_by is null
+         and hold_until is not null and hold_until > ${tsParam(c, 2)}`,
+      [agent.id, nowIso],
+    );
+    const minHeldId = heldRes.rows[0]?.min_held_id ?? null;
+
     let res;
+    let more = false;
     if (isSqlite(c)) {
       const picked = await c.query(
         `select id from messages
          where agent_id = $1 and kind in ('reply', 'task')
            and acked_at is null and withdrawn_at is null and cancelled_at is null and superseded_by is null
+           and (hold_until is null or hold_until <= ${tsParam(c, 5)})
            and id > cast($2 as bigint)
+           and (cast($4 as bigint) is null or id < cast($4 as bigint))
          order by id limit $3`,
-        [agent.id, after, limit],
+        [agent.id, after, limit + 1, minHeldId, nowIso],
       );
-      if (!picked.rows.length) {
+      more = picked.rows.length > limit;
+      const pageRows = more ? picked.rows.slice(0, limit) : picked.rows;
+      if (!pageRows.length) {
         res = { rows: [] };
       } else {
-        const pickedIds = picked.rows.map((r) => r.id);
+        const pickedIds = pageRows.map((r) => r.id);
         const ph = pickedIds.map((_, i) => `cast($${i + 1} as bigint)`).join(', ');
         await c.query(
           `update messages set fetched_at = coalesce(fetched_at, now())
@@ -633,30 +726,42 @@ async function fetchReplies({ pool, agent }, input) {
         );
       }
     } else {
-      res = await c.query(
-        `with picked as (
-           select id from messages
-           where agent_id = $1 and kind in ('reply', 'task')
-             and acked_at is null and withdrawn_at is null and cancelled_at is null and superseded_by is null
-             and id > cast($2 as bigint)
-           order by id limit $3
-           for update
-         ), marked as (
-           update messages m set fetched_at = coalesce(m.fetched_at, now())
-           from picked
-           where m.id = picked.id
-             and m.acked_at is null and m.withdrawn_at is null and m.cancelled_at is null and m.superseded_by is null
-           returning m.*
-         )
-         select r.id, r.kind, r.question_id, q.body as question, p.name as project, r.card_key, r.reply_kind, r.body,
-                r.created_at, r.fetched_at
-         from marked r left join messages q on q.id = r.question_id join projects p on p.id = r.project_id
-         order by r.id`,
-        [agent.id, after, limit],
+      const picked = await c.query(
+        `select id from messages
+         where agent_id = $1 and kind in ('reply', 'task')
+           and acked_at is null and withdrawn_at is null and cancelled_at is null and superseded_by is null
+           and (hold_until is null or hold_until <= ${tsParam(c, 5)})
+           and id > cast($2 as bigint)
+           and (cast($4 as bigint) is null or id < cast($4 as bigint))
+         order by id limit $3
+         for update`,
+        [agent.id, after, limit + 1, minHeldId, nowIso],
       );
+      more = picked.rows.length > limit;
+      const pageRows = more ? picked.rows.slice(0, limit) : picked.rows;
+      if (!pageRows.length) {
+        res = { rows: [] };
+      } else {
+        const pickedIds = pageRows.map((r) => r.id);
+        const ph = pickedIds.map((_, i) => `cast($${i + 1} as bigint)`).join(', ');
+        res = await c.query(
+          `with marked as (
+             update messages m set fetched_at = coalesce(m.fetched_at, now())
+             where m.id in (${ph})
+               and m.acked_at is null and m.withdrawn_at is null and m.cancelled_at is null and m.superseded_by is null
+             returning m.*
+           )
+           select r.id, r.kind, r.question_id, q.body as question, p.name as project, r.card_key, r.reply_kind, r.body,
+                  r.created_at, r.fetched_at
+           from marked r left join messages q on q.id = r.question_id join projects p on p.id = r.project_id
+           order by r.id`,
+          pickedIds,
+        );
+      }
     }
     return {
       rows: res.rows,
+      hasMore: more,
       instanceId: meta.rows[0]?.instance_id ?? null,
       routeVersion: agRes.rows[0].route_version,
       routeBoundBy: agRes.rows[0].route_bound_by,
@@ -678,12 +783,14 @@ async function fetchReplies({ pool, agent }, input) {
       created_at: r.created_at,
       claimed_at: r.fetched_at,
     }));
-  const nextAfterStr = replies.length ? replies[replies.length - 1].reply_id_str : after;
+  // Advance cursor using the unfiltered page tail so permission-filtered messages never stall pagination.
+  const nextAfterStr = rows.length ? formatWireIdStr(rows[rows.length - 1].id) : after;
   return {
     board_instance_id: instanceId,
     route_version: routeVersion,
     route_bound_by: routeBoundBy,
     replies,
+    has_more: hasMore,
     next_after: formatWireId(nextAfterStr),
     next_after_str: nextAfterStr,
   };
@@ -720,14 +827,17 @@ async function ackReplies({ pool, agent, adminKey }, input) {
   const ordered = [...normalized].sort((a, b) => (BigInt(a.idStr) < BigInt(b.idStr) ? -1 : BigInt(a.idStr) > BigInt(b.idStr) ? 1 : a.idx - b.idx));
   return tx(pool, async (c) => {
     await lockLiveAgent(c, agent.id);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     const out = new Array(normalized.length);
     for (const r of ordered) {
       const updated = await c.query(
         `update messages set acked_at = now(), fetched_at = coalesce(fetched_at, now()), receipt = $3, refusal = $4
          where id = cast($1 as bigint) and agent_id = $2 and kind in ('reply', 'task')
            and acked_at is null and withdrawn_at is null and cancelled_at is null and superseded_by is null
+           and (hold_until is null or hold_until <= ${tsParam(c, 5)})
          returning id, receipt`,
-        [r.idStr, agent.id, r.status, r.refusal],
+        [r.idStr, agent.id, r.status, r.refusal, nowIso],
       );
       if (updated.rows.length) {
         out[r.idx] = { reply_id: r.wireId, status: r.status };
@@ -740,12 +850,20 @@ async function ackReplies({ pool, agent, adminKey }, input) {
         continue;
       }
       const known = await c.query(
-        `select receipt, withdrawn_at, cancelled_at, superseded_by from messages
+        `select receipt, withdrawn_at, cancelled_at, superseded_by, hold_until, acked_at from messages
          where id = cast($1 as bigint) and agent_id = $2 and kind in ('reply', 'task')`,
         [r.idStr, agent.id],
       );
       const row = known.rows[0];
-      const finalStatus = !row ? 'not-found' : (row.receipt ?? (row.cancelled_at || row.superseded_by || row.withdrawn_at ? 'withdrawn' : 'not-found'));
+      const isHeld = Boolean(
+        row && !row.acked_at && !row.withdrawn_at && !row.cancelled_at && !row.superseded_by &&
+        row.hold_until && new Date(row.hold_until).getTime() > nowMs,
+      );
+      const finalStatus = !row
+        ? 'not-found'
+        : isHeld
+          ? 'held'
+          : (row.receipt ?? (row.cancelled_at || row.superseded_by || row.withdrawn_at ? 'withdrawn' : 'not-found'));
       out[r.idx] = { reply_id: r.wireId, status: finalStatus };
     }
     return { receipts: out };

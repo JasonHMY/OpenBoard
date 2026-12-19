@@ -765,231 +765,247 @@ export async function runRelayOnce({
         continue;
       }
 
-      const fetched = await boardPost(baseUrl, '/api/v1/fetch_replies', ag.token, { limit: 20 });
-      if (fetched.status === 401) {
-        summary.revoked += 1;
-        continue;
-      }
-      if (fetched.status !== 200) {
-        summary.errors += 1;
-        continue;
-      }
-      const instanceId = fetched.data.board_instance_id;
-      const snapshotVersion = fetched.data.route_version;
-      if (typeof instanceId !== 'string' || !instanceId || !Number.isInteger(snapshotVersion) || snapshotVersion < 1) {
-        summary.errors += 1;
-        continue;
-      }
-      const replies = Array.isArray(fetched.data.replies) ? fetched.data.replies : [];
-
-      // Persist newly fetched snapshot bindings (route_version + deduplicated snapshot ID in state.snapshots)
-      // BEFORE hooks/send so a crash + rebind OR crash + relay-targets.json edit + restart
-      // NEVER forgets the original binding, NEVER silently redirects, and never bloats relay-state.json!
-      let stateDirty = false;
-      for (const r of replies) {
-        const replyIdStr = String(r.reply_id_str ?? r.reply_id);
-        const dedupKey = `${instanceId}:${ag.id}:${replyIdStr}`;
-        if (!state.items[dedupKey]) {
-          state.snapshots[currentTargetsSnapshotId] = currentTargetsSnapshot;
-          state.items[dedupKey] = {
-            board_instance_id: instanceId,
-            agent_id: ag.id,
-            reply_id_str: replyIdStr,
-            route_version: snapshotVersion,
-            fetched_targets_snapshot_id: currentTargetsSnapshotId,
-            bound_target_fp: null,
-            status: 'fetched',
-            reason: '',
-            updated_at: new Date().toISOString(),
-          };
-          stateDirty = true;
-        }
-      }
-      if (stateDirty) saveRelayState(home, state);
-
-      if (hooks?.afterFetch) await hooks.afterFetch({ agent: ag, fetched: fetched.data });
-
+      const MAX_PAGES = 20;
+      let after = '0';
       let agentRevoked = false;
-      for (const r of replies) {
-        if (agentRevoked) break;
-        const replyIdStr = String(r.reply_id_str ?? r.reply_id);
-        const dedupKey = `${instanceId}:${ag.id}:${replyIdStr}`;
-        const item = state.items[dedupKey];
-
-        if (TERMINAL_STATUSES.has(item.status)) {
-          summary.skipped += 1;
-          continue;
-        }
-
-        // Crash recovery: already finished transport, only pending ack -> NEVER resend!
-        if (item.status === 'delivered_pending_ack' || item.status === 'checking_pending_ack' || item.status === 'failed_pending_ack') {
-          const ackOut = await completePendingAck({ home, state, item, baseUrl, token: ag.token, hooks });
-          if (ackOut.outcome === 'revoked') { agentRevoked = true; summary.revoked += 1; break; }
-          recordCount(ackOut.outcome);
-          continue;
-        }
-
-        // Crash recovery: interrupted mid-flight while 'sending' -> outcome unknown, ack checking, NEVER resend!
-        if (item.status === 'sending') {
-          item.status = 'checking_pending_ack';
-          item.reason = 'interrupted_during_delivery';
-          item.updated_at = new Date().toISOString();
-          saveRelayState(home, state);
-          const ackOut = await completePendingAck({ home, state, item, baseUrl, token: ag.token, hooks });
-          if (ackOut.outcome === 'revoked') { agentRevoked = true; summary.revoked += 1; break; }
-          recordCount(ackOut.outcome);
-          continue;
-        }
-
-        // Normal path ('fetched'): request snapshot-bound delivery_permit using the ORIGINAL item.route_version.
-        const permit = await boardPost(baseUrl, '/api/v1/delivery_permit', ag.token, {
-          reply_id: replyIdStr,
-          expected_route_version: item.route_version,
-        });
-        if (permit.status === 401) {
-          agentRevoked = true;
+      for (let page = 0; page < MAX_PAGES && !agentRevoked; page += 1) {
+        const fetchBody = page === 0 ? { limit: 20 } : { after, limit: 20 };
+        const fetched = await boardPost(baseUrl, '/api/v1/fetch_replies', ag.token, fetchBody);
+        if (fetched.status === 401) {
           summary.revoked += 1;
           break;
         }
-        if (permit.status !== 200) {
-          const errCode = permit.data?.error || '';
-          if (errCode === 'route_changed') {
-            item.status = 'checking_pending_ack';
-            item.reason = 'route_changed_before_send';
-            item.updated_at = new Date().toISOString();
-            saveRelayState(home, state);
-            const ackOut = await completePendingAck({ home, state, item, baseUrl, token: ag.token, hooks });
-            if (ackOut.outcome === 'revoked') { agentRevoked = true; summary.revoked += 1; break; }
-            recordCount(ackOut.outcome);
-            continue;
-          }
-          if (errCode === 'route_not_admin_bound') {
-            item.status = 'checking_pending_ack';
-            item.reason = 'route_not_admin_bound';
-            item.updated_at = new Date().toISOString();
-            saveRelayState(home, state);
-            const ackOut = await completePendingAck({ home, state, item, baseUrl, token: ag.token, hooks });
-            if (ackOut.outcome === 'revoked') { agentRevoked = true; summary.revoked += 1; break; }
-            recordCount(ackOut.outcome);
-            continue;
-          }
-          if (errCode === 'already_acked' || errCode === 'message_withdrawn' || permit.status === 404) {
-            item.status = 'skipped_terminal';
-            item.reason = errCode || 'not_found';
-            item.updated_at = new Date().toISOString();
-            saveRelayState(home, state);
-            summary.skipped += 1;
-            continue;
-          }
-          // not_push_channel / permission_denied: leave unacked on board, never send.
-          summary.skipped += 1;
-          continue;
-        }
-
-        // Strictly verify ALL server-authoritative fields on the 200 permit response before acting.
-        const permitValid = Boolean(
-          permit.data &&
-          permit.data.permitted === true &&
-          typeof permit.data.agent_id === 'string' &&
-          permit.data.agent_id === ag.id &&
-          typeof permit.data.board_instance_id === 'string' &&
-          permit.data.board_instance_id === instanceId &&
-          typeof permit.data.reply_id_str === 'string' &&
-          permit.data.reply_id_str === replyIdStr &&
-          permit.data.route_version === item.route_version,
-        );
-        if (!permitValid) {
+        if (fetched.status !== 200) {
           summary.errors += 1;
           break;
         }
-
-        // Local host allowlist & preflight validation using the server-verified agent_id.
-        const authTarget = resolveAuthorizedTarget(targetsDoc.targets, {
-          agentId: permit.data.agent_id,
-          channel: permit.data.channel,
-          route: permit.data.route,
-        });
-        if (!authTarget.ok) {
-          item.status = 'failed_pending_ack';
-          item.reason = authTarget.reason;
-          item.updated_at = new Date().toISOString();
-          saveRelayState(home, state);
-          const ackOut = await completePendingAck({ home, state, item, baseUrl, token: ag.token, hooks });
-          if (ackOut.outcome === 'revoked') { agentRevoked = true; summary.revoked += 1; break; }
-          recordCount(ackOut.outcome);
-          continue;
+        const instanceId = fetched.data.board_instance_id;
+        const snapshotVersion = fetched.data.route_version;
+        if (typeof instanceId !== 'string' || !instanceId || !Number.isInteger(snapshotVersion) || snapshotVersion < 1) {
+          summary.errors += 1;
+          break;
         }
+        const replies = Array.isArray(fetched.data.replies) ? fetched.data.replies : [];
 
-        // Enforce immutable host target binding from initial fetch AND prior bound_target_fp:
-        // if the host target's URL, command, args, type, or destination allowlist changed after fetch
-        // (or if snapshot is missing/corrupted), fail closed to checking with ZERO sends!
-        const currentTargetCfgFp = targetConfigFingerprint(authTarget.target);
-        const snapMap = typeof item.fetched_targets_snapshot_id === 'string' &&
-          Object.prototype.hasOwnProperty.call(state.snapshots, item.fetched_targets_snapshot_id)
-          ? state.snapshots[item.fetched_targets_snapshot_id]
-          : item.fetched_targets_fps;
-        const fetchedTargetCfgFp = snapMap &&
-          typeof snapMap === 'object' &&
-          Object.prototype.hasOwnProperty.call(snapMap, authTarget.targetName)
-          ? snapMap[authTarget.targetName]
-          : null;
-        if (!fetchedTargetCfgFp || fetchedTargetCfgFp !== currentTargetCfgFp ||
-            (item.bound_target_fp && item.bound_target_fp !== authTarget.fingerprint)) {
-          item.status = 'checking_pending_ack';
-          item.reason = 'target_binding_changed';
-          item.updated_at = new Date().toISOString();
-          saveRelayState(home, state);
-          const ackOut = await completePendingAck({ home, state, item, baseUrl, token: ag.token, hooks });
-          if (ackOut.outcome === 'revoked') { agentRevoked = true; summary.revoked += 1; break; }
-          recordCount(ackOut.outcome);
-          continue;
+        // Persist newly fetched snapshot bindings (route_version + deduplicated snapshot ID in state.snapshots)
+        // BEFORE hooks/send so a crash + rebind OR crash + relay-targets.json edit + restart
+        // NEVER forgets the original binding, NEVER silently redirects, and never bloats relay-state.json!
+        let stateDirty = false;
+        for (const r of replies) {
+          const replyIdStr = String(r.reply_id_str ?? r.reply_id);
+          const dedupKey = `${instanceId}:${ag.id}:${replyIdStr}`;
+          if (!state.items[dedupKey]) {
+            state.snapshots[currentTargetsSnapshotId] = currentTargetsSnapshot;
+            state.items[dedupKey] = {
+              board_instance_id: instanceId,
+              agent_id: ag.id,
+              reply_id_str: replyIdStr,
+              route_version: snapshotVersion,
+              fetched_targets_snapshot_id: currentTargetsSnapshotId,
+              bound_target_fp: null,
+              status: 'fetched',
+              reason: '',
+              updated_at: new Date().toISOString(),
+            };
+            stateDirty = true;
+          }
         }
+        if (stateDirty) saveRelayState(home, state);
 
-        // Phase 1: write 'sending' + bound_target_fp to disk BEFORE touching transport.
-        item.bound_target_fp = authTarget.fingerprint;
-        item.status = 'sending';
-        item.updated_at = new Date().toISOString();
-        saveRelayState(home, state);
+        if (hooks?.afterFetch) await hooks.afterFetch({ agent: ag, fetched: fetched.data });
 
-        if (hooks?.beforeTransport) await hooks.beforeTransport(item, authTarget);
+        for (const r of replies) {
+          if (agentRevoked) break;
+          const replyIdStr = String(r.reply_id_str ?? r.reply_id);
+          const dedupKey = `${instanceId}:${ag.id}:${replyIdStr}`;
+          const item = state.items[dedupKey];
 
-        const idempotencyKey = dedupKey;
-        const payload = {
-          board_instance_id: instanceId,
-          agent_id: permit.data.agent_id,
-          reply_id_str: replyIdStr,
-          kind: r.kind || 'reply',
-          project: r.project,
-          card_key: r.key ?? r.card_key ?? null,
-          question_id_str: r.question_id_str || null,
-          text: r.text,
-          destination: authTarget.destination,
-          idempotency_key: idempotencyKey,
-        };
+          if (TERMINAL_STATUSES.has(item.status)) {
+            summary.skipped += 1;
+            continue;
+          }
 
-        // Phase 2: transport execution.
-        const delivery = authTarget.target.type === 'webhook'
-          ? await deliverWebhook({
-            urlInfo: authTarget.urlInfo,
-            target: authTarget.target,
-            payload,
-            idempotencyKey,
-            dnsLookup,
-          })
-          : await deliverCommand({
-            target: authTarget.target,
-            payload,
+          // Crash recovery: already finished transport, only pending ack -> NEVER resend!
+          if (item.status === 'delivered_pending_ack' || item.status === 'checking_pending_ack' || item.status === 'failed_pending_ack') {
+            const ackOut = await completePendingAck({ home, state, item, baseUrl, token: ag.token, hooks });
+            if (ackOut.outcome === 'revoked') { agentRevoked = true; summary.revoked += 1; break; }
+            recordCount(ackOut.outcome);
+            continue;
+          }
+
+          // Crash recovery: interrupted mid-flight while 'sending' -> outcome unknown, ack checking, NEVER resend!
+          if (item.status === 'sending') {
+            item.status = 'checking_pending_ack';
+            item.reason = 'interrupted_during_delivery';
+            item.updated_at = new Date().toISOString();
+            saveRelayState(home, state);
+            const ackOut = await completePendingAck({ home, state, item, baseUrl, token: ag.token, hooks });
+            if (ackOut.outcome === 'revoked') { agentRevoked = true; summary.revoked += 1; break; }
+            recordCount(ackOut.outcome);
+            continue;
+          }
+
+          // Normal path ('fetched'): request snapshot-bound delivery_permit using the ORIGINAL item.route_version.
+          const permit = await boardPost(baseUrl, '/api/v1/delivery_permit', ag.token, {
+            reply_id: replyIdStr,
+            expected_route_version: item.route_version,
           });
+          if (permit.status === 401) {
+            agentRevoked = true;
+            summary.revoked += 1;
+            break;
+          }
+          if (permit.status !== 200) {
+            const errCode = permit.data?.error || '';
+            if (errCode === 'reply_held') {
+              summary.skipped += 1;
+              continue;
+            }
+            if (errCode === 'route_changed') {
+              item.status = 'checking_pending_ack';
+              item.reason = 'route_changed_before_send';
+              item.updated_at = new Date().toISOString();
+              saveRelayState(home, state);
+              const ackOut = await completePendingAck({ home, state, item, baseUrl, token: ag.token, hooks });
+              if (ackOut.outcome === 'revoked') { agentRevoked = true; summary.revoked += 1; break; }
+              recordCount(ackOut.outcome);
+              continue;
+            }
+            if (errCode === 'route_not_admin_bound') {
+              item.status = 'checking_pending_ack';
+              item.reason = 'route_not_admin_bound';
+              item.updated_at = new Date().toISOString();
+              saveRelayState(home, state);
+              const ackOut = await completePendingAck({ home, state, item, baseUrl, token: ag.token, hooks });
+              if (ackOut.outcome === 'revoked') { agentRevoked = true; summary.revoked += 1; break; }
+              recordCount(ackOut.outcome);
+              continue;
+            }
+            if (errCode === 'already_acked' || errCode === 'message_withdrawn' || permit.status === 404) {
+              item.status = 'skipped_terminal';
+              item.reason = errCode || 'not_found';
+              item.updated_at = new Date().toISOString();
+              saveRelayState(home, state);
+              summary.skipped += 1;
+              continue;
+            }
+            // not_push_channel / permission_denied: leave unacked on board, never send.
+            summary.skipped += 1;
+            continue;
+          }
 
-        // Phase 3: persist transport result BEFORE ack_replies so a crash here never resends.
-        item.status = `${delivery.outcome}_pending_ack`;
-        item.reason = delivery.reason || '';
-        item.updated_at = new Date().toISOString();
-        saveRelayState(home, state);
+          // Strictly verify ALL server-authoritative fields on the 200 permit response before acting.
+          const permitValid = Boolean(
+            permit.data &&
+            permit.data.permitted === true &&
+            typeof permit.data.agent_id === 'string' &&
+            permit.data.agent_id === ag.id &&
+            typeof permit.data.board_instance_id === 'string' &&
+            permit.data.board_instance_id === instanceId &&
+            typeof permit.data.reply_id_str === 'string' &&
+            permit.data.reply_id_str === replyIdStr &&
+            permit.data.route_version === item.route_version,
+          );
+          if (!permitValid) {
+            summary.errors += 1;
+            break;
+          }
 
-        const ackOut = await completePendingAck({ home, state, item, baseUrl, token: ag.token, hooks });
-        if (ackOut.outcome === 'revoked') { agentRevoked = true; summary.revoked += 1; break; }
-        recordCount(ackOut.outcome);
+          // Local host allowlist & preflight validation using the server-verified agent_id.
+          const authTarget = resolveAuthorizedTarget(targetsDoc.targets, {
+            agentId: permit.data.agent_id,
+            channel: permit.data.channel,
+            route: permit.data.route,
+          });
+          if (!authTarget.ok) {
+            item.status = 'failed_pending_ack';
+            item.reason = authTarget.reason;
+            item.updated_at = new Date().toISOString();
+            saveRelayState(home, state);
+            const ackOut = await completePendingAck({ home, state, item, baseUrl, token: ag.token, hooks });
+            if (ackOut.outcome === 'revoked') { agentRevoked = true; summary.revoked += 1; break; }
+            recordCount(ackOut.outcome);
+            continue;
+          }
+
+          // Enforce immutable host target binding from initial fetch AND prior bound_target_fp:
+          // if the host target's URL, command, args, type, or destination allowlist changed after fetch
+          // (or if snapshot is missing/corrupted), fail closed to checking with ZERO sends!
+          const currentTargetCfgFp = targetConfigFingerprint(authTarget.target);
+          const snapMap = typeof item.fetched_targets_snapshot_id === 'string' &&
+            Object.prototype.hasOwnProperty.call(state.snapshots, item.fetched_targets_snapshot_id)
+            ? state.snapshots[item.fetched_targets_snapshot_id]
+            : item.fetched_targets_fps;
+          const fetchedTargetCfgFp = snapMap &&
+            typeof snapMap === 'object' &&
+            Object.prototype.hasOwnProperty.call(snapMap, authTarget.targetName)
+            ? snapMap[authTarget.targetName]
+            : null;
+          if (!fetchedTargetCfgFp || fetchedTargetCfgFp !== currentTargetCfgFp ||
+              (item.bound_target_fp && item.bound_target_fp !== authTarget.fingerprint)) {
+            item.status = 'checking_pending_ack';
+            item.reason = 'target_binding_changed';
+            item.updated_at = new Date().toISOString();
+            saveRelayState(home, state);
+            const ackOut = await completePendingAck({ home, state, item, baseUrl, token: ag.token, hooks });
+            if (ackOut.outcome === 'revoked') { agentRevoked = true; summary.revoked += 1; break; }
+            recordCount(ackOut.outcome);
+            continue;
+          }
+
+          // Phase 1: write 'sending' + bound_target_fp to disk BEFORE touching transport.
+          item.bound_target_fp = authTarget.fingerprint;
+          item.status = 'sending';
+          item.updated_at = new Date().toISOString();
+          saveRelayState(home, state);
+
+          if (hooks?.beforeTransport) await hooks.beforeTransport(item, authTarget);
+
+          const idempotencyKey = dedupKey;
+          const payload = {
+            board_instance_id: instanceId,
+            agent_id: permit.data.agent_id,
+            reply_id_str: replyIdStr,
+            kind: r.kind || 'reply',
+            project: r.project,
+            card_key: r.key ?? r.card_key ?? null,
+            question_id_str: r.question_id_str || null,
+            text: r.text,
+            destination: authTarget.destination,
+            idempotency_key: idempotencyKey,
+          };
+
+          // Phase 2: transport execution.
+          const delivery = authTarget.target.type === 'webhook'
+            ? await deliverWebhook({
+              urlInfo: authTarget.urlInfo,
+              target: authTarget.target,
+              payload,
+              idempotencyKey,
+              dnsLookup,
+            })
+            : await deliverCommand({
+              target: authTarget.target,
+              payload,
+            });
+
+          // Phase 3: persist transport result BEFORE ack_replies so a crash here never resends.
+          item.status = `${delivery.outcome}_pending_ack`;
+          item.reason = delivery.reason || '';
+          item.updated_at = new Date().toISOString();
+          saveRelayState(home, state);
+
+          const ackOut = await completePendingAck({ home, state, item, baseUrl, token: ag.token, hooks });
+          if (ackOut.outcome === 'revoked') { agentRevoked = true; summary.revoked += 1; break; }
+          recordCount(ackOut.outcome);
+        }
+
+        if (agentRevoked) break;
+        const nextAfterRaw = fetched.data.next_after_str ?? (fetched.data.next_after !== undefined ? String(fetched.data.next_after) : '');
+        const hasMore = fetched.data.has_more === undefined ? replies.length >= 20 : Boolean(fetched.data.has_more);
+        if (!hasMore || !nextAfterRaw || !/^\d+$/.test(nextAfterRaw)) break;
+        if (BigInt(nextAfterRaw) <= BigInt(after)) break;
+        after = nextAfterRaw;
       }
     }
 

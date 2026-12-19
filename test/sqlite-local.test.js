@@ -56,10 +56,10 @@ describe('SQLite engine: parity, security, concurrency, and CHECK constraints', 
       assert.equal(fs.statSync(`${dbPath}-wal`).mode & 0o777, 0o600);
     }
 
-    // Health check through same opener (with regexp UDF registered) succeeds with userVersion = 1
+    // Health check through same opener (with regexp UDF registered) succeeds with userVersion = 2
     const health = openSqliteDbForHealthCheck(dbPath);
     assert.equal(health.ok, true);
-    assert.equal(health.userVersion, 1);
+    assert.equal(health.userVersion, 2);
     assert.match(health.instanceId, /^[0-9a-f-]{36}$/);
 
     // Plain object prototypes and null-safe LEFT JOIN bigint normalization

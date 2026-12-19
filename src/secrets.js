@@ -41,10 +41,11 @@ export function containsBoardSecret(text, adminKey = null) {
 export function createRedactor(adminKey = null) {
   const rawAdmin = typeof adminKey === 'string' && adminKey.length >= 32 ? adminKey : null;
   return (text) => {
-    let out = String(text)
+    let out = String(text);
+    if (rawAdmin && out.includes(rawAdmin)) out = out.split(rawAdmin).join('wbm_****');
+    out = out
       .replace(BOARD_SECRET_GLOBAL, (m) => `${m.slice(0, 4)}****`)
       .replace(/Bearer\s+\S+/gi, 'Bearer ****');
-    if (rawAdmin && out.includes(rawAdmin)) out = out.split(rawAdmin).join('wbm_****');
     return out;
   };
 }

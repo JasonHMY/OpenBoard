@@ -103,6 +103,7 @@ create table if not exists messages (
   withdrawn_at   timestamptz,
   cancelled_at   timestamptz,
   superseded_by  bigint references messages(id),
+  hold_until     timestamptz,
   constraint messages_question_link_v2_check check ((kind = 'reply') = (question_id is not null)),
   constraint messages_card_you_link_check check ((source <> 'card_you') or (kind = 'question' and card_id is not null))
 );
@@ -111,6 +112,7 @@ alter table messages add column if not exists card_id bigint references cards(id
 alter table messages add column if not exists suggest text;
 alter table messages add column if not exists cancelled_at timestamptz;
 alter table messages add column if not exists superseded_by bigint references messages(id);
+alter table messages add column if not exists hold_until timestamptz;
 
 -- Upgrade unnamed v1 CHECK constraints to validated named v2 constraints (fail-closed on unknown/tampered shapes).
 -- Case-preserving ASCII normalization (no locale-dependent lower()) so non-English locales such as Turkish work safely.

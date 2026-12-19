@@ -1,7 +1,6 @@
--- OpenBoard SQLite schema (v1, parity with PostgreSQL v2 schema).
+-- OpenBoard SQLite schema (parity with PostgreSQL v2 schema).
 -- Requires custom deterministic functions regexp(pattern, value) and now() registered on the connection.
-
-pragma user_version = 1;
+-- Schema user_version is managed idempotently by src/db.js migrate().
 
 create table if not exists board_meta (
   id           smallint primary key check (id = 1),
@@ -86,6 +85,7 @@ create table if not exists messages (
   withdrawn_at   timestamptz,
   cancelled_at   timestamptz,
   superseded_by  bigint references messages(id),
+  hold_until     timestamptz,
   check ((kind = 'reply') = (question_id is not null)),
   check ((source <> 'card_you') or (kind = 'question' and card_id is not null))
 );

@@ -58,6 +58,15 @@ export async function migrate(pool) {
     const sql = fs.readFileSync(SQLITE_SCHEMA_PATH, 'utf8');
     await tx(pool, async (c) => {
       await c.exec(sql);
+      const cols = await c.query("pragma table_info('messages')");
+      if (!cols.rows.some((r) => r.name === 'hold_until')) {
+        await c.exec('alter table messages add column hold_until timestamptz');
+      }
+      const ver = await c.query('pragma user_version');
+      const curVer = Number(ver.rows[0]?.user_version ?? 0);
+      if (curVer < 2) {
+        await c.exec('pragma user_version = 2');
+      }
       await c.query(
         'insert into board_meta (id, instance_id) values (1, $1) on conflict (id) do nothing',
         [crypto.randomUUID()],

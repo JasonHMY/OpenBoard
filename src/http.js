@@ -68,7 +68,17 @@ function normalizeIp(raw) {
     const v4 = s.slice(7);
     if (net.isIP(v4) === 4) return v4;
   }
-  return net.isIP(s) ? s.toLowerCase() : null;
+  const kind = net.isIP(s);
+  if (!kind) return null;
+  if (kind === 6) {
+    const groups = expandIpv6(s.toLowerCase());
+    if (groups && groups.slice(0, 5).every((g) => g === '0000') && groups[5] === 'ffff') {
+      const hi = parseInt(groups[6], 16);
+      const lo = parseInt(groups[7], 16);
+      return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+    }
+  }
+  return s.toLowerCase();
 }
 
 function expandIpv6(ip) {
