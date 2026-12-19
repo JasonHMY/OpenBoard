@@ -526,10 +526,13 @@ describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards
     t.after(() => normBoard.close());
     assert.equal((await normBoard.pool.query('pragma synchronous')).rows[0].synchronous, 1);
 
-    // 2. Ambient shell DATABASE_URL must NOT redirect `board up`, and SIGKILL + uninstall must leave a recoverable DB in ~/.Trash
+    // 2. Ambient shell DATABASE_URL must NOT redirect `board up`, and SIGKILL + uninstall must leave a recoverable DB in the platform Trash
     const home = tempDir('r1-reg-home');
-    const trashDir = path.join(home, '.Trash');
-    fs.mkdirSync(trashDir, { mode: 0o700 });
+    // cleanEnv omits XDG_DATA_HOME, so Linux uses the default under the fixture HOME.
+    const trashDir = process.platform === 'darwin'
+      ? path.join(home, '.Trash')
+      : path.join(home, '.local', 'share', 'Trash', 'files');
+    if (process.platform === 'darwin') fs.mkdirSync(trashDir, { mode: 0o700 });
     const boardHome = path.join(home, '.config', 'openboard');
     const wrongDb = path.join(home, 'wrong-shell.db');
     const svcDir = path.join(home, 'systemd dir with space');
