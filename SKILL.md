@@ -1,6 +1,6 @@
 ---
 name: openboard-setup
-description: Set up self-hosted OpenBoard on this machine, register the current AI agent, verify end-to-end card and reply flow, and hand over clean uninstall commands. Use when a user says "I want to use OpenBoard", "I want to use this Board", "set up OpenBoard", or asks to connect their T3 Code, Claude Code, Codex, or OpenBot workspace to OpenBoard.
+description: Set up self-hosted OpenBoard on this machine, register the current AI agent, verify end-to-end card and reply flow, and hand over clean uninstall commands. Use when a user says "I want to use OpenBoard", "I want to use this Board", "set up OpenBoard", or asks to connect their Claude Code, Codex, Cursor, Gemini CLI, T3 Code, or OpenBot workspace to OpenBoard.
 ---
 
 # OpenBoard Setup Skill (for AI Agents)
@@ -53,14 +53,23 @@ docker compose up -d --build --wait --wait-timeout 600
 
 ## Step 3: Register this agent with a preset
 
-Pick an agent id (`2-48` lowercase letters, digits, single dashes; ids are never reused). Use the preset suggested by `./bin/board detect --json` (`t3`, `claude-code`, `codex`, `openbot`, or `generic`):
+Choose a new id (2-48 lowercase letters, digits and single dashes, starting with a letter). Ids cannot be reused. Check that the detected preset matches the target project. For the presets below, pass the full path to the file with `--entry` when running from the OpenBoard checkout. The installer refuses to write these files inside its own checkout.
+
+| Preset | File relative to the target project |
+|---|---|
+| `claude-code` | `./CLAUDE.md` |
+| `codex`, `t3` | `./AGENTS.md` |
+| `cursor` | `./.cursor/rules/openboard.mdc` |
+| `gemini-cli` | `./GEMINI.md` |
+
+For example, replace the id and project path for Cursor:
 
 ```sh
-./bin/board agent add <agent-id> --preset <preset>
+./bin/board agent add <agent-id> --preset cursor --entry "/path/to/project/.cursor/rules/openboard.mdc"
 ```
 
-- `--preset claude-code` writes instructions into `./CLAUDE.md`; `--preset codex` and `--preset t3` write into `./AGENTS.md`; `--preset openbot` and `--preset generic` write a standalone file under `${BOARD_HOME:-~/.config/openboard}/agents/`.
-- When registering an agent for another project directory, pass `--entry /path/to/project/AGENTS.md` (or `CLAUDE.md`) so instructions land in that workspace rather than this checkout; override `--kind <kind>` if needed.
+- For `openbot` or `generic`, omit `--entry`. OpenBoard creates a standalone file under `${BOARD_HOME:-~/.config/openboard}/agents/`.
+- For a custom client, pass `--kind <kind>` and `--entry <file>` instead of a preset.
 - Optional reminder hook (only if the user wants turn-end reminders): add `--with-hook` (and `--hook-config <path>` to register in a specific JSON or TOML config file with reversible undo).
 
 ## Step 4: Verify end-to-end card write and readback
@@ -101,6 +110,6 @@ Tell the user:
 
 - Open the board with the login link from Step 2 (supports light/dark themes, English/Chinese, inline `Needs you` replies, bottom Task Composer, `Cmd+K` jump, and `?` shortcuts).
 - Check board status anytime with `./bin/board status`; stop or restart local mode with `./bin/board down` and `./bin/board up`.
-- Add more agents locally with `./bin/board agent add <id> --preset <preset>`, or invite remote agents with `./bin/board invite`.
-- Remove one agent cleanly: `./bin/board agent remove <id>` (ends with `doctor <id>: 0 hits`).
+- Repeat step 3 for each additional local agent, or invite remote agents with `./bin/board invite`.
+- Remove one agent with `./bin/board agent remove <id>`. Check the exit code and the final `doctor` result. If it reports hits, follow [the uninstall checks](AGENT_INSTALL.md#6-hand-over-the-uninstall-commands) before claiming success.
 - Remove everything from this machine: `./bin/board uninstall` (stops any shared relay and local server first, checkpoints WAL and moves `board.db` to `~/.Trash` when available on the same volume or removes it otherwise, and ends with `Residue: 0`), then delete the checkout folder.

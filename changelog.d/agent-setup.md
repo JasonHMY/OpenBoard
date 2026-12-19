@@ -1,0 +1,3 @@
+- Added: Cursor and Gemini CLI presets, plus three optional sample cards for empty local boards with `board up --seed`.
+- Changed: The relay uses Node's built-in SQLite lock. Stop any older relay before upgrading.
+- Fixed: Local setup skips Docker checks and project presets avoid writing into the OpenBoard checkout.

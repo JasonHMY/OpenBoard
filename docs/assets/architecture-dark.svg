@@ -176,5 +176,5 @@
   <text x="932" y="359" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#99A6BF">- Pull by default everywhere</text>
   <text x="932" y="379" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#99A6BF">- Webhooks (opt HMAC), T3, OpenBot</text>
   <text x="932" y="399" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#99A6BF">- Dual-layer SSRF + delivery permits</text>
-  <text x="932" y="419" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#99A6BF">- Crash-safe flock daemon</text>
+  <text x="932" y="419" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#99A6BF">- Crash-safe SQLite lock</text>
 </svg>
