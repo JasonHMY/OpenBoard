@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="OpenBoard">
   <meta name="theme-color" content="#F2F2F7" media="(prefers-color-scheme: light)">
@@ -20,7 +21,6 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="modulepreload" href="/design-system/ds.js">
   <link rel="modulepreload" href="/wb-body.js">
-  <script type="module" src="/design-system/ds.js"></script>
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -105,14 +105,23 @@
           <h1 class="view-title" id="view-title">OpenBoard</h1>
           <div class="top-actions">
             <button id="cmdk-top" type="button" class="util-btn" data-ds-instant hidden></button>
-            <button id="theme-top" type="button" class="util-btn" data-ds-instant></button>
-            <button id="lang-top" type="button" class="util-btn" data-ds-instant></button>
-            <button id="logout-top" type="button" class="util-btn" data-ds-instant hidden></button>
+            <button id="top-more" class="icon-btn" type="button" aria-haspopup="menu"
+              aria-expanded="false" aria-controls="top-more-menu">&#x22ef;</button>
+            <div id="top-more-menu" role="menu" aria-labelledby="top-more" hidden>
+              <button id="theme-top" type="button" class="util-btn" data-ds-instant></button>
+              <button id="lang-top" type="button" class="util-btn" data-ds-instant></button>
+              <button id="shortcuts-top" type="button" class="util-btn" data-ds-instant hidden></button>
+              <button id="logout-top" type="button" class="util-btn" data-ds-instant hidden></button>
+            </div>
           </div>
         </div>
         <div class="mobile-nav" id="mobile-nav" hidden>
           <div class="mtabs" id="mobile-projects" role="tablist"></div>
           <div class="mviews" id="mobile-views"></div>
+        </div>
+        <div id="update-banner" role="status" hidden>
+          <span id="update-message"></span>
+          <button type="button" class="ghost-btn" id="refresh-now"></button>
         </div>
       </header>
       <main id="main" class="main"></main>

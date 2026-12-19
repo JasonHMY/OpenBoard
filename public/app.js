@@ -3,11 +3,13 @@ import {
 } from './design-system/ds.js';
 import { createDemoStore } from './demo-data.js';
 import { BODY_PATTERNS, BODY_TAG_CLASS, STRINGS } from './i18n.js';
-import { createRichBodyRenderer, hydrateMeters } from './wb-body.js';
+import { createRichBodyRenderer, hydrateInteractiveBlocks, hydrateMeters } from './wb-body.js';
 
 // OpenBoard owner page. Untrusted card/question text is rendered via DOM textContent
 // or through wb-body.js's strictly escaped block renderer (zero inline styles for strict CSP).
 
+const APP_VERSION = document.querySelector('meta[name="ob-app-version"]')?.content;
+const cardUiState = new Map();
 const IS_DEMO = location.pathname === '/demo';
 const DEMO_PREVIEW_PATH = '/demo-preview.html';
 const ALL_PROJECT = '__all__';
@@ -34,6 +36,7 @@ const ui = {
   auditDone: false,
   error: null,
   dirtyWhileTyping: false,
+  dirtyWhileSelecting: false,
 };
 
 try {
@@ -211,16 +214,49 @@ function buildRichRenderer() {
       timelineSplitLabel: t('timelineSplitLabel'),
       progressLabel: t('progressLabel'),
       tableLabel: t('tableLabel'),
+      metricsLabel: t('metricsLabel'),
+      diffLabel: t('diffLabel'),
+      beforeLabel: t('diffBefore'),
+      afterLabel: t('diffAfter'),
+      splitLabel: t('diffSplit'),
+      changesLabel: t('diffChanges'),
+      emptyChangesLabel: t('diffEmpty'),
+      recommended: t('optionRecommended'),
+      pickLabel: t('optionPick'),
+      tabsLabel: t('tabsLabel'),
     },
   });
 }
 
-function renderRichBody(text, updatedAt) {
+function renderRichBody(text, updatedAt, cardKey, canReply) {
   const wrap = h('div');
   const renderer = buildRichRenderer();
   wrap.innerHTML = renderer.rich(text, null, { at: updatedAt, lead: true });
   hydrateMeters(wrap);
   const el = wrap.firstElementChild || wrap;
+  for (const options of el.querySelectorAll('.v-opts')) {
+    options.setAttribute('role', 'group');
+    options.setAttribute('aria-label', t('optionsLabel'));
+    if (!canReply) options.querySelectorAll('.v-opt-pick').forEach(button => button.remove());
+  }
+  for (const details of el.querySelectorAll('.v-disc')) {
+    details.setAttribute('aria-description', t('detailsLabel'));
+  }
+  // Bind to the retained node, since the temporary parsing wrapper is discarded.
+  hydrateInteractiveBlocks(el, {
+    getState: id => cardUiState.get(`${cardKey}::${id}`),
+    setState: (id, value) => cardUiState.set(`${cardKey}::${id}`, value),
+    onPickOption(name) {
+      const field = el.closest('.card-body-wrap')?.querySelector('.decision-box textarea');
+      if (!canReply || !field || field.disabled || field.readOnly) return;
+      const draft = field.value;
+      if (draft.split('\n').includes(name)) return;
+      const next = draft ? `${draft}\n${name}` : name;
+      if (next.length > field.maxLength) return;
+      field.value = next;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    },
+  });
   el.addEventListener('click', async (ev) => {
     const btn = ev.target.closest?.('button[data-a="copycode"]');
     if (!btn) return;
@@ -535,7 +571,7 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
   }
   if (buttonEl) {
     buttonEl.classList.add('is-confirmed');
-    if (payload.option) buttonEl.textContent = `✓ ${payload.option}`;
+    if (payload.option) buttonEl.textContent = `\u2713 ${payload.option}`;
   }
 
   const entry = {
@@ -560,6 +596,12 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
 
   const restoreDraftOnFailure = () => {
     pendingReplies.delete(qKey);
+    // A failed send must not leave a reused question row locked or marked as sent.
+    if (cardEl?.hasAttribute('data-question')) {
+      cardEl.querySelectorAll('.decision-box button, .decision-box textarea').forEach(el => { el.disabled = false; });
+      buttonEl?.classList.remove('is-confirmed');
+      if (buttonEl && payload.option) buttonEl.textContent = payload.option;
+    }
     if (draftBackup) {
       ui.drafts.set(qKey, draftBackup);
       persistDrafts();
@@ -675,6 +717,27 @@ async function signInFromLink() {
   }
 }
 
+function hasActiveMainSelection() {
+  const selection = window.getSelection();
+  return Boolean(selection && !selection.isCollapsed && selection.rangeCount
+    && selection.getRangeAt(0).intersectsNode($('main')));
+}
+
+function deferForSelection() {
+  if (!hasActiveMainSelection()) return false;
+  ui.dirtyWhileSelecting = true;
+  return true;
+}
+
+function flushSelection() {
+  if (!ui.dirtyWhileSelecting || hasActiveMainSelection()) return;
+  ui.dirtyWhileSelecting = false;
+  if (focusedReplyQuestionKey(getDisplayData()).typing) ui.dirtyWhileTyping = true;
+  else render();
+}
+document.addEventListener('selectionchange', flushSelection);
+document.addEventListener('pointerup', flushSelection);
+
 function focusedReplyQuestionKey(newData) {
   const active = document.activeElement;
   if (!active || !$('main')?.contains(active)) return { typing: false, questionGone: false };
@@ -704,6 +767,8 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   }
   if (!preserveUncommittedDrafts) ui.drafts.clear();
   persistDrafts();
+  cardUiState.clear();
+  ui.dirtyWhileSelecting = false;
   pendingReplies.clear();
   optimisticUndos.clear();
   undoStack.clear();
@@ -748,7 +813,7 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
   if (status !== 200) {
     ui.error = t('loadFailed');
     if (userTriggered) showStatusError(t('loadFailed'));
-    render();
+    if (forceRender || !deferForSelection()) render();
     return;
   }
   ui.error = null;
@@ -792,6 +857,10 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
   }
   if (userTriggered) showStatusDone(t('synced'));
 
+  if (!forceRender && deferForSelection()) {
+    renderChrome();
+    return;
+  }
   const typingState = focusedReplyQuestionKey(getDisplayData());
   if (!forceRender && typingState.typing && !typingState.questionGone) {
     ui.dirtyWhileTyping = true;
@@ -833,19 +902,27 @@ async function loadMoreTasks() {
 
 async function loadAudit(more = false) {
   const reqEpoch = sessionEpoch;
-  const last = ui.audit[ui.audit.length - 1];
+  const last = ui.audit.at(-1);
   const beforeId = more && last ? (last.id_str ?? String(last.id)) : '';
   const before = beforeId ? `&before=${encodeURIComponent(beforeId)}` : '';
-  const { status, data } = await api(`/owner/audit?limit=100${before}`);
+  const { status, data } = await api(`/owner/audit?limit=100${before}`).catch(() => ({}));
   if (reqEpoch !== sessionEpoch) return;
   if (status === 401) {
     handleUnauthorized(reqEpoch);
     return;
   }
   if (status !== 200) return;
-  ui.audit = more ? ui.audit.concat(data.entries) : data.entries;
-  ui.auditDone = data.entries.length < 100;
-  render();
+  // Keep older pages when polling the head of the activity feed.
+  const overlap = !more && ui.audit.length > 100 && data.entries.length === 100
+    ? ui.audit.findIndex(row => qIdStr(row) === qIdStr(data.entries.at(-1))) : -1;
+  if (overlap >= 0) {
+    ui.audit = data.entries.concat(ui.audit.slice(overlap + 1));
+  } else {
+    if (more && beforeId !== qIdStr(ui.audit.at(-1))) return;
+    ui.audit = more ? ui.audit.concat(data.entries) : data.entries;
+    ui.auditDone = data.entries.length < 100;
+  }
+  if (ui.view === 'activity' && !deferForSelection()) render();
 }
 
 function projectLabel(name) {
@@ -957,7 +1034,7 @@ function selectProject(proj) {
 function selectView(view) {
   ui.view = view;
   remember('wb-tab', view);
-  if (view === 'activity' && !ui.audit.length) loadAudit();
+  if (view === 'activity') loadAudit();
   render({ animateFlip: false });
 }
 
@@ -1049,7 +1126,12 @@ function renderChrome() {
   $('logout-top').textContent = IS_DEMO ? t('demoReset') : t('logout');
   $('manage-projects').textContent = t('manageProjects');
   $('cmdk-side').textContent = t('cmdkBtn');
-  $('cmdk-top').textContent = '⌘K';
+  $('top-more').setAttribute('aria-label', t('moreMenu'));
+  $('shortcuts-top').textContent = t('shortcutsTitle');
+  $('update-message').textContent = t('newVersionAvailable');
+  $('refresh-now').textContent = t('refreshNow');
+  $('update-banner').hidden = !APP_VERSION || !ui.data?.asset_version || APP_VERSION === ui.data.asset_version;
+  $('cmdk-top').textContent = '\u2318K';
   $('pv-ext').textContent = t('openInNewTab');
   $('pv-close').textContent = t('close');
   $('compose-toggle').textContent = t('newTaskBtn');
@@ -1070,6 +1152,7 @@ function renderChrome() {
   $('side').hidden = !signedIn;
   $('logout-top').hidden = !signedIn;
   $('cmdk-top').hidden = !signedIn;
+  $('shortcuts-top').hidden = !signedIn || !compactTop.matches;
   $('mobile-nav').hidden = !signedIn;
   const hasVisibleProjects = signedIn && (d?.projects ?? []).some((p) => !p.hidden);
   $('compose-dock').hidden = !hasVisibleProjects;
@@ -1286,6 +1369,7 @@ function render({ animateFlip = false } = {}) {
   applyTheme();
   renderChrome();
   const main = $('main');
+  if (!ui.data || ui.view === 'board') listView = null;
   main.classList.toggle('wide', ui.view === 'agents' || ui.view === 'activity');
   const d = getDisplayData();
   if (!d) {
@@ -1319,12 +1403,7 @@ function render({ animateFlip = false } = {}) {
     return;
   }
   teardownBoardRegistry();
-  const viewFn = {
-    questions: () => questionsView(d),
-    agents: () => agentsView(d),
-    activity: () => activityView(),
-  }[ui.view];
-  main.replaceChildren(viewFn ? viewFn() : h('div'));
+  syncListView(main, d);
 }
 
 function findCardQuestion(c, d = getDisplayData()) {
@@ -1622,7 +1701,7 @@ function populateCardBody(entry, c, { isYou, q }) {
   if (activeIsSameReply) return;
 
   const nodes = [];
-  if (c.body) nodes.push(renderRichBody(c.body, c.updated_at));
+  if (c.body) nodes.push(renderRichBody(c.body, c.updated_at, cardId(c), isYou && Boolean(q)));
   if (c.steps?.length) nodes.push(renderStepsBox(c.steps));
   if (c.last_answer && !isYou) {
     nodes.push(h('div', { class: 'last-ans', text: `${t('lastAnswerLabel')}: ${c.last_answer}` }));
@@ -1773,6 +1852,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
   const overdue = Number.isFinite(dueMs) && dueMs < Date.now() && c.state !== 'done';
 
   entry.el.className = `card${isYou ? ' is-you' : ''}${isLook ? ' is-look' : ''}${isStop ? ' is-stop' : ''}${inCalm ? ' in-calm' : ''}${isOpen ? ' open' : ''}`;
+  entry.topEl.title = `${c.key} \u00b7 v${c.version}`;
   entry.dotEl.className = `dot ${dotClass}`;
   entry.topEl.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
 
@@ -1790,10 +1870,10 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
   if (Number.isFinite(dueMs)) {
     subNodes.push(h('span', {
       class: overdue ? 'due-chip overdue' : 'due-chip',
-      text: `${overdue ? t('overdueLabel') : t('dueLabel')} · ${when(c.due_at)}`,
+      text: `${overdue ? t('overdueLabel') : t('dueLabel')} \u00b7 ${when(c.due_at)}`,
     }));
   }
-  subNodes.push(h('span', { text: `${agentName(c.holder)} · ${when(c.updated_at)}` }));
+  subNodes.push(h('span', { text: `${agentName(c.holder)} \u00b7 ${when(c.updated_at)}` }));
   if (c.agent_stale) {
     const holderAg = (displayData?.agents ?? []).find((a) => a.id === c.holder);
     subNodes.push(h('span', {
@@ -1910,9 +1990,9 @@ function renderStandaloneQuestionCard(q, showProject) {
       h('div', { class: 'card-head-main', 'data-ds-flip-keep': true },
         h('div', { class: 'card-title-row' },
           showProject ? h('span', { class: 'card-proj', text: projectLabel(q.project) }) : null,
-          h('span', { class: 'card-title', text: q.key ? `${t('askLabel')} · ${q.key}` : t('askLabel') })),
+          h('span', { class: 'card-title', text: q.key ? `${t('askLabel')} \u00b7 ${q.key}` : t('askLabel') })),
         h('div', { class: 'card-sub-row' },
-          h('span', { text: `${agentName(q.agent_id)} · ${when(q.created_at)}` })))),
+          h('span', { text: `${agentName(q.agent_id)} \u00b7 ${when(q.created_at)}` })))),
     h('div', { class: 'card-body-wrap' }, renderDecisionBox({ project: q.project, key: q.key, ask: q.body, suggest: q.suggest, options: q.options }, q, cardEl)),
   );
   return cardEl;
@@ -2133,7 +2213,7 @@ function openTaskRow(task) {
   const isWarn = task.status === 'failed' || task.status === 'returned' || task.status === 'checking';
   return h('div', { class: 'q-item' },
     h('div', { class: 'q-meta' },
-      h('span', { text: `${agentName(task.agent_id)} · ${projectLabel(task.project)}${task.key ? ` · ${t('about')} ${task.key}` : ''} · ${when(task.created_at)}` }),
+      h('span', { text: `${agentName(task.agent_id)} \u00b7 ${projectLabel(task.project)}${task.key ? ` \u00b7 ${t('about')} ${task.key}` : ''} \u00b7 ${when(task.created_at)}` }),
       h('span', { class: isWarn ? 'badge warn' : 'badge', text: task.status })),
     h('div', { class: 'q-body', text: task.body }),
     h('div', { class: 'task-actions' },
@@ -2186,77 +2266,144 @@ function answeredRowActions(q) {
   return h('div', { class: 'task-actions' }, retryBtn, reopenBtn, statusEl);
 }
 
-function questionsView(d) {
-  const openPanel = h('div', { class: 'panel' },
-    h('h2', { text: `${t('openQuestions')} (${d.questions.length})` }),
-    d.questions.length
-      ? h('div', { class: 'card-stack' }, ...d.questions.map((q) => renderStandaloneQuestionCard(q, true)))
-      : h('p', { class: 'muted', text: t('noQuestions') }));
+let listView = null;
 
-  const taskPanel = h('div', { class: 'panel' },
-    h('h2', { text: `${t('openTasks')} (${d.open_tasks_total ?? ui.openTasks.length})` }),
-    ui.openTasks.length ? ui.openTasks.map(openTaskRow) : h('p', { class: 'muted', text: t('noTasks') }),
-    d.has_more_open_tasks
-      ? h('p', {}, h('button', { type: 'button', class: 'ghost-btn', onclick: loadMoreTasks }, t('loadMore')))
-      : null);
+// Compare exact row signatures, including labels resolved from other lists.
+// Each panel keeps its scroll container and only replaces changed rows.
+function syncRows(host, rows, makeRow, dependencies) {
+  const previous = listView.rows.get(host) ?? new Map();
+  const next = new Map();
+  let changed = rows.length !== previous.size;
+  for (const [index, row] of rows.entries()) {
+    const key = qIdStr(row);
+    const signature = JSON.stringify([row, dependencies?.(row)]);
+    const old = previous.get(key);
+    const node = old?.signature === signature ? old.node : makeRow(row);
+    if (node !== host.children[index]) changed = true;
+    next.set(key, { signature, node });
+  }
+  if (!changed) return;
+  syncChildList(host, Array.from(next.values(), entry => entry.node));
+  listView.rows.set(host, next);
+}
 
-  const answeredPanel = h('div', { class: 'panel' },
-    h('h2', { text: t('answeredQuestions') }),
-    d.answered.length
-      ? d.answered.map((q) => h('div', { class: 'q-item' },
-        h('div', { class: 'q-meta' },
-          h('span', { text: `${agentName(q.agent_id)} · ${projectLabel(q.project)}${q.key ? ` · ${t('about')} ${q.key}` : ''} · ${when(q.created_at)}` }),
-          receiptBadge(q)),
-        h('div', { class: 'q-body', text: q.body }),
-        q.reply_id ? h('div', { class: 'q-reply', text: q.reply }) : null,
-        answeredRowActions(q)))
-      : h('p', { class: 'muted', text: t('noAnswered') }));
+function loadMoreButton(action) {
+  return h('p', {}, h('button', { type: 'button', class: 'ghost-btn', onclick: action }, t('loadMore')));
+}
 
-  return h('div', {}, openPanel, taskPanel, answeredPanel);
+function syncMoreButton(host, button, available) {
+  if (!available) button.remove();
+  else if (!button.parentNode) host.append(button);
+}
+
+function questionPanel(title, empty, className) {
+  const heading = h('h2', { text: t(title) });
+  const list = h('div', { class: className });
+  const placeholder = h('p', { class: 'muted', text: t(empty) });
+  const panel = h('div', { class: 'panel' }, heading, list, placeholder);
+  const labels = row => [agentName(row.agent_id), projectLabel(row.project)];
+  function update(rows, makeRow, count, dependencies = labels) {
+    const text = count == null ? t(title) : `${t(title)} (${count})`;
+    if (heading.textContent !== text) heading.textContent = text;
+    if (placeholder.hidden !== Boolean(rows.length)) placeholder.hidden = Boolean(rows.length);
+    syncRows(list, rows, makeRow, dependencies);
+  }
+  return { panel, update };
+}
+
+function answeredRow(q) {
+  return h('div', { class: 'q-item' },
+    h('div', { class: 'q-meta' },
+      h('span', { text: `${agentName(q.agent_id)} \u00b7 ${projectLabel(q.project)}${q.key ? ` \u00b7 ${t('about')} ${q.key}` : ''} \u00b7 ${when(q.created_at)}` }),
+      receiptBadge(q)),
+    h('div', { class: 'q-body', text: q.body }),
+    q.reply_id ? h('div', { class: 'q-reply', text: q.reply }) : null,
+    answeredRowActions(q));
+}
+
+function questionsView() {
+  const more = loadMoreButton(loadMoreTasks);
+  const open = questionPanel('openQuestions', 'noQuestions', 'card-stack');
+  const tasks = questionPanel('openTasks', 'noTasks');
+  const answered = questionPanel('answeredQuestions', 'noAnswered');
+  return {
+    root: h('div', {}, open.panel, tasks.panel, answered.panel),
+    update(d) {
+      open.update(d.questions, q => renderStandaloneQuestionCard(q, true), d.questions.length,
+        q => [agentName(q.agent_id), projectLabel(q.project), ui.drafts.get(qIdStr(q))]);
+      tasks.update(ui.openTasks, openTaskRow, d.open_tasks_total ?? ui.openTasks.length, task => [
+        projectLabel(task.project), agentName(task.agent_id),
+        eligibleAgentsForProject(task.project).map(a => [a.id, a.label]),
+      ]);
+      syncMoreButton(tasks.panel, more, d.has_more_open_tasks);
+      answered.update(d.answered, answeredRow);
+    },
+  };
 }
 
 function formatPermissions(p) {
   if (!p) return '';
   const projs = p.projects === '*' ? t('allProjectsAccess') : (p.projects ?? []).join(', ');
   const acts = p.actions === '*' ? t('allActionsAccess') : (p.actions ?? []).join(', ');
-  return `${projs} · ${acts}`;
+  return `${projs} \u00b7 ${acts}`;
 }
 
-function agentsView(d) {
-  if (!d.agents.length) return h('div', { class: 'empty-box', text: t('noAgents') });
-  return h('div', { class: 'panel table-wrap' }, h('table', { class: 'data-tbl' },
-    h('thead', {}, h('tr', {}, [
-      t('agentId'), t('agentLabel'), t('agentKind'), t('agentChannel'), t('agentPermissions'), t('agentStatus'), t('agentLastSeen'),
-    ].map((x) => h('th', { text: x })))),
-    h('tbody', {}, ...d.agents.map((a) => h('tr', {},
-      h('td', { text: a.id }),
-      h('td', { text: a.label }),
-      h('td', { text: a.kind }),
-      h('td', { text: a.channel === 'pull' ? t('channelPull') : a.channel }),
-      h('td', { class: 'detail', text: formatPermissions(a.permissions) }),
-      h('td', {}, h('span', { class: a.revoked_at ? 'badge warn' : 'badge ok', text: a.revoked_at ? `${t('revoked')} ${when(a.revoked_at)}` : t('active') })),
-      h('td', { text: when(a.last_seen_at) }))))));
+function agentRow(a) {
+  return h('tr', {},
+    h('td', { text: a.id }),
+    h('td', { text: a.label }),
+    h('td', { text: a.kind }),
+    h('td', { text: a.channel === 'pull' ? t('channelPull') : a.channel }),
+    h('td', { class: 'detail', text: formatPermissions(a.permissions) }),
+    h('td', {}, h('span', { class: a.revoked_at ? 'badge warn' : 'badge ok', text: a.revoked_at ? `${t('revoked')} ${when(a.revoked_at)}` : t('active') })),
+    h('td', { text: when(a.last_seen_at) }));
 }
 
 function summary(detail) {
   if (!detail || typeof detail !== 'object') return '';
   const text = Object.entries(detail).filter(([, v]) => v !== null && v !== undefined)
-    .map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join(' · ');
-  return text.length > 300 ? `${text.slice(0, 300)}…` : text;
+    .map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join(' \u00b7 ');
+  return text.length > 300 ? `${text.slice(0, 300)}\u2026` : text;
 }
 
-function activityView() {
-  if (!ui.audit.length) return h('div', { class: 'empty-box', text: t('noActivity') });
-  return h('div', { class: 'panel table-wrap' },
-    h('table', { class: 'data-tbl' },
-      h('thead', {}, h('tr', {}, [t('when'), t('who'), t('what'), t('where'), t('details')].map((x) => h('th', { text: x })))),
-      h('tbody', {}, ...ui.audit.map((e) => h('tr', {},
-        h('td', { text: when(e.at) }),
-        h('td', { text: actorName(e.actor) }),
-        h('td', { text: e.action }),
-        h('td', { text: [e.project ? projectLabel(e.project) : null, e.target].filter(Boolean).join(' · ') }),
-        h('td', { class: 'detail', text: summary(e.detail) }))))),
-    ui.auditDone ? null : h('p', {}, h('button', { type: 'button', class: 'ghost-btn', onclick: () => loadAudit(true) }, t('loadMore'))));
+function activityRow(e) {
+  return h('tr', {},
+    h('td', { text: when(e.at) }),
+    h('td', { text: actorName(e.actor) }),
+    h('td', { text: e.action }),
+    h('td', { text: [e.project ? projectLabel(e.project) : null, e.target].filter(Boolean).join(' \u00b7 ') }),
+    h('td', { class: 'detail', text: summary(e.detail) }));
+}
+
+function tableView(activity) {
+  const columns = activity ? ['when', 'who', 'what', 'where', 'details']
+    : ['agentId', 'agentLabel', 'agentKind', 'agentChannel', 'agentPermissions', 'agentStatus', 'agentLastSeen'];
+  const body = h('tbody');
+  const table = h('table', { class: 'data-tbl' },
+    h('thead', {}, h('tr', {}, columns.map(key => h('th', { text: t(key) })))), body);
+  const empty = h('div', { class: 'empty-box', text: t(activity ? 'noActivity' : 'noAgents') });
+  const more = activity ? loadMoreButton(() => loadAudit(true)) : null;
+  return {
+    root: h('div', { class: 'panel table-wrap' }, table, empty),
+    update(d) {
+      const rows = activity ? ui.audit : d.agents;
+      if (table.hidden !== !rows.length) table.hidden = !rows.length;
+      if (empty.hidden !== Boolean(rows.length)) empty.hidden = Boolean(rows.length);
+      if (more) syncMoreButton(this.root, more, rows.length && !ui.auditDone);
+      if (activity) syncRows(body, rows, activityRow, e => [actorName(e.actor), projectLabel(e.project)]);
+      else syncRows(body, rows, agentRow);
+    },
+  };
+}
+
+function syncListView(main, d) {
+  const key = `${ui.lang}:${ui.view}`;
+  if (listView?.key !== key) {
+    const view = ui.view === 'questions' ? questionsView() : tableView(ui.view === 'activity');
+    listView = { ...view, key, rows: new Map() };
+    main.replaceChildren(view.root);
+  }
+  listView.update(d);
 }
 
 // Helper for backdrop click-to-close + IME-safe native dialog cancel.
@@ -2398,6 +2545,39 @@ $('projects-add-form').addEventListener('submit', async (ev) => {
   }
 });
 
+// The desktop toolbar and the compact menu share their actions.
+const compactTop = window.matchMedia('(max-width: 959px), (pointer: coarse)');
+const more = $('top-more');
+const menu = $('top-more-menu');
+function showMenu(open) {
+  more.setAttribute('aria-expanded', String(open));
+  menu.hidden = compactTop.matches && !open;
+  if (open) menu.querySelector('button:not([hidden])')?.focus();
+}
+function syncMenuMode() {
+  showMenu(false);
+  menu.setAttribute('role', compactTop.matches ? 'menu' : 'group');
+  for (const item of menu.children) item.setAttribute('role', compactTop.matches ? 'menuitem' : 'button');
+  $('shortcuts-top').hidden = !ui.data || !compactTop.matches;
+}
+syncMenuMode();
+compactTop.addEventListener('change', syncMenuMode);
+more.addEventListener('click', () => showMenu(menu.hidden));
+$('shortcuts-top').addEventListener('click', openShortcuts);
+document.addEventListener('click', ev => {
+  if (compactTop.matches && !menu.hidden && !more.contains(ev.target)) showMenu(false);
+});
+document.addEventListener('focusin', ev => {
+  if (!menu.hidden && !menu.contains(ev.target) && ev.target !== more && compactTop.matches) showMenu(false);
+});
+menu.addEventListener('keydown', ev => {
+  if (!compactTop.matches || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(ev.key)) return;
+  ev.preventDefault();
+  const items = [...menu.querySelectorAll('button:not([hidden])')];
+  const index = items.indexOf(document.activeElement) + (ev.key === 'ArrowDown' ? 1 : -1);
+  items[ev.key === 'Home' ? 0 : ev.key === 'End' ? items.length - 1 : (index + items.length) % items.length].focus();
+});
+
 // Wire global chrome controls
 const toggleLang = () => {
   ui.lang = ui.lang === 'en' ? 'zh' : 'en';
@@ -2415,6 +2595,8 @@ async function resetDemo() {
     entry.suppressedDismiss = true;
     entry.state = 'aborted';
   }
+  cardUiState.clear();
+  ui.dirtyWhileSelecting = false;
   pendingReplies.clear();
   optimisticUndos.clear();
   undoStack.clear();
@@ -2774,7 +2956,7 @@ function buildCmdkItems(query) {
       items.push({
         group: t('cmdkGroupCards'),
         title: c.title,
-        sub: `${projectLabel(c.project)} · ${t(`state_${c.state}`)}`,
+        sub: `${projectLabel(c.project)} \u00b7 ${t(`state_${c.state}`)}`,
         run: () => {
           ui.view = 'board';
           ui.project = visible.some((p) => p.name === c.project) ? c.project : ALL_PROJECT;
@@ -2902,7 +3084,7 @@ $('cmdk-input').addEventListener('keydown', (ev) => {
 // Shortcuts Sheet
 function openShortcuts() {
   const rows = [
-    ['⌘K / Ctrl+K', t('scCmdk')],
+    ['\u2318K / Ctrl+K', t('scCmdk')],
     ['N', t('scNewTask')],
     ['R', t('scRefresh')],
     ['T', t('scTheme')],
@@ -2947,6 +3129,11 @@ document.addEventListener('keydown', (ev) => {
     return;
   }
   if (ev.key === 'Escape') {
+    if (compactTop.matches && !menu.hidden) {
+      showMenu(false);
+      more.focus();
+      return;
+    }
     if ($('cmdk-dialog')?.open || $('projects-dialog')?.open || $('shortcuts-dialog')?.open) return;
     if ($('pv-drawer')?.open) { closePreview({ restoreFocus: true }); return; }
     if (composerOpen && !$('compose-dock').contains(document.activeElement)) {
@@ -2982,13 +3169,29 @@ window.addEventListener('pageshow', (ev) => {
   }
 });
 
-if (!IS_DEMO) await signInFromLink();
+function idleForUpdate() {
+  return !document.activeElement?.matches('input, textarea, select, [contenteditable]')
+    && !document.querySelector('dialog[open]') && !composerOpen && !composeSubmitting
+    && $('top-more').getAttribute('aria-expanded') === 'false'
+    && !ui.drafts.size && !$('compose-text').value && !$('proj-new-slug').value && !$('proj-new-display').value
+    && !pendingReplies.size && !optimisticUndos.size
+    && !loggingOut && !imeComposing && window.getSelection()?.isCollapsed;
+}
+
+$('refresh-now').addEventListener('click', () => location.reload());
+if (!IS_DEMO) {
+  navigator.serviceWorker?.register('/sw.js').catch(() => {});
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && !$('update-banner').hidden && idleForUpdate()) location.reload();
+  });
+  await signInFromLink();
+}
 await load({ forceRender: true });
 if (ui.view === 'activity' && ui.data) loadAudit();
 if (!IS_DEMO) {
   setInterval(() => {
     if (document.visibilityState === 'visible' && ui.data && !loadingMoreTasks && !loggingOut) {
-      load({ preservePages: true });
+      return Promise.all([load({ preservePages: true }), ui.view === 'activity' && loadAudit()]);
     }
   }, 10_000);
 }

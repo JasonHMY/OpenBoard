@@ -37,6 +37,7 @@ function buildPageCsp(frameSrc, styleNonce = null) {
 }
 
 const STATIC = {
+  '/sw.js': ['sw.js', 'text/javascript; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/demo-data.js': ['demo-data.js', 'text/javascript; charset=utf-8'],
   '/demo-preview.html': ['demo-preview.html', 'text/html; charset=utf-8'],
@@ -55,6 +56,36 @@ const STATIC = {
   '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
 };
 
+function prepareAssets() {
+  const read = name => fs.readFileSync(path.join(ROOT, 'public', name));
+  const digest = body => crypto.createHash('sha256').update(body).digest('hex').slice(0, 12);
+  const files = Object.create(null);
+  function add(route, body) {
+    const hash = digest(body);
+    files[route] = { type: STATIC[route][1], body, hash, etag: `W/"${hash}"` };
+  }
+
+  // Hash each parent only after inserting the final URLs of its dependencies.
+  for (const [route, [name]] of Object.entries(STATIC)) {
+    if (route !== '/app.js') add(route, read(name));
+  }
+  const versioned = route => files[route] ? `${route}?v=${files[route].hash}` : route;
+  const app = read('app.js').toString().replace(/^(import \{[^}]*\} from ')\.(\/[^'\n]+\.js)';$/gm,
+    (_, prefix, route) => `${prefix}.${versioned(route)}';`);
+  add('/app.js', app);
+  const assetVersion = digest(Object.keys(files).sort()
+    .filter(route => !files[route].type.startsWith('text/html'))
+    .map(route => versioned(route)).join('\n'));
+  const indexHtmlTemplate = read('index.html').toString()
+    .replace(/(<(?:link|script)\b[^>]*?\b(?:href|src)=")(\/[^"]+)"/g,
+      (_, prefix, route) => `${prefix}${versioned(route)}"`)
+    .replace('</head>', `  <meta name="ob-app-version" content="${assetVersion}">\n</head>`);
+  if (!indexHtmlTemplate.includes(CSP_NONCE_META)) {
+    throw new Error('public/index.html is missing required CSP nonce meta placeholder');
+  }
+  return { files, assetVersion, indexHtmlTemplate };
+}
+
 export async function createApp(config, { pool, log = (line) => process.stderr.write(`${line}\n`) } = {}) {
   const localLock = config.localLockPath ? acquireLocalServerLock(config.localLockPath) : null;
   let createdPool = false;
@@ -71,13 +102,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
   }
   // Keep this HMAC domain salt stable across renames so in-flight write_base tokens stay rollback-compatible.
   const baseKey = crypto.createHmac('sha256', config.adminKey).update('workboard-core write_base v1').digest();
-  const indexHtmlTemplate = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
-  if (!indexHtmlTemplate.includes(CSP_NONCE_META)) {
-    throw new Error('public/index.html is missing required CSP nonce meta placeholder');
-  }
-  const files = Object.fromEntries(Object.entries(STATIC).map(([route, [file, type]]) => [
-    route, { body: fs.readFileSync(path.join(ROOT, 'public', file)), type },
-  ]));
+  const { files, assetVersion, indexHtmlTemplate } = prepareAssets();
   const redactLog = createRedactor(config.adminKey);
   const reqIp = (req) => clientIp(req, { trustProxy: config.trustProxy });
   const hstsHeaders = config.https ? Object.freeze({ 'strict-transport-security': 'max-age=31536000' }) : Object.freeze({});
@@ -150,7 +175,19 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
         });
         return res.end(f.body);
       }
-      res.writeHead(200, { ...SECURITY_HEADERS, ...hstsHeaders, 'content-type': f.type, 'content-security-policy': pageCsp });
+      const immutable = p !== '/sw.js' && url.searchParams.get('v') === f.hash;
+      const matches = req.headers['if-none-match']?.split(',').some(value => {
+        const tag = value.trim();
+        return tag === '*' || tag.replace(/^W\//, '') === `"${f.hash}"`;
+      });
+      res.writeHead(matches ? 304 : 200, {
+        ...SECURITY_HEADERS, ...hstsHeaders,
+        'content-type': f.type,
+        'content-security-policy': pageCsp,
+        'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
+        etag: f.etag,
+      });
+      if (matches) return res.end();
       return res.end(f.body);
     }
     if (p === '/mcp') return mcp(req, res);
@@ -528,6 +565,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     const openTasks = openTaskRows.map(mapTask);
     return {
       version: VERSION,
+      asset_version: assetVersion,
       board_instance_id: boardInstanceId,
       tz: config.tz,
       preview_origins: config.previewOrigins ?? [],
