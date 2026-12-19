@@ -116,7 +116,7 @@ Input `{"project", "key", "base", "title"?, "state"?, "body"?, "ask"?, "suggest"
 
 ### ask_owner
 
-Input `{"project", "question", "key"?, "suggest"?, "options"?}`; `options` is up to 4 short suggested answers. Output
+Input `{"project", "question", "key"?, "options"?}`; `options` is up to 3 short suggested answers. Output
 `{"ok": true, "status": "adopted", "question": {"id", "id_str", "project", "key", "created_at"}}`. The owner answers on
 the page or with `board reply`; the answer arrives through `fetch_replies`.
 
@@ -170,8 +170,9 @@ Input `{"receipts": [{"reply_id", "status", "refusal"?}]}` (1 to 50 entries) wit
 - `failed`: you will not act on it; `refusal` says why (required).
 
 Output `{"receipts": [{"reply_id", "status"}]}`. Acknowledging again returns the stored status. If a reply is still
-inside its undo window (`hold_until > now`), `ack_replies` leaves it unacknowledged and returns `status: "held"`. A
-reply that is not yours, or does not exist, returns `not-found`.
+inside its undo window (`hold_until > now`), `ack_replies` leaves it unacknowledged and returns `status: "held"`. If an
+unacknowledged reply or task was undone, superseded by a retry, or withdrawn, `ack_replies` returns
+`status: "withdrawn"`. A reply that is not yours, or does not exist, returns `not-found`.
 
 ## Agent self-service
 
@@ -182,8 +183,9 @@ These use the agent's own token (except `/join`, which uses an invite token) and
 - `PUT /api/v1/me/manifest`: store the install manifest (no secrets allowed).
 - `POST /api/v1/delivery_permit`: push-relay preflight check (`{"reply_id", "expected_route_version"}`). Verifies that
   the agent is active, uses a push channel, has an admin-bound route matching `expected_route_version`, is permitted for
-  the target project, and that the message is not already acknowledged, withdrawn, or held (`409` error codes:
-  `not_push_channel`, `route_not_admin_bound`, `route_changed`, `already_acked`, `message_withdrawn`, `reply_held`).
+  the target project, and that the message is not already acknowledged, withdrawn, or held (`403` error codes:
+  `permission_denied`, `route_not_admin_bound`; `409` error codes: `not_push_channel`, `route_changed`, `already_acked`,
+  `message_withdrawn`, `reply_held`).
 - `POST /api/v1/me/leave`: revoke its own token, withdraw its open questions, return unread replies to the owner, and
   hand its unfinished cards back (the same steps as `board agent remove`).
 - `POST /api/v1/join` (no agent token; an invitation token `wbi_...` instead): register a pull-only agent with an
