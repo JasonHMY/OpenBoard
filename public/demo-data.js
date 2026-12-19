@@ -3,7 +3,7 @@
 
 const PROJECT_SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 const CARD_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
-const CREDENTIAL = /wb[alsi]_[A-Za-z0-9_-]{43}/;
+const CREDENTIAL = /wb[alsim]_[A-Za-z0-9_-]{43}/;
 
 function isoOffset(minutesAgo) {
   return new Date(Date.now() - minutesAgo * 60_000).toISOString();

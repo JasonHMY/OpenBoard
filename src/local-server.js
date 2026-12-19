@@ -7,6 +7,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { checkpointSqliteDbForArchive, openSqliteDbForHealthCheck, parseSqliteUrl } from './db-sqlite.js';
 import { agentsDir, isPidAlive } from './install.js';
 import { probeLocalServerLock } from './local-lock.js';
+import { newAdminKey } from './secrets.js';
 
 export const SERVER_LAUNCHD_PLIST_NAME = 'io.openboard.server.plist';
 export const SERVER_SYSTEMD_UNIT_NAME = 'openboard-server.service';
@@ -26,7 +27,21 @@ function systemdQuote(s) {
   return `"${escaped}"`;
 }
 
-const LOCAL_OVERRIDE_ENV_KEYS = ['DATABASE_URL', 'BOARD_ADMIN_KEY', 'BOARD_PORT', 'BOARD_PUBLIC_URL', 'BOARD_TZ', 'BOARD_HOST'];
+const LOCAL_OVERRIDE_ENV_KEYS = [
+  'DATABASE_URL',
+  'BOARD_ADMIN_KEY',
+  'BOARD_PORT',
+  'BOARD_PUBLIC_URL',
+  'BOARD_TZ',
+  'BOARD_HOST',
+  'BOARD_PREVIEW_ORIGINS',
+  'BOARD_AGENT_RATE',
+  'BOARD_LOGIN_LINK_MINUTES',
+  'BOARD_SESSION_DAYS',
+  'BOARD_TRUST_PROXY',
+  'BOARD_LOG_REQUESTS',
+  'BOARD_SQLITE_SYNC',
+];
 function xmlEsc(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
@@ -152,7 +167,8 @@ async function waitForHealth(port, timeoutMs = 10000, isDead = () => false) {
 }
 
 function formatLocalEnv(cfg) {
-  return [
+  const known = new Set(['MODE', 'DATABASE_URL', 'BOARD_ADMIN_KEY', 'BOARD_PORT', 'BOARD_PUBLIC_URL', 'BOARD_TZ']);
+  const lines = [
     '# OpenBoard local SQLite settings. Private: keep mode 600, never share.',
     'MODE=local-sqlite',
     `DATABASE_URL=${cfg.DATABASE_URL}`,
@@ -160,8 +176,14 @@ function formatLocalEnv(cfg) {
     `BOARD_PORT=${cfg.BOARD_PORT}`,
     `BOARD_PUBLIC_URL=${cfg.BOARD_PUBLIC_URL}`,
     `BOARD_TZ=${cfg.BOARD_TZ}`,
-    '',
-  ].join('\n');
+  ];
+  for (const [k, v] of Object.entries(cfg)) {
+    if (known.has(k) || v === undefined || v === null) continue;
+    if (!/^[A-Z0-9_]+$/.test(k)) continue;
+    lines.push(`${k}=${String(v).replace(/[\r\n]/g, '')}`);
+  }
+  lines.push('');
+  return lines.join('\n');
 }
 
 function ensurePrivateHome(home) {
@@ -347,7 +369,7 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
     }
     const freshCfg = {
       DATABASE_URL: `sqlite:${localDbPath(home)}`,
-      BOARD_ADMIN_KEY: crypto.randomBytes(32).toString('base64url'),
+      BOARD_ADMIN_KEY: newAdminKey(),
       BOARD_PORT: String(effPort),
       BOARD_PUBLIC_URL: effUrl,
       BOARD_TZ: effTz,

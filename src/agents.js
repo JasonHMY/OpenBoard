@@ -1,5 +1,5 @@
 import { audit, tx } from './db.js';
-import { AGENT_TOKEN, newAgentToken, sha256 } from './secrets.js';
+import { AGENT_TOKEN, containsBoardSecret, newAgentToken, sha256 } from './secrets.js';
 
 // Agent identity and lifecycle on the server. The CLI drives the machine-side half (src/install.js).
 export const AGENT_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
@@ -7,7 +7,6 @@ export const KIND = /^[a-z][a-z0-9-]{0,39}$/;
 export const CHANNEL = /^(pull|push-[a-z][a-z0-9-]{0,30})$/;
 export const FULL_PERMISSIONS = Object.freeze({ v: 1, projects: '*', actions: '*' });
 const RESERVED = new Set(['owner', 'admin', 'system', 'agents', 'board']);
-const SECRET = /wb[alsi]_[A-Za-z0-9_-]{43}/;
 
 export class AgentError extends Error {
   constructor(status, code, message) {
@@ -17,10 +16,10 @@ export class AgentError extends Error {
   }
 }
 
-export function checkRouteFields(channel, route = null) {
+export function checkRouteFields(channel, route = null, adminKey = null) {
   const normRoute = route === undefined ? null : route;
   const routeJson = normRoute === null ? null : JSON.stringify(normRoute);
-  if (typeof routeJson === 'string' && SECRET.test(routeJson)) {
+  if (typeof routeJson === 'string' && containsBoardSecret(routeJson, adminKey)) {
     throw new AgentError(400, 'credential_blocked', 'labels, routes and permissions must not hold board secrets');
   }
   if (typeof channel !== 'string' || !CHANNEL.test(channel)) {
@@ -35,11 +34,11 @@ export function checkRouteFields(channel, route = null) {
   return { channel, route: normRoute };
 }
 
-export function checkAgentFields({ id, kind, channel, route = null, label, permissions }) {
+export function checkAgentFields({ id, kind, channel, route = null, label, permissions }, adminKey = null) {
   const name = label ?? id;
-  if ((typeof name === 'string' && SECRET.test(name)) ||
-      SECRET.test(JSON.stringify(route ?? null)) ||
-      SECRET.test(JSON.stringify(permissions ?? null))) {
+  if ((typeof name === 'string' && containsBoardSecret(name, adminKey)) ||
+      containsBoardSecret(JSON.stringify(route ?? null), adminKey) ||
+      containsBoardSecret(JSON.stringify(permissions ?? null), adminKey)) {
     throw new AgentError(400, 'credential_blocked', 'labels, routes and permissions must not hold board secrets');
   }
   if (typeof id !== 'string' || !AGENT_ID.test(id) || id.length < 2 || id.length > 48) {
@@ -47,7 +46,7 @@ export function checkAgentFields({ id, kind, channel, route = null, label, permi
   }
   if (RESERVED.has(id)) throw new AgentError(400, 'invalid_id', `${id} is reserved`);
   if (typeof kind !== 'string' || !KIND.test(kind)) throw new AgentError(400, 'invalid_kind', 'kind must be a short lowercase word such as claude-code, codex, cloud or other');
-  const checkedRoute = checkRouteFields(channel, route);
+  const checkedRoute = checkRouteFields(channel, route, adminKey);
   if (typeof name !== 'string' || !name.trim() || name.length > 40 || /[\u0000-\u001f\u007f]/.test(name)) {
     throw new AgentError(400, 'invalid_label', 'label must be one line of up to 40 characters');
   }
@@ -70,8 +69,8 @@ export function checkPermissions(p) {
 }
 
 // Inserts the row and returns the token once. The token is never stored or logged.
-export async function createAgent(c, fields, { actor, createdBy }) {
-  const a = checkAgentFields(fields);
+export async function createAgent(c, fields, { actor, createdBy, adminKey = null }) {
+  const a = checkAgentFields(fields, adminKey);
   const used = await c.query('select 1 from agents where id = $1', [a.id]);
   if (used.rows.length) throw new AgentError(409, 'id_used', `Agent id ${a.id} was used before; ids are never reused, pick a new one`);
   const token = newAgentToken();
@@ -85,7 +84,7 @@ export async function createAgent(c, fields, { actor, createdBy }) {
   return { agent: { ...a, route_version: 1, route_bound_by: routeBoundBy }, token };
 }
 
-export async function updateAgentRoute(pool, id, body, actor) {
+export async function updateAgentRoute(pool, id, body, actor, { adminKey = null } = {}) {
   if (typeof id !== 'string' || !id || id.includes('\u0000')) {
     throw new AgentError(400, 'invalid_id', 'invalid agent id');
   }
@@ -97,7 +96,7 @@ export async function updateAgentRoute(pool, id, body, actor) {
       throw new AgentError(400, 'invalid_input', `unknown field: ${k}`);
     }
   }
-  const { channel, route } = checkRouteFields(body.channel, body.route);
+  const { channel, route } = checkRouteFields(body.channel, body.route, adminKey);
   return tx(pool, async (c) => {
     const cur = await c.query('select id, revoked_at from agents where id = $1 for update', [id]);
     if (!cur.rows.length) throw new AgentError(404, 'no_agent', `No agent ${id}`);
@@ -161,14 +160,14 @@ export async function getAgent(pool, id) {
 const ENTRY_TYPES = new Set(['site_agent_row', 'file_created', 'marker_block', 'secret_ref', 'relay_binding', 'hook_file', 'hook_config_entry']);
 
 // The board keeps a copy for the record. The CLI never undoes anything from this copy.
-export async function setManifest(pool, id, manifest, actor) {
+export async function setManifest(pool, id, manifest, actor, { adminKey = null } = {}) {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) || manifest.agent_id !== id ||
       !Array.isArray(manifest.entries) || manifest.entries.length > 50 ||
       !manifest.entries.every((e) => e && ENTRY_TYPES.has(e.type) && (e.path === undefined || (typeof e.path === 'string' && e.path.length <= 1024)))) {
     throw new AgentError(400, 'invalid_manifest', 'manifest must be {agent_id: this agent, entries: [up to 50 known entries]}');
   }
   if (JSON.stringify(manifest).length > 64 * 1024) throw new AgentError(400, 'invalid_manifest', 'manifest is too large');
-  if (SECRET.test(JSON.stringify(manifest))) {
+  if (containsBoardSecret(JSON.stringify(manifest), adminKey)) {
     throw new AgentError(400, 'invalid_manifest', 'a manifest must not hold secrets');
   }
   return tx(pool, async (c) => {

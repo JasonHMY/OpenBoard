@@ -222,7 +222,7 @@ cmd_setup() {
       {
         say '# OpenBoard settings for docker compose. Private: keep mode 600, never commit.'
         say "POSTGRES_PASSWORD=$(random_secret)"
-        say "BOARD_ADMIN_KEY=$(random_secret)"
+        say "BOARD_ADMIN_KEY=wbm_$(random_secret)"
         say "BOARD_PORT=$port"
         say "BOARD_PUBLIC_URL=$url"
         say "BOARD_TZ=$tz"

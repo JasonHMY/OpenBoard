@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const SECRETS = [
-  ['board secret', /wb[alsi]_[A-Za-z0-9_-]{43,}/],
+  ['board secret', /wb[alsim]_[A-Za-z0-9_-]{43,}/],
   ['private key', /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
   ['AWS key id', /(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}(?![A-Za-z0-9_])/],
   ['GitHub token', /(?<![A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})(?![A-Za-z0-9_])/],

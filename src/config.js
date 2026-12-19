@@ -3,9 +3,9 @@ import { parseSqliteUrl } from './db-sqlite.js';
 // Server settings come from the environment only (pure: zero filesystem side effects).
 // Defaults are safe for a single machine.
 export function loadConfig(env = process.env) {
-  const port = intIn(env.BOARD_PORT ?? '8080', 1, 65535, 'BOARD_PORT');
-  const host = env.BOARD_HOST || '127.0.0.1';
-  const publicUrl = trimSlash(env.BOARD_PUBLIC_URL || `http://127.0.0.1:${port}`);
+  const port = intIn(envOr(env, 'BOARD_PORT', '8080'), 1, 65535, 'BOARD_PORT');
+  const host = envOr(env, 'BOARD_HOST', '127.0.0.1');
+  const publicUrl = trimSlash(envOr(env, 'BOARD_PUBLIC_URL', `http://127.0.0.1:${port}`));
   let parsed;
   try {
     parsed = new URL(publicUrl);
@@ -22,7 +22,7 @@ export function loadConfig(env = process.env) {
   } else if (!/^postgres(?:ql)?:\/\//i.test(databaseUrl)) {
     throw new Error('DATABASE_URL must start with postgres://, postgresql://, or sqlite:');
   }
-  const tz = env.BOARD_TZ || 'UTC';
+  const tz = envOr(env, 'BOARD_TZ', 'UTC');
   try {
     new Intl.DateTimeFormat('en', { timeZone: tz });
   } catch {
@@ -34,6 +34,8 @@ export function loadConfig(env = process.env) {
   if (sqliteSyncRaw && !['full', 'normal'].includes(sqliteSyncRaw)) {
     throw new Error('BOARD_SQLITE_SYNC must be full or normal');
   }
+  const trustProxy = parseBoolEnv(env.BOARD_TRUST_PROXY, 'BOARD_TRUST_PROXY');
+  const logRequests = parseBoolEnv(env.BOARD_LOG_REQUESTS, 'BOARD_LOG_REQUESTS');
   return Object.freeze({
     port,
     host,
@@ -47,9 +49,11 @@ export function loadConfig(env = process.env) {
     localLockPath,
     tz,
     previewOrigins,
-    agentRatePerMinute: intIn(env.BOARD_AGENT_RATE ?? '120', 1, 100000, 'BOARD_AGENT_RATE'),
-    loginLinkMinutes: intIn(env.BOARD_LOGIN_LINK_MINUTES ?? '15', 1, 1440, 'BOARD_LOGIN_LINK_MINUTES'),
-    sessionDays: intIn(env.BOARD_SESSION_DAYS ?? '7', 1, 365, 'BOARD_SESSION_DAYS'),
+    trustProxy,
+    logRequests,
+    agentRatePerMinute: intIn(envOr(env, 'BOARD_AGENT_RATE', '120'), 1, 100000, 'BOARD_AGENT_RATE'),
+    loginLinkMinutes: intIn(envOr(env, 'BOARD_LOGIN_LINK_MINUTES', '15'), 1, 1440, 'BOARD_LOGIN_LINK_MINUTES'),
+    sessionDays: intIn(envOr(env, 'BOARD_SESSION_DAYS', '7'), 1, 365, 'BOARD_SESSION_DAYS'),
   });
 }
 
@@ -93,6 +97,19 @@ function parsePreviewOrigins(raw, publicOrigin) {
     out.add(u.origin);
   }
   return Object.freeze([...out]);
+}
+
+function envOr(env, key, fallback) {
+  const raw = env[key];
+  return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : fallback;
+}
+
+function parseBoolEnv(raw, name) {
+  if (raw === undefined || raw === null) return false;
+  const s = String(raw).trim().toLowerCase();
+  if (s === '' || s === '0' || s === 'false') return false;
+  if (s === '1' || s === 'true') return true;
+  throw new Error(`${name} must be 0, 1, true, or false`);
 }
 
 function intIn(raw, min, max, name) {

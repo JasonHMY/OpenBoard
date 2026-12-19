@@ -1,3 +1,5 @@
+import net from 'node:net';
+
 // Small HTTP helpers shared by every route.
 export const BODY_LIMIT = 256 * 1024;
 
@@ -55,6 +57,84 @@ export function bearer(req) {
   return m ? m[1] : null;
 }
 
-export function clientIp(req) {
-  return req.socket.remoteAddress || 'unknown';
+function normalizeIp(raw) {
+  if (typeof raw !== 'string') return null;
+  let s = raw.trim();
+  if (!s) return null;
+  if (s.startsWith('[') && s.endsWith(']')) s = s.slice(1, -1);
+  const zone = s.indexOf('%');
+  if (zone !== -1) s = s.slice(0, zone);
+  if (/^::ffff:/i.test(s)) {
+    const v4 = s.slice(7);
+    if (net.isIP(v4) === 4) return v4;
+  }
+  return net.isIP(s) ? s.toLowerCase() : null;
+}
+
+function expandIpv6(ip) {
+  let s = ip;
+  if (s.includes('.')) {
+    const lastColon = s.lastIndexOf(':');
+    const v4 = s.slice(lastColon + 1).split('.').map(Number);
+    if (v4.length === 4 && v4.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+      const hi = ((v4[0] << 8) | v4[1]).toString(16);
+      const lo = ((v4[2] << 8) | v4[3]).toString(16);
+      s = `${s.slice(0, lastColon)}:${hi}:${lo}`;
+    }
+  }
+  const halves = s.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const fill = halves.length === 2 ? 8 - (left.length + right.length) : 0;
+  if (fill < 0 || left.length + right.length + fill !== 8) return null;
+  const groups = [...left, ...Array(fill).fill('0'), ...right];
+  return groups.map((g) => g.padStart(4, '0'));
+}
+
+function isPrivateOrLoopback(ip) {
+  if (net.isIP(ip) === 4) {
+    const [a, b] = ip.split('.').map(Number);
+    if (a === 127 || a === 10 || a === 0) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  const groups = expandIpv6(ip);
+  if (!groups) return false;
+  const first = parseInt(groups[0], 16);
+  const allZeroPrefix = groups.slice(0, 7).every((g) => g === '0000');
+  if (allZeroPrefix && (groups[7] === '0001' || groups[7] === '0000')) return true;
+  if ((first & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+  if ((first & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  return false;
+}
+
+function bucketIp(ip) {
+  if (net.isIP(ip) === 6) {
+    const groups = expandIpv6(ip);
+    if (groups) return `${groups.slice(0, 4).join(':')}::/64`;
+  }
+  return ip;
+}
+
+export function clientIp(req, { trustProxy = false } = {}) {
+  const peer = normalizeIp(req?.socket?.remoteAddress || '');
+  if (!peer) return 'unknown';
+  if (!trustProxy || !isPrivateOrLoopback(peer)) return bucketIp(peer);
+  const xffRaw = req?.headers?.['x-forwarded-for'];
+  const xffText = Array.isArray(xffRaw) ? xffRaw.join(',') : (typeof xffRaw === 'string' ? xffRaw : '');
+  if (!xffText) return bucketIp(peer);
+  const hops = [];
+  for (const part of xffText.split(',')) {
+    const ip = normalizeIp(part);
+    if (ip) hops.push(ip);
+  }
+  if (!hops.length) return bucketIp(peer);
+  for (let i = hops.length - 1; i >= 0; i -= 1) {
+    if (!isPrivateOrLoopback(hops[i])) return bucketIp(hops[i]);
+  }
+  return bucketIp(hops[hops.length - 1]);
 }

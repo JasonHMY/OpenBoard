@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parsePgBigInt } from './ids.js';
+import { containsBoardSecret } from './secrets.js';
 import {
   agentsDir, applyHookConfigPlan, beginEntry, boardHome, cleanupSharedRelayFiles, defaultEntryPath, entryBlock,
   finishEntry, hookEntryId, hookScriptPath, insertBlock, installHookFile, isPidAlive,
@@ -27,7 +28,6 @@ import { probeLocalServerLock } from './local-lock.js';
 // everything else to this file (on the host, or inside the app image).
 const AGENT_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const TARGET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const BOARD_SECRET = /wb[alsi]_[A-Za-z0-9_-]{43}/;
 const PRESETS = Object.freeze({
   t3: Object.freeze({ kind: 't3', entry: './AGENTS.md', hookFormat: 'json' }),
   'claude-code': Object.freeze({ kind: 'claude-code', entry: './CLAUDE.md', hookFormat: 'json' }),
@@ -705,7 +705,7 @@ function relayTargetCmd(s, actionName, name, flags) {
   if (type === 'webhook') {
     if (!flags.url || flags.url === true) throw new CliError(2, 'webhook target requires --url');
     const urlStr = String(flags.url).trim();
-    if (BOARD_SECRET.test(urlStr)) throw new CliError(2, 'webhook url must not contain board secrets');
+    if (containsBoardSecret(urlStr, s.adminKey)) throw new CliError(2, 'webhook url must not contain board secrets');
     let u;
     try { u = new URL(urlStr); } catch { throw new CliError(2, '--url must be a valid http(s) URL'); }
     if (u.username || u.password) throw new CliError(2, '--url must not include credentials');
@@ -729,7 +729,7 @@ function relayTargetCmd(s, actionName, name, flags) {
       hmacSecret = readSecretFromFile(flags['secret-file']);
       if (!hmacSecret) throw new CliError(2, '--secret-file is empty');
     }
-    if (hmacSecret && BOARD_SECRET.test(hmacSecret)) {
+    if (hmacSecret && containsBoardSecret(hmacSecret, s.adminKey)) {
       throw new CliError(2, 'webhook secret must not hold a board credential');
     }
     entry = {
@@ -755,7 +755,9 @@ function relayTargetCmd(s, actionName, name, flags) {
         throw new CliError(2, '--args must be a JSON string array');
       }
     }
-    if (BOARD_SECRET.test(String(flags.command)) || BOARD_SECRET.test(JSON.stringify(args)) || BOARD_SECRET.test(JSON.stringify(destinations))) {
+    if (containsBoardSecret(String(flags.command), s.adminKey)
+      || containsBoardSecret(JSON.stringify(args), s.adminKey)
+      || containsBoardSecret(JSON.stringify(destinations), s.adminKey)) {
       throw new CliError(2, 'target configuration must not hold board secrets');
     }
     entry = {

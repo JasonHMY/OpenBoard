@@ -10,7 +10,7 @@ import {
 } from './agents.js';
 import { loadConfig } from './config.js';
 import { audit, createPool, getBoardInstanceId, migrate, tx } from './db.js';
-import { HttpError, SECURITY_HEADERS, bearer, clientIp, readJson, send } from './http.js';
+import { HttpError, SECURITY_HEADERS, bearer, clientIp, readJson, send as sendHttp } from './http.js';
 import { formatWireId, formatWireIdStr, parsePgBigInt } from './ids.js';
 import { acquireLocalServerLock } from './local-lock.js';
 import { handleMcpMessage, parseError } from './mcp.js';
@@ -18,11 +18,10 @@ import {
   consumeInvite, consumeLoginLink, createInvite, endAllSessions, endSession, mintLoginLink, sessionValid,
 } from './owner-tokens.js';
 import { RateLimiter } from './ratelimit.js';
-import { redact, sameSecret } from './secrets.js';
+import { containsBoardSecret, createRedactor, sameSecret } from './secrets.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
-const CREDENTIAL = /wb[alsi]_[A-Za-z0-9_-]{43}/;
 const BAD_TOKEN = { error: 'bad_token' };
 const BAD_TOKEN_HEADERS = { 'www-authenticate': 'Bearer error="invalid_token"' };
 const HTML_ROUTES = new Set(['/', '/login', '/demo']);
@@ -79,17 +78,45 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
   const files = Object.fromEntries(Object.entries(STATIC).map(([route, [file, type]]) => [
     route, { body: fs.readFileSync(path.join(ROOT, 'public', file)), type },
   ]));
+  const redactLog = createRedactor(config.adminKey);
+  const reqIp = (req) => clientIp(req, { trustProxy: config.trustProxy });
+  const hstsHeaders = config.https ? Object.freeze({ 'strict-transport-security': 'max-age=31536000' }) : Object.freeze({});
+  const send = (res, status, body, headers = {}) => sendHttp(res, status, body, { ...hstsHeaders, ...headers });
   const limits = {
     agent: new RateLimiter({ limit: config.agentRatePerMinute }),
     badAuth: new RateLimiter({ limit: 30 }),
+    badAdminAuth: new RateLimiter({ limit: 30 }),
     login: new RateLimiter({ limit: 10 }),
     owner: new RateLimiter({ limit: 600 }),
   };
   const frameSrc = config.previewOrigins?.length ? config.previewOrigins.join(' ') : "'none'";
   const pageCsp = buildPageCsp(frameSrc);
-  const pagePort = new URL(config.publicUrl).port || (config.https ? '443' : '80');
-  const pageHosts = new Set([new URL(config.publicUrl).host, `127.0.0.1:${pagePort}`, `localhost:${pagePort}`, `[::1]:${pagePort}`]);
-  const pageOrigins = new Set([...pageHosts].map((h) => `${config.https ? 'https' : 'http'}://${h}`).concat(config.publicOrigin));
+  const parsedPublic = new URL(config.publicUrl);
+  const publicHost = parsedPublic.host.toLowerCase();
+  const loopbackHosts = ['127.0.0.1', 'localhost', '[::1]'];
+  const loopbackPorts = new Set([String(config.port)]);
+  const pubHostname = parsedPublic.hostname.toLowerCase();
+  if (pubHostname === '127.0.0.1' || pubHostname === 'localhost' || pubHostname === '::1' || pubHostname === '[::1]') {
+    loopbackPorts.add(parsedPublic.port || (config.https ? '443' : '80'));
+  }
+  const pageHosts = new Set([publicHost]);
+  const pageOrigins = new Set([parsedPublic.origin.toLowerCase()]);
+  for (const p of loopbackPorts) {
+    for (const h of loopbackHosts) {
+      const hp = `${h}:${p}`;
+      pageHosts.add(hp);
+      pageOrigins.add(`http://${hp}`);
+      if (config.https) pageOrigins.add(`https://${hp}`);
+      if (p === '80') {
+        pageHosts.add(h);
+        pageOrigins.add(`http://${h}`);
+      }
+      if (p === '443' && config.https) {
+        pageHosts.add(h);
+        pageOrigins.add(`https://${h}`);
+      }
+    }
+  }
 
   async function route(req, res) {
     const url = new URL(req.url, 'http://board.invalid');
@@ -104,6 +131,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       const htmlFrameSrc = p === '/demo' ? "'self'" : frameSrc;
       res.writeHead(200, {
         ...SECURITY_HEADERS,
+        ...hstsHeaders,
         'content-type': 'text/html; charset=utf-8',
         'content-security-policy': buildPageCsp(htmlFrameSrc, nonce),
         'cache-control': 'no-store',
@@ -115,13 +143,14 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       if (p === '/demo-preview.html') {
         res.writeHead(200, {
           ...SECURITY_HEADERS,
+          ...hstsHeaders,
           'x-frame-options': 'SAMEORIGIN',
           'content-type': f.type,
           'content-security-policy': DEMO_PREVIEW_CSP,
         });
         return res.end(f.body);
       }
-      res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': f.type, 'content-security-policy': pageCsp });
+      res.writeHead(200, { ...SECURITY_HEADERS, ...hstsHeaders, 'content-type': f.type, 'content-security-policy': pageCsp });
       return res.end(f.body);
     }
     if (p === '/mcp') return mcp(req, res);
@@ -135,7 +164,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
   // the database; a well-formed one costs one indexed lookup. Only failures count against the address, so behind
   // Docker (where every client shares one address) a flood of bad tokens cannot lock out agents with good ones.
   async function authAgent(req) {
-    const ip = clientIp(req);
+    const ip = reqIp(req);
     const agent = await agentForToken(pool, bearer(req));
     if (!agent) {
       const wait = limits.badAuth.take(ip);
@@ -149,7 +178,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
 
   async function mcp(req, res) {
     if (req.method !== 'POST') return send(res, 405, { error: 'method_not_allowed' }, { allow: 'POST' });
-    const origin = req.headers.origin;
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim().toLowerCase() : '';
     if (origin && !pageOrigins.has(origin)) return send(res, 403, { error: 'origin_not_allowed' });
     const agent = await authAgent(req);
     let body;
@@ -159,7 +188,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       if (e instanceof HttpError && e.body?.error === 'bad_json') return send(res, 400, parseError());
       throw e;
     }
-    const ctx = { pool, agent, baseKey, onSuccess: () => touchAgent(pool, agent.id) };
+    const ctx = { pool, agent, baseKey, adminKey: config.adminKey, onSuccess: () => touchAgent(pool, agent.id) };
     const one = (m) => handleMcpMessage(ctx, m, VERSION);
     if (Array.isArray(body)) {
       // A batch costs one rate-limit slot per message and runs one message at a time.
@@ -200,7 +229,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     if (rest === 'me/manifest' && req.method === 'PUT') {
       const agent = await authAgent(req);
       const body = await readJson(req);
-      await setManifest(pool, agent.id, body.manifest, `agent:${agent.id}`);
+      await setManifest(pool, agent.id, body.manifest, `agent:${agent.id}`, { adminKey: config.adminKey });
       return send(res, 200, { ok: true });
     }
     if (rest === 'me/leave' && req.method === 'POST') {
@@ -220,7 +249,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     const agent = await authAgent(req);
     const input = await readJson(req);
     try {
-      const out = await runAction({ pool, agent, baseKey }, rest, input);
+      const out = await runAction({ pool, agent, baseKey, adminKey: config.adminKey }, rest, input);
       await touchAgent(pool, agent.id);
       return send(res, 200, out);
     } catch (e) {
@@ -301,15 +330,15 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
   }
 
   async function join(req, res) {
-    const wait = limits.login.take(`join:${clientIp(req)}`);
+    const wait = limits.login.take(`join:${reqIp(req)}`);
     if (wait) return send(res, 429, { error: 'rate_limited' }, { 'retry-after': String(wait) });
     const body = await readJson(req);
     const result = await tx(pool, async (c) => {
       const invite = await consumeInvite(c, body.code);
       if (!invite) return null;
       const name = body?.label ?? body?.id;
-      if ((typeof name === 'string' && CREDENTIAL.test(name)) ||
-          CREDENTIAL.test(String(JSON.stringify(body?.route ?? null)))) {
+      if ((typeof name === 'string' && containsBoardSecret(name, config.adminKey)) ||
+          containsBoardSecret(String(JSON.stringify(body?.route ?? null)), config.adminKey)) {
         throw new AgentError(400, 'credential_blocked', 'labels, routes and permissions must not hold board secrets');
       }
       const channel = body?.channel ?? 'pull';
@@ -323,19 +352,21 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       return createAgent(c, {
         id: body.id, kind: body.kind, channel: 'pull', route: null, label: body.label,
         permissions: invite.permissions,
-      }, { actor: `agent:${body.id}`, createdBy: 'invite' });
+      }, { actor: `agent:${body.id}`, createdBy: 'invite', adminKey: config.adminKey });
     });
     if (!result) return send(res, 403, { error: 'invite_invalid', message: 'The invitation is unknown, used or expired' });
     return send(res, 201, { agent: publicAgent(result.agent), token: result.token });
   }
 
   async function ownerApi(req, res, rest, url) {
-    if (!pageHosts.has(String(req.headers.host || ''))) return send(res, 403, { error: 'host_not_allowed' });
-    if (req.method !== 'GET' && req.headers.origin && !pageOrigins.has(req.headers.origin)) {
+    const reqHost = String(req.headers.host || '').trim().toLowerCase();
+    if (!pageHosts.has(reqHost)) return send(res, 403, { error: 'host_not_allowed' });
+    const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim().toLowerCase() : '';
+    if (req.method !== 'GET' && reqOrigin && !pageOrigins.has(reqOrigin)) {
       return send(res, 403, { error: 'origin_not_allowed' });
     }
     if (rest === 'login' && req.method === 'POST') {
-      const wait = limits.login.take(`login:${clientIp(req)}`);
+      const wait = limits.login.take(`login:${reqIp(req)}`);
       if (wait) return send(res, 429, { error: 'rate_limited' }, { 'retry-after': String(wait) });
       const body = await readJson(req);
       const out = await consumeLoginLink(pool, config, body.token);
@@ -344,7 +375,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       // every port on this host name; origin storage is not.
       return send(res, 200, { ok: true, session: out.session, expires_in: out.maxAge });
     }
-    const wait = limits.owner.take(`owner:${clientIp(req)}`);
+    const wait = limits.owner.take(`owner:${reqIp(req)}`);
     if (wait) return send(res, 429, { error: 'rate_limited' }, { 'retry-after': String(wait) });
     const session = bearer(req);
     if (rest === 'logout' && req.method === 'POST') {
@@ -505,7 +536,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       } else {
         text = typeof body.text === 'string' ? body.text.trim() : '';
         if (!text || text.length > 4000) throw new HttpError(400, { error: 'invalid_input', message: 'Write a reply of up to 4000 characters' });
-        if (CREDENTIAL.test(text)) throw new HttpError(422, { error: 'credential_blocked', message: 'The reply contains a board secret' });
+        if (containsBoardSecret(text, config.adminKey)) throw new HttpError(422, { error: 'credential_blocked', message: 'The reply contains a board secret' });
         kind = 'reply';
       }
       const inserted = await c.query(
@@ -569,7 +600,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     if (!text || text.length > 4000 || text.includes('\u0000')) {
       throw new HttpError(400, { error: 'invalid_input', message: 'Write a task of up to 4000 characters' });
     }
-    if (CREDENTIAL.test(text)) throw new HttpError(422, { error: 'credential_blocked', message: 'The task contains a board secret' });
+    if (containsBoardSecret(text, config.adminKey)) throw new HttpError(422, { error: 'credential_blocked', message: 'The task contains a board secret' });
     let cardKey = null;
     if (body?.key !== undefined && body.key !== null && body.key !== '') {
       if (typeof body.key !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(body.key)) {
@@ -764,7 +795,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       if (trimmed.length > 80) {
         throw new HttpError(400, { error: 'invalid_input', message: 'display_name must be up to 80 characters' });
       }
-      if (CREDENTIAL.test(trimmed)) {
+      if (containsBoardSecret(trimmed, config.adminKey)) {
         throw new HttpError(422, { error: 'credential_blocked', message: 'display_name contains a board secret' });
       }
       return trimmed;
@@ -788,7 +819,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       if (typeof name !== 'string' || !PROJECT_SLUG.test(name)) {
         throw new HttpError(400, { error: 'invalid_name', message: 'Project names use letters, digits, . _ - (up to 63)' });
       }
-      if (CREDENTIAL.test(name)) {
+      if (containsBoardSecret(name, config.adminKey)) {
         throw new HttpError(422, { error: 'credential_blocked', message: 'Project name contains a board secret' });
       }
       const displayName = Object.hasOwn(body, 'display_name') ? parseDisplayName(body.display_name) : null;
@@ -897,7 +928,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
 
   async function adminApi(req, res, rest, url) {
     if (!sameSecret(bearer(req) ?? '', config.adminKey)) {
-      const wait = limits.badAuth.take(clientIp(req));
+      const wait = limits.badAdminAuth.take(reqIp(req));
       if (wait) return send(res, 429, { error: 'rate_limited' }, { 'retry-after': String(wait) });
       return send(res, 401, { error: 'bad_admin_key' }, { 'www-authenticate': 'Bearer' });
     }
@@ -923,7 +954,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
         if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(name)) {
           return send(res, 400, { error: 'invalid_name', message: 'Project names use letters, digits, . _ - (up to 63)' });
         }
-        if (CREDENTIAL.test(name)) {
+        if (containsBoardSecret(name, config.adminKey)) {
           return send(res, 422, { error: 'credential_blocked', message: 'Project name contains a board secret' });
         }
         const created = await tx(pool, async (c) => {
@@ -943,7 +974,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
         return send(res, 200, { agents: await listAgents(pool) });
       case 'POST agents': {
         const body = await readJson(req);
-        const out = await tx(pool, (c) => createAgent(c, body, { actor: 'admin', createdBy: 'admin' }));
+        const out = await tx(pool, (c) => createAgent(c, body, { actor: 'admin', createdBy: 'admin', adminKey: config.adminKey }));
         return send(res, 201, { agent: publicAgent(out.agent), token: out.token });
       }
       case 'GET agents/:id': {
@@ -952,12 +983,12 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       }
       case 'PUT agents/:id/manifest': {
         const body = await readJson(req);
-        await setManifest(pool, decodeURIComponent(m[1]), body.manifest, 'admin');
+        await setManifest(pool, decodeURIComponent(m[1]), body.manifest, 'admin', { adminKey: config.adminKey });
         return send(res, 200, { ok: true });
       }
       case 'PUT agents/:id/route': {
         const body = await readJson(req);
-        return send(res, 200, await updateAgentRoute(pool, decodeURIComponent(m[1]), body, 'admin'));
+        return send(res, 200, await updateAgentRoute(pool, decodeURIComponent(m[1]), body, 'admin', { adminKey: config.adminKey }));
       }
       case 'POST agents/:id/revoke':
         await readJson(req);
@@ -995,10 +1026,12 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       if (err instanceof Revoked) return send(res, 401, BAD_TOKEN, BAD_TOKEN_HEADERS);
       if (err instanceof AgentError) return send(res, err.status, { error: err.code, message: err.message });
       if (isDbDown(err)) return send(res, 503, { error: 'unavailable', message: 'The database is not reachable' }, { 'retry-after': '5' });
-      log(redact(`error ${req.method} ${new URL(req.url, 'http://x').pathname}: ${err.code ?? ''} ${err.message}`));
+      log(redactLog(`error ${req.method} ${new URL(req.url, 'http://x').pathname}: ${err.code ?? ''} ${err.message}`));
       return send(res, 500, { error: 'internal' });
     }).finally(() => {
-      if (process.env.BOARD_LOG_REQUESTS === '1') log(redact(`${req.method} ${new URL(req.url, 'http://x').pathname} ${res.statusCode} ${Date.now() - started}ms`));
+      if (config.logRequests || process.env.BOARD_LOG_REQUESTS === '1') {
+        log(redactLog(`${req.method} ${new URL(req.url, 'http://x').pathname} ${res.statusCode} ${Date.now() - started}ms`));
+      }
     });
   });
   server.requestTimeout = 30_000;

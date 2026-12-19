@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { audit, isSqlite, tx } from './db.js';
 import { formatWireId, formatWireIdStr, parsePgBigInt } from './ids.js';
+import { containsBoardSecret } from './secrets.js';
 
 // The seven agent actions. HTTP (src/agent-http.js) and MCP (src/mcp.js) both go through runAction().
 
@@ -44,8 +45,6 @@ export const RECEIPTS = Object.freeze(['delivered', 'checking', 'failed']);
 export const STEP_STATUSES = Object.freeze(['todo', 'doing', 'done', 'stop']);
 const PROJECT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 const KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
-// Board secrets must never be stored in cards or messages.
-const CREDENTIAL = /wb[alsi]_[A-Za-z0-9_-]{43}/;
 const LIMITS = Object.freeze({
   title: 200,
   body: 20000,
@@ -374,7 +373,7 @@ function sameJson(a, b) {
   return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 }
 
-async function writeCard({ pool, agent, baseKey }, input) {
+async function writeCard({ pool, agent, baseKey, adminKey }, input) {
   const project = await existingProject(pool, input.project);
   const key = requireString(input, 'key', { pattern: KEY, max: 80 });
   if (!Object.hasOwn(input, 'base')) {
@@ -393,6 +392,7 @@ async function writeCard({ pool, agent, baseKey }, input) {
   const previewUrlField = parsePreviewUrl(input);
 
   blockCredentials(
+    adminKey,
     title,
     body,
     askField.value,
@@ -554,7 +554,7 @@ function stale(baseKey, project, row, reason, shown) {
   return new Rejection('stale-base', `${reason}; read it again, merge and retry`, { retryable: true, card: cardOut(baseKey, project, row, shown) });
 }
 
-async function askOwner({ pool, agent }, input) {
+async function askOwner({ pool, agent, adminKey }, input) {
   const project = await existingProject(pool, input.project);
   const question = requireString(input, 'question', { max: LIMITS.question });
   const key = input.key === undefined ? null : requireString(input, 'key', { pattern: KEY, max: 80 });
@@ -566,7 +566,7 @@ async function askOwner({ pool, agent }, input) {
     }
     options = input.options.map((o) => o.trim());
   }
-  blockCredentials(question, ...(options ?? []));
+  blockCredentials(adminKey, question, ...(options ?? []));
   return tx(pool, async (c) => {
     await lockLiveAgent(c, agent.id);
     if (key) {
@@ -689,7 +689,7 @@ async function fetchReplies({ pool, agent }, input) {
   };
 }
 
-async function ackReplies({ pool, agent }, input) {
+async function ackReplies({ pool, agent, adminKey }, input) {
   const receipts = input.receipts;
   if (!Array.isArray(receipts) || !receipts.length || receipts.length > 50) {
     throw new Rejection('invalid-input', 'receipts must hold 1 to 50 entries');
@@ -710,7 +710,7 @@ async function ackReplies({ pool, agent }, input) {
     if (r.refusal !== undefined && (typeof r.refusal !== 'string' || r.refusal.length > LIMITS.refusal)) {
       throw new Rejection('invalid-input', `refusal must be a string up to ${LIMITS.refusal} characters`);
     }
-    blockCredentials(r.refusal);
+    blockCredentials(adminKey, r.refusal);
     const trimmedRefusal = (r.status === 'failed' || r.status === 'checking') && typeof r.refusal === 'string' && r.refusal.trim()
       ? r.refusal.trim()
       : null;
@@ -759,8 +759,8 @@ async function existingProject(pool, name) {
   return rows[0];
 }
 
-function blockCredentials(...texts) {
-  if (texts.some((t) => typeof t === 'string' && CREDENTIAL.test(t))) {
+function blockCredentials(adminKey, ...texts) {
+  if (texts.some((t) => containsBoardSecret(t, adminKey))) {
     throw new Rejection('credential_blocked', 'The text contains a board token or secret; remove it and retry');
   }
 }

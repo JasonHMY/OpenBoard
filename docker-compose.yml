@@ -29,6 +29,11 @@ services:
       BOARD_PUBLIC_URL: ${BOARD_PUBLIC_URL:-http://127.0.0.1:8080}
       BOARD_TZ: ${BOARD_TZ:-UTC}
       BOARD_PREVIEW_ORIGINS: ${BOARD_PREVIEW_ORIGINS:-}
+      BOARD_AGENT_RATE: ${BOARD_AGENT_RATE:-120}
+      BOARD_LOGIN_LINK_MINUTES: ${BOARD_LOGIN_LINK_MINUTES:-15}
+      BOARD_SESSION_DAYS: ${BOARD_SESSION_DAYS:-7}
+      BOARD_TRUST_PROXY: ${BOARD_TRUST_PROXY:-0}
+      BOARD_LOG_REQUESTS: ${BOARD_LOG_REQUESTS:-0}
     ports:
       # Only this machine can reach the board. Put a TLS proxy in front to share it.
       - "127.0.0.1:${BOARD_PORT:-8080}:8080"

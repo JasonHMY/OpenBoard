@@ -97,7 +97,7 @@ describe('manifest, marker blocks and undo', () => {
     assert.equal(re.test('agent codex here'), true);
     assert.equal(re.test('wb-agent:codex'), true);
     assert.equal(re.test('wb-agent.codex.token'), true);
-    assert.equal(re.test('codex-oldmac-main'), false);
+    assert.equal(re.test('codex-worker-main'), false);
     assert.equal(re.test('mycodex'), false);
   });
 
