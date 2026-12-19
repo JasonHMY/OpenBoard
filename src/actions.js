@@ -606,24 +606,6 @@ async function writeCard({ pool, agent, baseKey, adminKey }, input) {
       await c.query('update messages set withdrawn_at = now() where id = $1', [existingQ.id]);
     }
 
-    // Auto-ack released card_you replies for this agent when the agent advances an existing card.
-    // Replies keep source='ask_owner' and card_id=NULL per schema CHECK, so link via parent question q.
-    if (input.base !== null) {
-      await c.query(
-        `update messages
-         set acked_at = now(), fetched_at = coalesce(fetched_at, now()), receipt = 'delivered'
-         where kind = 'reply' and agent_id = $1
-           and acked_at is null and withdrawn_at is null and cancelled_at is null and superseded_by is null
-           and (hold_until is null or hold_until <= ${tsParam(c, 3)})
-           and exists (
-             select 1 from messages q
-             where q.id = messages.question_id and q.kind = 'question'
-               and q.source = 'card_you' and q.card_id = cast($2 as bigint)
-           )`,
-        [agent.id, saved.id, nowIso],
-      );
-    }
-
     const card = cardOut(baseKey, project.name, saved);
     await audit(c, {
       actor,

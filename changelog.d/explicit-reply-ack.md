@@ -1,0 +1,1 @@
+- Fixed: Editing a card no longer marks owner replies as delivered. Agents can fetch them until they explicitly acknowledge them.

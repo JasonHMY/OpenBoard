@@ -78,7 +78,7 @@ describe('Wave 1 Batch 1D-1: server-side 5s Undo, reply retry/reopen, relay pagi
     assert.equal(Number(vHigh), 9);
   });
 
-  test('server-side Undo hold_until masks agent views, enforces monotonic fetch_replies barrier, supports undo, and auto-acks after release', async (t) => {
+  test('server-side Undo masks agent views, enforces the fetch barrier, and allows explicit ack by ID after release', async (t) => {
     const board = await startBoard();
     t.after(() => board.close());
     await board.project('Alpha');
@@ -253,7 +253,7 @@ describe('Wave 1 Batch 1D-1: server-side 5s Undo, reply retry/reopen, relay pagi
     assert.equal(readReleased.data.card.state, 'waiting');
     assert.equal(readReleased.data.card.last_answer, 'Wait');
 
-    // Moving the card via write_card auto-acks the released card_you reply via parent question q.
+    // Moving the card after reading the answer does not claim or acknowledge it.
     const moved = await board.act(tok, 'write_card', {
       project: 'Alpha',
       key: 'ship-check',
@@ -263,14 +263,74 @@ describe('Wave 1 Batch 1D-1: server-side 5s Undo, reply retry/reopen, relay pagi
     });
     assert.equal(moved.status, 200);
 
-    const { rows: ackRows } = await board.pool.query(
+    const { rows: pending } = await board.pool.query(
       'select receipt, acked_at, fetched_at from messages where id = cast($1 as bigint)',
       [reply2Id],
     );
-    assert.equal(ackRows[0].receipt, 'delivered');
-    assert.ok(ackRows[0].acked_at, 'auto-ack should set acked_at');
-    assert.ok(ackRows[0].fetched_at, 'auto-ack should populate fetched_at');
+    assert.equal(pending[0].receipt, null);
+    assert.equal(pending[0].acked_at, null);
+    assert.equal(pending[0].fetched_at, null);
+
+    const direct = await board.act(tok, 'ack_replies', {
+      receipts: [{ reply_id: reply2Id, status: 'delivered' }],
+    });
+    assert.equal(direct.status, 200);
+    assert.equal(direct.data.receipts[0].status, 'delivered');
+    assert.deepEqual((await board.act(tok, 'fetch_replies', {})).data.replies, []);
   });
+
+  for (const [change, patch] of [
+    ['renaming the card', { title: 'Updated title' }],
+    ['asking another question', { state: 'you', ask: 'Which date?' }],
+  ]) {
+    test(`without read_card, ${change} preserves the original reply until explicit ack`, async (t) => {
+      const board = await startBoard();
+      t.after(() => board.close());
+      await board.project('Alpha');
+      const tok = await board.addAgent('writer', {
+        permissions: { v: 1, projects: ['Alpha'], actions: ['write_card', 'ask_owner', 'fetch_replies', 'ack_replies'] },
+      });
+      const owner = await board.owner();
+      const card = { project: 'Alpha', key: 'release' };
+      const created = await board.act(tok, 'write_card', {
+        ...card, base: null, title: 'Release', state: 'you', ask: 'Ship now?',
+      });
+      assert.equal(created.status, 200);
+      const [question] = (await owner('GET', '/owner/state')).data.questions;
+      const answer = await owner('POST', '/owner/reply', { question_id: question.id_str, text: 'Wait' });
+      assert.equal(answer.status, 200);
+      const replyId = answer.data.reply_id_str;
+
+      // A writer without read_card gets the current base from a stale write.
+      const stale = await board.act(tok, 'write_card', { ...card, base: created.data.card.write_base, ...patch });
+      assert.equal(stale.status, 409);
+      assert.equal(stale.data.card.last_answer, undefined);
+      const saved = await board.act(tok, 'write_card', { ...card, base: stale.data.card.write_base, ...patch });
+      assert.equal(saved.status, 200);
+      assert.equal(saved.data.card.last_answer, undefined);
+
+      const first = await board.act(tok, 'fetch_replies', {});
+      assert.equal(first.data.replies.length, 1);
+      const [reply] = first.data.replies;
+      assert.equal(reply.reply_id_str, replyId);
+      assert.equal(reply.question_id_str, question.id_str);
+      assert.equal(reply.question, 'Ship now?');
+      assert.equal(reply.text, 'Wait');
+      assert.ok(reply.claimed_at);
+
+      const moved = await board.act(tok, 'write_card', {
+        ...card, base: saved.data.card.write_base, state: 'doing',
+      });
+      assert.equal(moved.status, 200);
+      const again = await board.act(tok, 'fetch_replies', {});
+      assert.deepEqual(again.data.replies, [reply], 'a write must preserve the reply and its first claim time');
+      const ack = await board.act(tok, 'ack_replies', {
+        receipts: [{ reply_id: replyId, status: 'delivered' }],
+      });
+      assert.equal(ack.data.receipts[0].status, 'delivered');
+      assert.deepEqual((await board.act(tok, 'fetch_replies', {})).data.replies, []);
+    });
+  }
 
   test('POST /owner/reply/retry supports retry & reopen with full guards, superseded_by, reply_issue, agent_stale, due_at reset, and key secret block', async (t) => {
     const board = await startBoard();

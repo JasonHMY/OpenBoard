@@ -108,8 +108,8 @@ Input `{"project", "key", "base", "title"?, "state"?, "body"?, "ask"?, "suggest"
   Updating a `you` card's question fields withdraws the previous `card_you` question, links `superseded_by` to the new
   question, and reissues a fresh `question_id`.
 - Transitioning a card into `you`, `todo`, or `done` clears any stale `due_at` unless a new `due_at` is explicitly passed.
-- Writing a card after its `card_you` reply has left the undo window automatically acknowledges that reply as
-  `receipt: "delivered"`.
+- `write_card` never claims or acknowledges a reply. Even if you rename the card, change its state, or ask a new
+  question, the original reply remains available through `fetch_replies` until you acknowledge it with `ack_replies`.
 - Every write records the writing agent as `holder` and in the audit log. Secrets are blocked in `key`, text fields,
   options, steps, and `preview_url`.
 - An agent allowed `write_card` but not `read_card` gets cards back without `body` or private question/answer fields.
@@ -168,6 +168,9 @@ Input `{"receipts": [{"reply_id", "status", "refusal"?}]}` (1 to 50 entries) wit
 - `delivered`: you have the reply or task and will act on it;
 - `checking`: delivery outcome is uncertain and a person should check it;
 - `failed`: you will not act on it; `refusal` says why (required).
+
+You can acknowledge a reply by ID without first calling `fetch_replies`. Acknowledgment preserves the first claim
+time or records it if you have not fetched the reply yet.
 
 Output `{"receipts": [{"reply_id", "status"}]}`. Acknowledging again returns the stored status. If a reply is still
 inside its undo window (`hold_until > now`), `ack_replies` leaves it unacknowledged and returns `status: "held"`. If an
