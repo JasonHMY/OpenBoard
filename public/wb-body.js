@@ -41,6 +41,16 @@ const DEFAULT_LABELS = {
   timelineSplitLabel: 'Timeline: past events above the writing line, planned events below',
   progressLabel: 'Progress',
   tableLabel: 'Comparison table',
+  metricsLabel: 'Metrics',
+  diffLabel: 'Comparison',
+  beforeLabel: 'Before',
+  afterLabel: 'After',
+  splitLabel: 'Side by side',
+  changesLabel: 'Changes only',
+  emptyChangesLabel: 'No differences',
+  recommended: 'Recommended',
+  pickLabel: 'Choose',
+  tabsLabel: 'Tabs',
   privateHidden: '(Hidden private link)',
   openPrivatePage: 'Open private page',
 };
@@ -97,6 +107,84 @@ export function hydrateMeters(root) {
   }
 }
 
+const boundRoots = new WeakSet();
+const blockOptions = new WeakMap();
+const disclosureState = new WeakMap();
+
+function selectTab(block, index) {
+  const tabs = block.querySelectorAll('[data-wb-tab-idx]');
+  const active = Number.isInteger(index) && index >= 0 && index < tabs.length ? index : 0;
+  tabs.forEach((tab, i) => {
+    tab.setAttribute('aria-selected', String(i === active));
+    tab.tabIndex = i === active ? 0 : -1;
+  });
+  block.querySelectorAll('[role="tabpanel"]').forEach((panel, i) => { panel.hidden = i !== active; });
+  return active;
+}
+
+function showDiff(block, mode) {
+  const changes = mode === 'changes';
+  const button = block.querySelector('[data-wb-diff-toggle]');
+  button.setAttribute('aria-pressed', String(changes));
+  button.textContent = changes ? button.dataset.wbSplit : button.dataset.wbChanges;
+  let any = false;
+  for (const row of block.querySelectorAll('[data-wb-diff-changed]')) {
+    row.hidden = changes && row.dataset.wbDiffChanged === '0';
+    if (!row.hidden) any = true;
+  }
+  block.querySelector('.ds-iui-diff__empty').hidden = !changes || any;
+}
+
+export function hydrateInteractiveBlocks(root, opts = {}) {
+  if (!root?.querySelectorAll) return;
+  for (const block of root.querySelectorAll('[data-wb-block-id]')) {
+    const state = opts.getState?.(block.dataset.wbBlockId);
+    if (block.hasAttribute('data-wb-tabs')) selectTab(block, state);
+    else if (block.querySelector('[data-wb-diff-toggle]')) showDiff(block, state);
+    else if (block.matches('details')) {
+      if (typeof state === 'boolean') block.open = state;
+      // Setting open during restoration also queues a native toggle event.
+      disclosureState.set(block, block.open);
+    }
+  }
+  blockOptions.set(root, opts);
+  if (boundRoots.has(root)) return;
+  boundRoots.add(root);
+  function activate(event) {
+    const button = event.target.closest?.('[data-wb-tab-idx], [data-wb-diff-toggle], [data-wb-option-pick]');
+    const block = button?.closest('[data-wb-block-id]');
+    if (!block || !root.contains(block)) return;
+    const { setState, onPickOption } = blockOptions.get(root);
+    const id = block.dataset.wbBlockId;
+    if (button.hasAttribute('data-wb-tab-idx')) {
+      let index = Number(button.dataset.wbTabIdx);
+      const keyboard = event.type === 'keydown';
+      if (keyboard) {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        event.preventDefault();
+        const tabs = block.querySelectorAll('[data-wb-tab-idx]');
+        index = (index + tabs.length + (event.key === 'ArrowRight' ? 1 : -1)) % tabs.length;
+        tabs[index].focus();
+      }
+      const active = selectTab(block, index);
+      setState?.(id, active);
+    } else if (event.type === 'click' && button.hasAttribute('data-wb-diff-toggle')) {
+      const mode = button.getAttribute('aria-pressed') === 'true' ? 'split' : 'changes';
+      showDiff(block, mode);
+      setState?.(id, mode);
+    } else if (event.type === 'click') {
+      onPickOption?.(button.dataset.wbOptionPick, button);
+    }
+  }
+  root.addEventListener('click', activate);
+  root.addEventListener('keydown', activate);
+  root.addEventListener('toggle', ({ target }) => {
+    if (!target.matches('details[data-wb-block-id]') || disclosureState.get(target) === target.open) return;
+    disclosureState.set(target, target.open);
+    blockOptions.get(root).setState?.(target.dataset.wbBlockId, target.open);
+  }, true);
+}
+
 function escapeRe(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -146,6 +234,64 @@ export function createRichBodyRenderer(opts = {}) {
   const formatDay = opts.formatDay ?? defaultFormatDay;
   const atDayTime = opts.atDayTime ?? defaultAtDayTime;
   const advanceDay = opts.advanceDay ?? ((day, e, prev, t) => t + DAY);
+
+  const metricRe = opts.metricRe ?? /^\s*Metrics:\s*(.*)$/i;
+  const diffRe = opts.diffRe ?? /^\s*Diff:(?:\s*(.+))?\s*$/i;
+  const optionRe = opts.optionRe ?? /^\s*Options:(?:\s*(.+))?\s*$/i;
+  const recommendedRe = opts.recommendedRe ?? /\[Recommended\]$/i;
+  const impactRe = opts.impactRe ?? /^Impact:\s*(.*)$/i;
+  const tabsRe = opts.tabsRe ?? /^\s*Tabs:\s*(.*)$/i;
+  const tabRe = opts.tabRe ?? /^\s*Tab:\s*(.*)$/i;
+  const detailsRe = opts.detailsRe ?? /^\s*Details:\s*(.+?)\s*$/i;
+  const prefixes = [metricRe, diffRe, optionRe, tabsRe, tabRe, detailsRe];
+  const startsStructured = line => prefixes.some(re => re.test(line));
+  const cells = s => s.split('|').map(x => x.trim());
+
+  function metricItem(item) {
+    const pair = item.split('=').map(x => x.trim());
+    if (pair.length !== 2 || !pair[0]) return null;
+    const match = pair[1].match(/^([^()]+)(?:\(([^()]+)\))?$/);
+    if (!match) return null;
+    const values = match[1].split('->').map(x => x.trim());
+    if (values.length > 2 || values.some(x => !x)) return null;
+    const suffix = match[2]?.trim().split(/\s+/) ?? [];
+    const tone = /^(positive|warning|danger|neutral|accent)$/.test(suffix.at(-1)) ? suffix.pop() : 'neutral';
+    if (suffix.length > 1 || (match[2] && !match[2].trim())) return null;
+    return { label: pair[0], values, delta: suffix[0], tone };
+  }
+
+  function diffRows(lines, fields) {
+    if (fields.length) {
+      return fields.map(field => {
+        const colon = field.search(/[:\uff1a]/);
+        if (colon < 1) return [];
+        return [field.slice(0, colon), ...field.slice(colon + 1).split('->')].map(x => x.trim());
+      });
+    }
+    const rows = lines.map(line => {
+      const m = line.match(PIPE_ROW_RE);
+      return m ? cells(m[1]) : [];
+    });
+    const separator = row => row?.length === 3 && row.every(x => SEP_CELL_RE.test(x));
+    if (separator(rows[1]) && rows[0].length === 3 && rows[0].every(Boolean)) rows.splice(0, 2);
+    else if (rows[0]?.length === 3 && rows[0][0] && rows[0][1].toLowerCase() === labels.beforeLabel.toLowerCase()
+      && rows[0][2].toLowerCase() === labels.afterLabel.toLowerCase()) rows.shift();
+    return rows;
+  }
+
+  function parseOption(line) {
+    const [heading, ...parts] = cells(line);
+    const title = heading.replace(recommendedRe, '').trim();
+    if (!title || parts.some(x => !x)) return null;
+    const sections = [];
+    for (const part of parts) {
+      const impact = part.match(impactRe);
+      const kind = impact ? 'impact' : /^\+(?:\s|$)/.test(part) ? 'pro' : /^-(?:\s|$)/.test(part) ? 'con' : 'summary';
+      if ((kind === 'summary' && sections.length) || (impact && !impact[1]?.trim()) || /^[+-]$/.test(part)) return null;
+      sections.push({ kind, part });
+    }
+    return { title, recommended: title !== heading, sections };
+  }
 
   const tagKeys = Object.keys(tagClass);
   const tagWords = tagKeys.map(escapeRe).join('|');
@@ -250,7 +396,7 @@ export function createRichBodyRenderer(opts = {}) {
     if (isBlocked(text, ownerBody)) {
       return `<div class="rich"><div>${escHtml(labels.privateHidden)}</div></div>`;
     }
-    const source = String(text || '').split(BODY_BREAK).join('\n');
+    const source = String(text || '').replaceAll('\u0000', '\ufffd').split(BODY_BREAK).join('\n');
     const legacy = !source.includes('\n');
     const codes = [];
     let t = source.replace(/```(?:[ \t]*[A-Za-z0-9_+.-]*[ \t]*\n)?([\s\S]*?)```|`([^`\n]+)`/g, (m, fenced, inlineCode) => {
@@ -310,6 +456,104 @@ export function createRichBodyRenderer(opts = {}) {
       ? `<span class="cover-outdated">${content}</span> <span class="cover-old-label">${escHtml(labels.outdated)}</span>`
       : content);
     const boxed = (l) => [...l.matchAll(/\u0000(\d+)\u0000/g)].some((m) => codes[m[1]].box);
+    const counts = { tabs: 0, opts: 0, diff: 0, disc: 0 };
+    const blockId = kind => `data-wb-block-id="${kind}-${counts[kind]++}"`;
+    // Attributes and button labels must never contain markup, even for inline code or links.
+    const textOnly = s => escHtml(plain(s.replace(/\u0000(\d+)\u0000/g, (_, n) => codes[n].c), ownerBody));
+    const content = s => inline(s, { inlineCodeOnly: true });
+    const heading = title => title ? `<strong>${textOnly(title)}</strong>` : '';
+
+    function structured(i) {
+      const line = lines[i];
+      let end = i + 1;
+      const take = accepts => {
+        while (end < lines.length && accepts(lines[end]) && !boxed(lines[end])) end++;
+        return lines.slice(i + 1, end);
+      };
+      const result = html => ({ end, html });
+      const metric = line.match(metricRe);
+      if (metric) {
+        const items = cells(metric[1]);
+        if (items.length < 2 || items.length > 4) return result();
+        const metrics = items.map(metricItem);
+        if (metrics.some(x => !x)) return result();
+        const cards = metrics.map(({ label, values, delta, tone }) =>
+          `<div class="v-metric"><span class="v-metric-l">${textOnly(label)}</span>`
+          + `<span class="v-metric-v num${delta ? '' : ' is-' + tone}">${values.map(textOnly).join(' &rarr; ')}</span>`
+          + (delta ? `<span class="v-metric-d is-${tone}">${textOnly(delta)}</span>` : '') + '</div>');
+        return result(`<div class="v-metrics" role="group" aria-label="${escHtml(labels.metricsLabel)}">${cards.join('')}</div>`);
+      }
+      const diff = line.match(diffRe);
+      if (diff) {
+        const [title, ...fields] = cells(diff[1] || '');
+        const table = fields.length ? [] : take(l => /^\s*\|/.test(l));
+        const rows = diffRows(table, fields);
+        if (!rows.length || rows.length > 50 || rows.some(r => r.length !== 3 || !r.every(Boolean)
+          || r.every(x => SEP_CELL_RE.test(x)))) return result();
+        const cell = (side, label, value) => `<div class="ds-iui-diff__cell ds-iui-diff__cell--${side}">`
+          + `<span class="ds-iui-diff__cell-tag">${escHtml(label)}</span>${content(value)}</div>`;
+        const list = rows.map(([field, before, after]) => {
+          const changed = textOnly(before) !== textOnly(after);
+          return `<div class="ds-iui-diff__row" data-wb-diff-changed="${+changed}" data-changed="${changed}">`
+            + `<div class="ds-iui-diff__row-label">${textOnly(field)}</div><div class="ds-iui-diff__pair">`
+            + cell('before', labels.beforeLabel, before) + cell('after', labels.afterLabel, after) + '</div></div>';
+        });
+        return result(`<div class="v-diff ds-iui-diff" ${blockId('diff')}><div class="ds-iui-diff__head">`
+          + `<span class="ds-iui-diff__label">${title ? textOnly(title) : escHtml(labels.diffLabel)}</span>`
+          + `<button type="button" data-wb-diff-toggle aria-pressed="false" data-wb-split="${escHtml(labels.splitLabel)}"`
+          + ` data-wb-changes="${escHtml(labels.changesLabel)}">${escHtml(labels.changesLabel)}</button></div>`
+          + `<div class="ds-iui-diff__list">${list.join('')}</div>`
+          + `<div class="ds-iui-diff__empty" hidden>${escHtml(labels.emptyChangesLabel)}</div></div>`);
+      }
+      const options = line.match(optionRe);
+      if (options) {
+        let title = options[1]?.trim() || '';
+        let items = take(l => BODY_BULLET.test(l.trim())).map(l => l.trim().slice(1).trim());
+        if (!items.length && title.includes('||')) {
+          items = title.split('||').map(x => x.trim().replace(BODY_BULLET, '$1'));
+          title = '';
+        }
+        if (items.length < 2 || items.length > 4) return result();
+        const choices = items.map(parseOption);
+        if (choices.some(x => !x)) return result();
+        const cards = choices.map(choice => {
+          const name = textOnly(choice.title);
+          return `<div class="v-opt${choice.recommended ? ' is-rec' : ''}"><strong>${name}</strong>`
+            + (choice.recommended ? `<span class="v-opt-badge">${escHtml(labels.recommended)}</span>` : '')
+            + choice.sections.map(({ kind, part }) => `<div class="v-opt-${kind}">${content(part)}</div>`).join('')
+            + `<button type="button" class="v-opt-pick" data-wb-option-pick="${name}">${escHtml(labels.pickLabel)} ${name}</button></div>`;
+        });
+        return result(`<div class="v-opts" ${blockId('opts')}>${heading(title)}${cards.join('')}</div>`);
+      }
+      const tabs = line.match(tabsRe);
+      if (tabs || tabRe.test(line)) {
+        const group = take(l => tabRe.test(l) || (tabs && /^\s*-\s+\[/.test(l)));
+        if (!tabs) group.unshift(line);
+        if (group.length < 2 || group.length > 5) return result();
+        const pairs = group.map(l => {
+          const tab = l.match(tabRe);
+          return tab ? cells(tab[1]) : l.match(/^\s*-\s+\[([^\]]+)\]\s+(.+)$/)?.slice(1).map(x => x.trim());
+        });
+        if (pairs.some(p => p?.length !== 2 || !p.every(Boolean))) return result();
+        const title = tabs?.[1]?.trim();
+        const buttons = pairs.map(([name], k) => `<button type="button" role="tab" data-wb-tab-idx="${k}"`
+          + ` aria-selected="${!k}" tabindex="${k ? -1 : 0}">${textOnly(name)}</button>`);
+        const panels = pairs.map(([name, value], k) => `<div role="tabpanel" aria-label="${textOnly(name)}" tabindex="0"`
+          + `${k ? ' hidden' : ''}>${content(value)}</div>`);
+        return result(`<div class="v-tabs" data-wb-tabs ${blockId('tabs')}>${heading(title)}`
+          + `<div role="tablist" aria-label="${title ? textOnly(title) : escHtml(labels.tabsLabel)}">${buttons.join('')}</div>`
+          + panels.join('') + '</div>');
+      }
+      const details = line.match(detailsRe);
+      if (details) {
+        const items = take(l => l.trim() && (/^\s/.test(l) || BODY_BULLET.test(l))
+          && !startsStructured(l) && (BODY_BULLET.test(l.trim()) || !blockStartRe.test(l)));
+        if (!details[1]?.trim() || !items.length) return result();
+        return result(`<details class="v-disc" ${blockId('disc')}><summary>${textOnly(details[1])}</summary>`
+          + `<div class="v-disc-body">${items.map(l => content(l.trim())).join('<br>')}</div></details>`);
+      }
+    }
+
     const opensBlock = (k) => {
       const l = lines[k];
       const pm = l.match(progRe);
@@ -320,7 +564,7 @@ export function createRichBodyRenderer(opts = {}) {
         while (j < lines.length && PIPE_ROW_RE.test(lines[j])) j++;
         return !!parseTableBlock(lines.slice(k, j));
       }
-      return !boxed(l) && !!(parseChart(l) || parseEvent(l));
+      return !boxed(l) && !!(parseChart(l) || parseEvent(l) || startsStructured(l));
     };
     const circledList = (i) => {
       const plainLine = (k) => !isOutdated(lines[k], k) && !boxed(lines[k]) && !BODY_BULLET.test(lines[k]);
@@ -346,7 +590,7 @@ export function createRichBodyRenderer(opts = {}) {
     const after = lines[first + 1];
     const sumAt = isNote && !legacy && after !== undefined && (!after.trim() || opensBlock(first + 1))
       && lines.slice(first + 1).some((l) => l.trim()) && head.trim().length <= 120
-      && !blockStartRe.test(head) && !BODY_BULLET.test(head) && !headStepRe.test(head)
+      && !startsStructured(head) && !blockStartRe.test(head) && !BODY_BULLET.test(head) && !headStepRe.test(head)
       && !boxed(head) ? first : -1;
     const at = parseTime(atTime);
     let run = null;
@@ -367,6 +611,19 @@ export function createRichBodyRenderer(opts = {}) {
         flush();
         drawn = true;
         html += `<div class="v-sum">${markOutdated(inline(line.trim(), { allowTags: true, leadingOnly: true }), line, i)}</div>`;
+        continue;
+      }
+      const parsedBlock = startsStructured(line) && !boxed(line) && structured(i);
+      if (parsedBlock) {
+        flush();
+        if (parsedBlock.html) {
+          drawn = true;
+          html += parsedBlock.html;
+        } else {
+          // A malformed group must not turn its suffix into a valid table or tab group.
+          for (let k = i; k < parsedBlock.end; k++) block.push(markOutdated(inline(lines[k]), lines[k], k));
+        }
+        i = parsedBlock.end - 1;
         continue;
       }
       const chart = !boxed(line) && parseChart(line);
@@ -483,5 +740,5 @@ export function createRichBodyRenderer(opts = {}) {
 }
 
 if (typeof window !== 'undefined') {
-  window.wbBody = { escHtml, splitLinks, hydrateMeters, createRichBodyRenderer };
+  window.wbBody = { escHtml, splitLinks, hydrateMeters, hydrateInteractiveBlocks, createRichBodyRenderer };
 }

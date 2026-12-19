@@ -2451,9 +2451,24 @@ export function pillTabs(root, { onChange, select } = {}) {
   const attrOf = (tab) => (tab.getAttribute('role') === 'radio' ? 'aria-checked' : 'aria-selected');
   let idx = Math.max(0, tabs.findIndex((tab) => tab.getAttribute(attrOf(tab)) === 'true'));
   let handler = typeof onChange === 'function' ? onChange : null;
-  const paint = () => {
+  let hasLayout = false;
+  let paintGen = 0;
+  const paint = ({ instant = false } = {}) => {
     const tab = tabs[idx];
-    if (!tab) return;
+    if (!tab || tab.offsetWidth <= 0) return;
+    if (instant || !hasLayout) {
+      const gen = ++paintGen;
+      delete root.dataset.ready;
+      root.style.setProperty('--tx', `${tab.offsetLeft}px`);
+      root.style.setProperty('--ty', `${tab.offsetTop}px`);
+      root.style.setProperty('--tw', `${tab.offsetWidth}px`);
+      root.style.setProperty('--th', `${tab.offsetHeight}px`);
+      hasLayout = true;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (root._dsPillTabs === api && paintGen === gen) root.dataset.ready = 'true';
+      }));
+      return;
+    }
     root.style.setProperty('--tx', `${tab.offsetLeft}px`);
     root.style.setProperty('--ty', `${tab.offsetTop}px`);
     root.style.setProperty('--tw', `${tab.offsetWidth}px`);
@@ -2481,6 +2496,7 @@ export function pillTabs(root, { onChange, select } = {}) {
     if (k >= 0) apply(k);
   };
   const onKey = (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     const k = tabs.indexOf(e.target.closest?.('.ds-pill-tabs__tab'));
     if (k < 0) return;
     let next = null;
@@ -2499,22 +2515,22 @@ export function pillTabs(root, { onChange, select } = {}) {
     ro = new ResizeObserver(() => paint());
     ro.observe(root);
   }
-  apply(select ?? idx, { silent: true });
-  requestAnimationFrame(() => requestAnimationFrame(() => { root.dataset.ready = 'true'; }));
   const api = {
     select: (i, opts) => apply(i, opts),
     get: () => idx,
     value: () => tabs[idx]?.dataset.value ?? tabs[idx]?.textContent.trim(),
-    sync: paint,
+    sync: (opts) => paint(opts),
     _setHandler: (fn) => { handler = typeof fn === 'function' ? fn : null; },
     destroy: () => {
       root.removeEventListener('click', onClick);
       root.removeEventListener('keydown', onKey);
       ro?.disconnect();
+      delete root.dataset.ready;
       delete root._dsPillTabs;
     },
   };
   root._dsPillTabs = api;
+  apply(select ?? idx, { silent: true });
   return api;
 }
 
@@ -5730,6 +5746,1946 @@ export function numberFlow(root, value, { format, locales, prefix, suffix, trend
   };
 }
 
+// ---------- Ref-18 Intelligent UI declarative cross-platform primitives (v1.0) ----------
+
+const IUI_SAFE_KEY_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+const IUI_CARD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/;
+const IUI_FORBIDDEN_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
+const IUI_TONES = new Set(['neutral', 'accent', 'positive', 'warning', 'danger']);
+const IUI_GAPS = new Set(['sm', 'md', 'lg']);
+const IUI_TYPES = new Set([
+  'stack', 'columns', 'tabs', 'disclosure',
+  'metric', 'progress', 'chart', 'diff', 'timeline', 'callout',
+  'segmented_toggle', 'linear_stepper', 'option_choice',
+]);
+const IUI_MAX_DEPTH = 6;
+const IUI_MAX_NODES = 64;
+const iuiStateStore = new WeakMap();
+
+function iuiIsPlainObject(v) {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+function iuiIsSafeKey(k) {
+  return typeof k === 'string' && IUI_SAFE_KEY_RE.test(k) && !IUI_FORBIDDEN_KEYS.has(k);
+}
+
+function iuiIsFiniteNumber(v) {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+function iuiIsStateValue(v) {
+  if (typeof v === 'string') return v.length <= 120;
+  return iuiIsFiniteNumber(v);
+}
+
+function iuiDecimalPlaces(n) {
+  if (!Number.isFinite(n)) return 0;
+  const s = String(n).toLowerCase();
+  if (s.includes('e-')) {
+    const [, exp] = s.split('e-');
+    return Math.min(6, Number(exp) || 0);
+  }
+  const dot = s.indexOf('.');
+  return dot < 0 ? 0 : Math.min(6, s.length - dot - 1);
+}
+
+function iuiRoundPrecision(val, decimals) {
+  const d = Math.max(0, Math.min(6, Math.round(decimals)));
+  const factor = 10 ** d;
+  const r = Math.round(val * factor) / factor;
+  return Object.is(r, -0) ? 0 : r;
+}
+
+function iuiClampStep(val, min, max, step) {
+  const safeVal = Number.isFinite(val) ? val : min;
+  const clamped = Math.max(min, Math.min(max, safeVal));
+  const steps = Math.round((clamped - min) / step);
+  const prec = Math.max(iuiDecimalPlaces(step), iuiDecimalPlaces(min));
+  const snapped = iuiRoundPrecision(min + steps * step, prec);
+  return Math.max(min, Math.min(max, snapped));
+}
+
+function iuiFormatNumber(val, decimals) {
+  if (!Number.isFinite(val)) return String(val ?? '');
+  if (Number.isInteger(decimals)) {
+    const rounded = iuiRoundPrecision(val, decimals);
+    return decimals > 0 ? rounded.toFixed(decimals) : String(rounded);
+  }
+  const rounded = iuiRoundPrecision(val, Math.abs(val - Math.round(val)) < 1e-6 ? 0 : 1);
+  return String(rounded);
+}
+
+function iuiEvalFormula(formula, stateMap, fallbackValue) {
+  if (!formula) return fallbackValue;
+  const rawRef = stateMap.get(formula.ref);
+  if (!iuiIsFiniteNumber(rawRef)) return fallbackValue;
+  let out = (formula.base ?? 0) + formula.factor * rawRef;
+  if (!Number.isFinite(out)) return fallbackValue;
+  if (iuiIsFiniteNumber(formula.min)) out = Math.max(formula.min, out);
+  if (iuiIsFiniteNumber(formula.max)) out = Math.min(formula.max, out);
+  const d = Number.isInteger(formula.decimals)
+    ? formula.decimals
+    : (Math.abs(out - Math.round(out)) < 1e-6 ? 0 : 1);
+  return iuiRoundPrecision(out, d);
+}
+
+function iuiCheckCondition(when, stateMap) {
+  if (!when) return true;
+  if (!stateMap.has(when.ref)) return false;
+  const cur = stateMap.get(when.ref);
+  return typeof cur === typeof when.equals && cur === when.equals;
+}
+
+function iuiTrimString(val, maxLen) {
+  if (typeof val !== 'string') return '';
+  return val.length > maxLen ? val.slice(0, maxLen) : val;
+}
+
+function iuiStateMapToObject(stateMap) {
+  const out = {};
+  for (const [k, v] of stateMap.entries()) {
+    if (iuiIsSafeKey(k)) out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * Validates and normalizes an Intelligent UI v1.0 declarative card spec against the closed 13-primitive whitelist,
+ * depth/node/collection DoS caps, safe-key anti-prototype-pollution rules, and numeric bounds. Zero DOM required.
+ */
+export function validateIntelligentUI(spec) {
+  const errors = [];
+  const pushErr = (path, msg) => errors.push(`${path}: ${msg}`);
+
+  if (!iuiIsPlainObject(spec)) {
+    return { ok: false, errors: ['root: spec must be an object'], normalized: null };
+  }
+  if (spec.version !== undefined && spec.version !== '1.0') {
+    pushErr('version', 'must be "1.0"');
+  }
+  if (typeof spec.id !== 'string' || !IUI_CARD_ID_RE.test(spec.id)) {
+    pushErr('id', 'must be a non-empty safe identifier (1-80 chars)');
+  }
+  if (spec.title !== undefined && (typeof spec.title !== 'string' || !spec.title.trim() || spec.title.length > 80)) {
+    pushErr('title', 'must be a non-empty string <= 80 chars');
+  }
+  if (typeof spec.fallback !== 'string' || !spec.fallback.trim() || spec.fallback.length > 600) {
+    pushErr('fallback', 'must be a non-empty string <= 600 chars');
+  }
+
+  const initState = new Map();
+  if (spec.state !== undefined) {
+    if (!iuiIsPlainObject(spec.state)) {
+      pushErr('state', 'must be a plain object');
+    } else {
+      const keys = Object.keys(spec.state);
+      if (keys.length > 32) pushErr('state', 'max 32 keys');
+      for (const k of keys) {
+        if (!iuiIsSafeKey(k)) { pushErr(`state.${k}`, 'unsafe or invalid key'); continue; }
+        const v = spec.state[k];
+        if (!iuiIsStateValue(v)) { pushErr(`state.${k}`, 'must be string (<=120) or finite number'); continue; }
+        initState.set(k, v);
+      }
+    }
+  }
+
+  let rawRoot = spec.body;
+  if (Array.isArray(rawRoot)) {
+    if (rawRoot.length < 1 || rawRoot.length > 32) {
+      pushErr('body', 'array body must contain 1..32 nodes');
+      rawRoot = null;
+    } else {
+      rawRoot = { type: 'stack', gap: 'md', children: rawRoot };
+    }
+  } else if (!iuiIsPlainObject(rawRoot)) {
+    pushErr('body', 'must be a node object or non-empty node array');
+    rawRoot = null;
+  }
+
+  let nodeCount = 0;
+
+  const validateFormula = (f, path) => {
+    if (f === undefined) return undefined;
+    if (!iuiIsPlainObject(f)) { pushErr(path, 'must be an object'); return undefined; }
+    if (!iuiIsSafeKey(f.ref)) pushErr(`${path}.ref`, 'invalid safe key');
+    const base = f.base === undefined ? 0 : f.base;
+    if (!iuiIsFiniteNumber(base)) pushErr(`${path}.base`, 'must be finite number');
+    if (!iuiIsFiniteNumber(f.factor)) pushErr(`${path}.factor`, 'must be finite number');
+    if (f.min !== undefined && !iuiIsFiniteNumber(f.min)) pushErr(`${path}.min`, 'must be finite number');
+    if (f.max !== undefined && !iuiIsFiniteNumber(f.max)) pushErr(`${path}.max`, 'must be finite number');
+    if (iuiIsFiniteNumber(f.min) && iuiIsFiniteNumber(f.max) && f.min > f.max) pushErr(path, 'min must be <= max');
+    if (f.decimals !== undefined && (!Number.isInteger(f.decimals) || f.decimals < 0 || f.decimals > 6)) {
+      pushErr(`${path}.decimals`, 'must be integer 0..6');
+    }
+    return { ref: f.ref, base, factor: f.factor, min: f.min, max: f.max, decimals: f.decimals };
+  };
+
+  const validateCondition = (w, path, isRoot) => {
+    if (w === undefined) return undefined;
+    if (isRoot) { pushErr(path, 'when is not allowed on root node'); return undefined; }
+    if (!iuiIsPlainObject(w)) { pushErr(path, 'must be an object'); return undefined; }
+    if (!iuiIsSafeKey(w.ref)) pushErr(`${path}.ref`, 'invalid safe key');
+    if (!iuiIsStateValue(w.equals)) pushErr(`${path}.equals`, 'must be string or finite number');
+    return { ref: w.ref, equals: w.equals };
+  };
+
+  const validateTone = (tone, path) => {
+    if (tone === undefined) return 'neutral';
+    if (typeof tone !== 'string' || !IUI_TONES.has(tone)) {
+      pushErr(path, 'must be neutral|accent|positive|warning|danger');
+      return 'neutral';
+    }
+    return tone;
+  };
+
+  const validateGap = (gap, path) => {
+    if (gap === undefined) return 'md';
+    if (typeof gap !== 'string' || !IUI_GAPS.has(gap)) {
+      pushErr(path, 'must be sm|md|lg');
+      return 'md';
+    }
+    return gap;
+  };
+
+  const walk = (node, depth, path, isRoot) => {
+    if (!iuiIsPlainObject(node)) { pushErr(path, 'node must be an object'); return null; }
+    nodeCount += 1;
+    if (nodeCount > IUI_MAX_NODES) { pushErr(path, `exceeds max ${IUI_MAX_NODES} nodes`); return null; }
+    if (depth > IUI_MAX_DEPTH) { pushErr(path, `exceeds max depth ${IUI_MAX_DEPTH}`); return null; }
+    if (typeof node.type !== 'string' || !IUI_TYPES.has(node.type)) {
+      pushErr(`${path}.type`, `unsupported primitive type "${String(node.type)}"`);
+      return null;
+    }
+    if (node.id !== undefined && !iuiIsSafeKey(node.id)) pushErr(`${path}.id`, 'invalid safe key');
+    const when = validateCondition(node.when, `${path}.when`, isRoot);
+    const baseNode = { type: node.type, id: node.id, when, _path: path };
+
+    switch (node.type) {
+      case 'stack': {
+        if (node.label !== undefined && (typeof node.label !== 'string' || !node.label.trim() || node.label.length > 80)) {
+          pushErr(`${path}.label`, 'must be non-empty string <= 80 chars');
+        }
+        const gap = validateGap(node.gap, `${path}.gap`);
+        if (!Array.isArray(node.children) || node.children.length < 1 || node.children.length > 32) {
+          pushErr(`${path}.children`, 'must have 1..32 items');
+          return null;
+        }
+        const children = node.children.map((c, i) => walk(c, depth + 1, `${path}.c${i}`, false)).filter(Boolean);
+        return { ...baseNode, label: node.label, gap, children };
+      }
+      case 'columns': {
+        const gap = validateGap(node.gap, `${path}.gap`);
+        const minWidth = node.minWidth === undefined ? 148 : node.minWidth;
+        if (!iuiIsFiniteNumber(minWidth) || minWidth < 120 || minWidth > 240) {
+          pushErr(`${path}.minWidth`, 'must be finite number 120..240');
+        }
+        if (!Array.isArray(node.children) || node.children.length < 1 || node.children.length > 8) {
+          pushErr(`${path}.children`, 'must have 1..8 items');
+          return null;
+        }
+        const children = node.children.map((c, i) => walk(c, depth + 1, `${path}.c${i}`, false)).filter(Boolean);
+        return { ...baseNode, gap, minWidth: Math.max(120, Math.min(240, Number(minWidth) || 148)), children };
+      }
+      case 'tabs': {
+        if (!iuiIsSafeKey(node.stateKey)) pushErr(`${path}.stateKey`, 'invalid safe key');
+        if (!Array.isArray(node.items) || node.items.length < 2 || node.items.length > 5) {
+          pushErr(`${path}.items`, 'must have 2..5 items');
+          return null;
+        }
+        const seen = new Set();
+        const items = [];
+        node.items.forEach((it, i) => {
+          if (!iuiIsPlainObject(it)) { pushErr(`${path}.items[${i}]`, 'must be object'); return; }
+          if (!iuiIsSafeKey(it.id) || seen.has(it.id)) pushErr(`${path}.items[${i}].id`, 'must be unique safe key');
+          seen.add(it.id);
+          if (typeof it.label !== 'string' || !it.label.trim() || it.label.length > 40) pushErr(`${path}.items[${i}].label`, 'invalid label');
+          const content = walk(it.content, depth + 1, `${path}.t${i}`, false);
+          items.push({ id: it.id, label: it.label, content });
+        });
+        if (node.defaultValue !== undefined && (typeof node.defaultValue !== 'string' || !node.defaultValue.length || node.defaultValue.length > 64)) {
+          pushErr(`${path}.defaultValue`, 'must be string 1..64 chars');
+        }
+        const defVal = typeof node.defaultValue === 'string' && seen.has(node.defaultValue) ? node.defaultValue : items[0]?.id;
+        return { ...baseNode, stateKey: node.stateKey, defaultValue: defVal, items };
+      }
+      case 'disclosure': {
+        if (!iuiIsSafeKey(node.stateKey)) pushErr(`${path}.stateKey`, 'invalid safe key');
+        if (typeof node.label !== 'string' || !node.label.trim() || node.label.length > 120) pushErr(`${path}.label`, 'invalid label');
+        if (node.summary !== undefined && (typeof node.summary !== 'string' || node.summary.length > 120)) pushErr(`${path}.summary`, 'invalid summary');
+        if (node.defaultOpen !== undefined && typeof node.defaultOpen !== 'boolean') pushErr(`${path}.defaultOpen`, 'must be boolean');
+        const content = walk(node.content, depth + 1, `${path}.d`, false);
+        return { ...baseNode, stateKey: node.stateKey, label: node.label, summary: node.summary, defaultOpen: Boolean(node.defaultOpen), content };
+      }
+      case 'metric': {
+        if (typeof node.label !== 'string' || !node.label.trim() || node.label.length > 120) pushErr(`${path}.label`, 'invalid label');
+        if (!iuiIsStateValue(node.value)) pushErr(`${path}.value`, 'must be string or finite number');
+        if (node.unit !== undefined && (typeof node.unit !== 'string' || node.unit.length > 24)) pushErr(`${path}.unit`, 'invalid unit');
+        if (node.delta !== undefined && (typeof node.delta !== 'string' || node.delta.length > 48)) pushErr(`${path}.delta`, 'invalid delta');
+        if (node.direction !== undefined && node.direction !== 'up' && node.direction !== 'down' && node.direction !== 'flat') {
+          pushErr(`${path}.direction`, 'must be up|down|flat');
+        }
+        if (node.compare !== undefined && (typeof node.compare !== 'string' || node.compare.length > 80)) pushErr(`${path}.compare`, 'invalid compare');
+        const tone = validateTone(node.tone, `${path}.tone`);
+        const formula = validateFormula(node.formula, `${path}.formula`);
+        return { ...baseNode, label: node.label, value: node.value, unit: node.unit, delta: node.delta, direction: node.direction, compare: node.compare, tone, formula };
+      }
+      case 'progress': {
+        const variant = node.variant === undefined ? 'bar' : node.variant;
+        if (variant !== 'bar' && variant !== 'ring') pushErr(`${path}.variant`, 'must be bar|ring');
+        const readout = node.readout === undefined ? 'ratio' : node.readout;
+        if (readout !== 'ratio' && readout !== 'value') pushErr(`${path}.readout`, 'must be ratio|value');
+        if (typeof node.label !== 'string' || !node.label.trim() || node.label.length > 120) pushErr(`${path}.label`, 'invalid label');
+        if (!iuiIsFiniteNumber(node.value)) pushErr(`${path}.value`, 'must be finite number');
+        if (!iuiIsFiniteNumber(node.max) || node.max <= 0) pushErr(`${path}.max`, 'must be finite number > 0');
+        if (node.unit !== undefined && (typeof node.unit !== 'string' || node.unit.length > 24)) pushErr(`${path}.unit`, 'invalid unit');
+        if (node.target !== undefined && !iuiIsFiniteNumber(node.target)) pushErr(`${path}.target`, 'must be finite number');
+        const tone = validateTone(node.tone, `${path}.tone`);
+        const formula = validateFormula(node.formula, `${path}.formula`);
+        return { ...baseNode, variant, readout, label: node.label, value: node.value, max: node.max, unit: node.unit, target: node.target, tone, formula };
+      }
+      case 'chart': {
+        const variant = node.variant === undefined ? 'line' : node.variant;
+        if (variant !== 'line' && variant !== 'bar') pushErr(`${path}.variant`, 'must be line|bar');
+        if (node.label !== undefined && (typeof node.label !== 'string' || node.label.length > 120)) pushErr(`${path}.label`, 'invalid label');
+        if (node.unit !== undefined && (typeof node.unit !== 'string' || node.unit.length > 24)) pushErr(`${path}.unit`, 'invalid unit');
+        if (node.target !== undefined && !iuiIsFiniteNumber(node.target)) pushErr(`${path}.target`, 'must be finite number');
+        if (node.seriesLabel !== undefined && (typeof node.seriesLabel !== 'string' || node.seriesLabel.length > 40)) pushErr(`${path}.seriesLabel`, 'invalid seriesLabel');
+        if (node.compareLabel !== undefined && (typeof node.compareLabel !== 'string' || node.compareLabel.length > 40)) pushErr(`${path}.compareLabel`, 'invalid compareLabel');
+        if (node.targetLabel !== undefined && (typeof node.targetLabel !== 'string' || node.targetLabel.length > 40)) pushErr(`${path}.targetLabel`, 'invalid targetLabel');
+        const tone = validateTone(node.tone, `${path}.tone`);
+        if (!Array.isArray(node.points) || node.points.length < 2 || node.points.length > 31) {
+          pushErr(`${path}.points`, 'must have 2..31 points');
+          return null;
+        }
+        const points = [];
+        node.points.forEach((pt, i) => {
+          if (!iuiIsPlainObject(pt)) { pushErr(`${path}.points[${i}]`, 'must be object'); return; }
+          if (typeof pt.label !== 'string' || !pt.label.trim() || pt.label.length > 32) pushErr(`${path}.points[${i}].label`, 'invalid label');
+          if (!iuiIsFiniteNumber(pt.value)) pushErr(`${path}.points[${i}].value`, 'must be finite number');
+          if (pt.compare !== undefined && !iuiIsFiniteNumber(pt.compare)) pushErr(`${path}.points[${i}].compare`, 'must be finite number');
+          if (pt.highlight !== undefined && typeof pt.highlight !== 'boolean') pushErr(`${path}.points[${i}].highlight`, 'must be boolean');
+          points.push({ label: pt.label, value: pt.value, compare: pt.compare, highlight: Boolean(pt.highlight) });
+        });
+        return {
+          ...baseNode,
+          variant,
+          label: node.label,
+          unit: node.unit || '',
+          target: node.target,
+          seriesLabel: node.seriesLabel,
+          compareLabel: node.compareLabel,
+          targetLabel: node.targetLabel,
+          tone,
+          points,
+        };
+      }
+      case 'diff': {
+        const autoKey = `diff_${path.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+        const stateKey = node.stateKey === undefined ? autoKey : node.stateKey;
+        if (!iuiIsSafeKey(stateKey)) pushErr(`${path}.stateKey`, 'invalid safe key');
+        if (node.label !== undefined && (typeof node.label !== 'string' || node.label.length > 120)) pushErr(`${path}.label`, 'invalid label');
+        if (node.beforeLabel !== undefined && (typeof node.beforeLabel !== 'string' || node.beforeLabel.length > 40)) pushErr(`${path}.beforeLabel`, 'invalid beforeLabel');
+        if (node.afterLabel !== undefined && (typeof node.afterLabel !== 'string' || node.afterLabel.length > 40)) pushErr(`${path}.afterLabel`, 'invalid afterLabel');
+        if (node.splitLabel !== undefined && (typeof node.splitLabel !== 'string' || node.splitLabel.length > 40)) pushErr(`${path}.splitLabel`, 'invalid splitLabel');
+        if (node.changesLabel !== undefined && (typeof node.changesLabel !== 'string' || node.changesLabel.length > 40)) pushErr(`${path}.changesLabel`, 'invalid changesLabel');
+        if (node.emptyChangesLabel !== undefined && (typeof node.emptyChangesLabel !== 'string' || node.emptyChangesLabel.length > 80)) pushErr(`${path}.emptyChangesLabel`, 'invalid emptyChangesLabel');
+        const defaultMode = node.defaultMode === undefined ? 'split' : node.defaultMode;
+        if (defaultMode !== 'split' && defaultMode !== 'changes') pushErr(`${path}.defaultMode`, 'must be split|changes');
+        if (!Array.isArray(node.rows) || node.rows.length < 1 || node.rows.length > 50) {
+          pushErr(`${path}.rows`, 'must have 1..50 rows');
+          return null;
+        }
+        const rows = [];
+        node.rows.forEach((r, i) => {
+          if (!iuiIsPlainObject(r)) { pushErr(`${path}.rows[${i}]`, 'must be object'); return; }
+          if (typeof r.label !== 'string' || !r.label.trim() || r.label.length > 120) pushErr(`${path}.rows[${i}].label`, 'invalid label');
+          if (typeof r.before !== 'string' || r.before.length > 300) pushErr(`${path}.rows[${i}].before`, 'invalid before');
+          if (typeof r.after !== 'string' || r.after.length > 300) pushErr(`${path}.rows[${i}].after`, 'invalid after');
+          if (r.changed !== undefined && typeof r.changed !== 'boolean') pushErr(`${path}.rows[${i}].changed`, 'must be boolean');
+          rows.push({
+            label: r.label,
+            before: r.before,
+            after: r.after,
+            changed: r.changed === undefined ? r.before !== r.after : r.changed,
+          });
+        });
+        return {
+          ...baseNode,
+          stateKey,
+          label: node.label,
+          beforeLabel: node.beforeLabel || 'Before',
+          afterLabel: node.afterLabel || 'After',
+          splitLabel: node.splitLabel || 'Side by side',
+          changesLabel: node.changesLabel || 'Changes only',
+          emptyChangesLabel: node.emptyChangesLabel || 'No differences',
+          defaultMode,
+          rows,
+        };
+      }
+      case 'timeline': {
+        if (node.asOfLabel !== undefined && (typeof node.asOfLabel !== 'string' || node.asOfLabel.length > 48)) {
+          pushErr(`${path}.asOfLabel`, 'invalid asOfLabel');
+        }
+        if (!Array.isArray(node.items) || node.items.length < 1 || node.items.length > 30) {
+          pushErr(`${path}.items`, 'must have 1..30 items');
+          return null;
+        }
+        const items = [];
+        node.items.forEach((it, i) => {
+          if (!iuiIsPlainObject(it)) { pushErr(`${path}.items[${i}]`, 'must be object'); return; }
+          if (it.id !== undefined && !iuiIsSafeKey(it.id)) pushErr(`${path}.items[${i}].id`, 'invalid safe key');
+          if (typeof it.title !== 'string' || !it.title.trim() || it.title.length > 120) pushErr(`${path}.items[${i}].title`, 'invalid title');
+          if (it.time !== undefined && (typeof it.time !== 'string' || it.time.length > 40)) pushErr(`${path}.items[${i}].time`, 'invalid time');
+          if (it.detail !== undefined && (typeof it.detail !== 'string' || it.detail.length > 300)) pushErr(`${path}.items[${i}].detail`, 'invalid detail');
+          const status = it.status === undefined ? 'done' : it.status;
+          if (status !== 'done' && status !== 'current' && status !== 'upcoming') pushErr(`${path}.items[${i}].status`, 'must be done|current|upcoming');
+          const tone = it.tone === undefined ? undefined : validateTone(it.tone, `${path}.items[${i}].tone`);
+          items.push({ id: it.id, time: it.time, title: it.title, detail: it.detail, status, tone });
+        });
+        return { ...baseNode, asOfLabel: node.asOfLabel, items };
+      }
+      case 'callout': {
+        const variant = node.variant === undefined ? 'block' : node.variant;
+        if (variant !== 'block' && variant !== 'inline') pushErr(`${path}.variant`, 'must be block|inline');
+        const tone = validateTone(node.tone, `${path}.tone`);
+        if (node.title !== undefined && (typeof node.title !== 'string' || node.title.length > 120)) pushErr(`${path}.title`, 'invalid title');
+        if (typeof node.text !== 'string' || !node.text.trim() || node.text.length > 600) pushErr(`${path}.text`, 'invalid text');
+        return { ...baseNode, variant, tone, title: node.title, text: node.text };
+      }
+      case 'segmented_toggle': {
+        if (!iuiIsSafeKey(node.bindKey)) pushErr(`${path}.bindKey`, 'invalid safe key');
+        if (node.label !== undefined && (typeof node.label !== 'string' || node.label.length > 80)) pushErr(`${path}.label`, 'invalid label');
+        if (!Array.isArray(node.options) || node.options.length < 2 || node.options.length > 5) {
+          pushErr(`${path}.options`, 'must have 2..5 options');
+          return null;
+        }
+        const seen = new Set();
+        const options = [];
+        node.options.forEach((op, i) => {
+          if (!iuiIsPlainObject(op)) { pushErr(`${path}.options[${i}]`, 'must be object'); return; }
+          if (!iuiIsSafeKey(op.id) || seen.has(op.id)) pushErr(`${path}.options[${i}].id`, 'must be unique safe key');
+          seen.add(op.id);
+          if (typeof op.label !== 'string' || !op.label.trim() || op.label.length > 40) pushErr(`${path}.options[${i}].label`, 'invalid label');
+          options.push({ id: op.id, label: op.label });
+        });
+        if (node.defaultValue !== undefined && (typeof node.defaultValue !== 'string' || !node.defaultValue.length || node.defaultValue.length > 64)) {
+          pushErr(`${path}.defaultValue`, 'must be string 1..64 chars');
+        }
+        const defVal = typeof node.defaultValue === 'string' && seen.has(node.defaultValue) ? node.defaultValue : options[0]?.id;
+        return { ...baseNode, bindKey: node.bindKey, label: node.label, defaultValue: defVal, options };
+      }
+      case 'linear_stepper': {
+        if (!iuiIsSafeKey(node.bindKey)) pushErr(`${path}.bindKey`, 'invalid safe key');
+        if (typeof node.label !== 'string' || !node.label.trim() || node.label.length > 120) pushErr(`${path}.label`, 'invalid label');
+        if (!iuiIsFiniteNumber(node.min) || !iuiIsFiniteNumber(node.max) || node.min >= node.max) {
+          pushErr(path, 'min and max must be finite numbers with min < max');
+        }
+        if (!iuiIsFiniteNumber(node.step) || node.step <= 0) pushErr(`${path}.step`, 'must be finite number > 0');
+        if (node.unit !== undefined && (typeof node.unit !== 'string' || node.unit.length > 24)) pushErr(`${path}.unit`, 'invalid unit');
+        if (node.actionLabel !== undefined && (typeof node.actionLabel !== 'string' || node.actionLabel.length > 48)) pushErr(`${path}.actionLabel`, 'invalid actionLabel');
+        if (node.actionDisabled !== undefined && typeof node.actionDisabled !== 'boolean') pushErr(`${path}.actionDisabled`, 'must be boolean');
+        if (node.actionDisabledReason !== undefined && (typeof node.actionDisabledReason !== 'string' || node.actionDisabledReason.length > 120)) pushErr(`${path}.actionDisabledReason`, 'invalid actionDisabledReason');
+        const presets = [];
+        if (node.presets !== undefined) {
+          if (!Array.isArray(node.presets) || node.presets.length > 6) {
+            pushErr(`${path}.presets`, 'max 6 presets');
+          } else {
+            node.presets.forEach((p, i) => {
+              if (!iuiIsFiniteNumber(p) || p < node.min || p > node.max) pushErr(`${path}.presets[${i}]`, 'must be within [min, max]');
+              else presets.push(p);
+            });
+          }
+        }
+        const defRaw = node.defaultValue === undefined ? node.min : node.defaultValue;
+        if (!iuiIsFiniteNumber(defRaw) || (iuiIsFiniteNumber(node.min) && iuiIsFiniteNumber(node.max) && (defRaw < node.min || defRaw > node.max))) {
+          pushErr(`${path}.defaultValue`, 'must be finite number within [min, max]');
+        }
+        const defVal = (iuiIsFiniteNumber(node.min) && iuiIsFiniteNumber(node.max) && iuiIsFiniteNumber(node.step) && node.step > 0 && node.min < node.max)
+          ? iuiClampStep(defRaw, node.min, node.max, node.step)
+          : defRaw;
+        return {
+          ...baseNode,
+          bindKey: node.bindKey,
+          label: node.label,
+          min: node.min,
+          max: node.max,
+          step: node.step,
+          defaultValue: defVal,
+          unit: node.unit || '',
+          presets,
+          actionLabel: node.actionLabel,
+          actionDisabled: Boolean(node.actionDisabled),
+          actionDisabledReason: node.actionDisabledReason,
+        };
+      }
+      case 'option_choice': {
+        if (!iuiIsSafeKey(node.stateKey)) pushErr(`${path}.stateKey`, 'invalid safe key');
+        if (node.recommendedLabel !== undefined && (typeof node.recommendedLabel !== 'string' || node.recommendedLabel.length > 32)) pushErr(`${path}.recommendedLabel`, 'invalid recommendedLabel');
+        if (node.confirmLabel !== undefined && (typeof node.confirmLabel !== 'string' || node.confirmLabel.length > 48)) pushErr(`${path}.confirmLabel`, 'invalid confirmLabel');
+        if (node.defaultValue !== undefined && (typeof node.defaultValue !== 'string' || !node.defaultValue.length || node.defaultValue.length > 64)) {
+          pushErr(`${path}.defaultValue`, 'must be string 1..64 chars');
+        }
+        if (!Array.isArray(node.options) || node.options.length < 2 || node.options.length > 4) {
+          pushErr(`${path}.options`, 'must have 2..4 options');
+          return null;
+        }
+        const seen = new Set();
+        const options = [];
+        node.options.forEach((op, i) => {
+          if (!iuiIsPlainObject(op)) { pushErr(`${path}.options[${i}]`, 'must be object'); return; }
+          if (!iuiIsSafeKey(op.id) || seen.has(op.id)) pushErr(`${path}.options[${i}].id`, 'must be unique safe key');
+          seen.add(op.id);
+          if (typeof op.title !== 'string' || !op.title.trim() || op.title.length > 80) pushErr(`${path}.options[${i}].title`, 'invalid title');
+          if (op.summary !== undefined && (typeof op.summary !== 'string' || op.summary.length > 240)) pushErr(`${path}.options[${i}].summary`, 'invalid summary');
+          if (op.recommended !== undefined && typeof op.recommended !== 'boolean') pushErr(`${path}.options[${i}].recommended`, 'must be boolean');
+          if (op.impact !== undefined && (typeof op.impact !== 'string' || op.impact.length > 120)) pushErr(`${path}.options[${i}].impact`, 'invalid impact');
+          if (op.actionLabel !== undefined && (typeof op.actionLabel !== 'string' || op.actionLabel.length > 48)) pushErr(`${path}.options[${i}].actionLabel`, 'invalid actionLabel');
+          const pros = [];
+          if (op.pros !== undefined) {
+            if (!Array.isArray(op.pros) || op.pros.length > 6) pushErr(`${path}.options[${i}].pros`, 'max 6 pros');
+            else op.pros.forEach((s, j) => { if (typeof s !== 'string' || s.length > 120) pushErr(`${path}.options[${i}].pros[${j}]`, 'invalid string'); else pros.push(s); });
+          }
+          const cons = [];
+          if (op.cons !== undefined) {
+            if (!Array.isArray(op.cons) || op.cons.length > 6) pushErr(`${path}.options[${i}].cons`, 'max 6 cons');
+            else op.cons.forEach((s, j) => { if (typeof s !== 'string' || s.length > 120) pushErr(`${path}.options[${i}].cons[${j}]`, 'invalid string'); else cons.push(s); });
+          }
+          options.push({ id: op.id, title: op.title, summary: op.summary, recommended: Boolean(op.recommended), pros, cons, impact: op.impact, actionLabel: op.actionLabel });
+        });
+        const rec = options.find((o) => o.recommended);
+        const defVal = typeof node.defaultValue === 'string' && seen.has(node.defaultValue)
+          ? node.defaultValue
+          : (rec?.id ?? options[0]?.id);
+        return {
+          ...baseNode,
+          stateKey: node.stateKey,
+          defaultValue: defVal,
+          recommendedLabel: node.recommendedLabel || 'Recommended',
+          confirmLabel: node.confirmLabel || 'Confirm',
+          options,
+        };
+      }
+      default:
+        return null;
+    }
+  };
+
+  const normalizedBody = rawRoot ? walk(rawRoot, 0, 'root', true) : null;
+  if (errors.length || !normalizedBody) {
+    return { ok: false, errors, normalized: null };
+  }
+  return {
+    ok: true,
+    errors: [],
+    normalized: {
+      version: '1.0',
+      id: spec.id,
+      title: spec.title,
+      fallback: spec.fallback,
+      state: iuiStateMapToObject(initState),
+      body: normalizedBody,
+    },
+  };
+}
+
+function iuiReconcileCardState(node, stateMap) {
+  if (!node) return;
+  switch (node.type) {
+    case 'stack':
+    case 'columns':
+      for (const c of node.children) iuiReconcileCardState(c, stateMap);
+      break;
+    case 'tabs': {
+      const cur = stateMap.get(node.stateKey);
+      if (typeof cur !== 'string' || !node.items.some((it) => it.id === cur)) {
+        stateMap.set(node.stateKey, node.defaultValue);
+      }
+      for (const it of node.items) iuiReconcileCardState(it.content, stateMap);
+      break;
+    }
+    case 'disclosure': {
+      const cur = stateMap.get(node.stateKey);
+      if (cur !== 'open' && cur !== 'closed') {
+        stateMap.set(node.stateKey, node.defaultOpen ? 'open' : 'closed');
+      }
+      iuiReconcileCardState(node.content, stateMap);
+      break;
+    }
+    case 'diff': {
+      const cur = stateMap.get(node.stateKey);
+      if (cur !== 'split' && cur !== 'changes') {
+        stateMap.set(node.stateKey, node.defaultMode);
+      }
+      break;
+    }
+    case 'segmented_toggle': {
+      const cur = stateMap.get(node.bindKey);
+      if (typeof cur !== 'string' || !node.options.some((o) => o.id === cur)) {
+        stateMap.set(node.bindKey, node.defaultValue);
+      }
+      break;
+    }
+    case 'linear_stepper': {
+      const cur = stateMap.get(node.bindKey);
+      const raw = iuiIsFiniteNumber(cur) ? cur : node.defaultValue;
+      stateMap.set(node.bindKey, iuiClampStep(raw, node.min, node.max, node.step));
+      break;
+    }
+    case 'option_choice': {
+      const cur = stateMap.get(node.stateKey);
+      if (typeof cur !== 'string' || !node.options.some((o) => o.id === cur)) {
+        stateMap.set(node.stateKey, node.defaultValue);
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+function iuiChartDomain(points, target, isBar) {
+  const vals = [];
+  for (const pt of points) {
+    vals.push(pt.value);
+    if (iuiIsFiniteNumber(pt.compare)) vals.push(pt.compare);
+  }
+  if (iuiIsFiniteNumber(target)) vals.push(target);
+  let yMin = Math.min(...vals);
+  let yMax = Math.max(...vals);
+  if (isBar) {
+    yMin = Math.min(yMin, 0);
+    yMax = Math.max(yMax, 0);
+  }
+  if (yMax - yMin < 1e-9) {
+    const pad = Math.max(1, Math.abs(yMax) * 0.2);
+    yMin -= pad;
+    yMax += pad;
+  } else {
+    const pad = (yMax - yMin) * 0.08;
+    if (!isBar || yMin < 0) yMin -= pad;
+    yMax += pad;
+  }
+  return { yMin, yMax };
+}
+
+function iuiThinLabelIndices(count) {
+  if (count <= 5) return Array.from({ length: count }, (_, i) => i);
+  const idxs = new Set([0, count - 1]);
+  const slots = 4;
+  for (let i = 1; i < slots; i += 1) {
+    idxs.add(Math.round((i * (count - 1)) / slots));
+  }
+  return [...idxs].sort((a, b) => a - b);
+}
+
+/**
+ * Renders a validated Intelligent UI v1.0 declarative card into `root` with zero `innerHTML`, zero `setAttribute('style', ...)`,
+ * strict CSP compatibility, WCAG >= 4.5:1 opaque surface tones, and automatic state/focus/drag preservation across updates.
+ */
+export function renderIntelligentUI(root, spec, { state, onStateChange, onSelect, onAction } = {}) {
+  const host = typeof root === 'string' ? document.querySelector(root) : root;
+  if (!host) return null;
+
+  let destroyed = false;
+  let cardId = null;
+  let lastCanonical = '';
+  let activeDragCount = 0;
+  let pendingSpec = null;
+  let childCleanups = [];
+  let reactiveUpdaters = [];
+  let pillTabControllers = [];
+
+  const getHostBuckets = () => {
+    let map = iuiStateStore.get(host);
+    if (!map) { map = new Map(); iuiStateStore.set(host, map); }
+    return map;
+  };
+
+  const getCardState = (id, normalized) => {
+    const buckets = getHostBuckets();
+    let map = buckets.get(id);
+    if (!map) {
+      map = new Map();
+      buckets.set(id, map);
+    }
+    // Seed external caller state (if provided) on first mount for keys not yet set.
+    if (state instanceof Map) {
+      for (const [k, v] of state.entries()) {
+        if (iuiIsSafeKey(k) && iuiIsStateValue(v) && !map.has(k)) map.set(k, v);
+      }
+    } else if (iuiIsPlainObject(state)) {
+      for (const k of Object.keys(state)) {
+        if (iuiIsSafeKey(k) && iuiIsStateValue(state[k]) && !map.has(k)) map.set(k, state[k]);
+      }
+    }
+    // Seed spec initial state for missing keys, then reconcile interactive control bounds/options so
+    // narrowed stepper ranges or removed choices update stateMap immediately across formulas & when guards.
+    for (const [k, v] of Object.entries(normalized.state || {})) {
+      if (!map.has(k)) map.set(k, v);
+    }
+    iuiReconcileCardState(normalized.body, map);
+    return map;
+  };
+
+  const cleanupChildren = () => {
+    for (const fn of childCleanups) { try { fn(); } catch { /* ignore */ } }
+    childCleanups = [];
+    reactiveUpdaters = [];
+    pillTabControllers = [];
+  };
+
+  const syncVisiblePillTabs = () => {
+    for (const ctl of pillTabControllers) {
+      try { ctl.sync({ instant: true }); } catch { /* ignore */ }
+    }
+  };
+
+  const renderFallbackCard = (rawSpec) => {
+    cleanupChildren();
+    cardId = null;
+    lastCanonical = '';
+    const card = document.createElement('section');
+    card.className = 'ds-card ds-iui-card';
+    if (typeof rawSpec?.title === 'string' && rawSpec.title.trim()) {
+      const h = document.createElement('h3');
+      h.className = 'ds-iui-card__title';
+      h.textContent = iuiTrimString(rawSpec.title.trim(), 80);
+      card.append(h);
+    }
+    const p = document.createElement('p');
+    p.className = 'ds-iui-fallback';
+    p.textContent = typeof rawSpec?.fallback === 'string' && rawSpec.fallback.trim()
+      ? iuiTrimString(rawSpec.fallback.trim(), 600)
+      : 'Unable to render card content';
+    card.append(p);
+    host.replaceChildren(card);
+  };
+
+  const applySpec = (nextSpec, { force = false } = {}) => {
+    if (destroyed) return false;
+    const validated = validateIntelligentUI(nextSpec);
+    if (activeDragCount > 0) {
+      if (validated.ok && validated.normalized) {
+        const canonical = JSON.stringify(validated.normalized);
+        if (!force && canonical === lastCanonical && cardId === validated.normalized.id) {
+          pendingSpec = null;
+          return false;
+        }
+      }
+      pendingSpec = nextSpec;
+      return true;
+    }
+    if (!validated.ok || !validated.normalized) {
+      pendingSpec = null;
+      renderFallbackCard(nextSpec);
+      return false;
+    }
+    const normalized = validated.normalized;
+    const canonical = JSON.stringify(normalized);
+    if (!force && canonical === lastCanonical && cardId === normalized.id) {
+      pendingSpec = null;
+      return false;
+    }
+
+    // Preserve focused element across polling updates via stable [data-iui-focus-key].
+    let savedFocusKey = null;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    if (activeEl && host.contains(activeEl)) {
+      savedFocusKey = activeEl.getAttribute?.('data-iui-focus-key') || activeEl.closest?.('[data-iui-focus-key]')?.getAttribute('data-iui-focus-key') || null;
+    }
+
+    cleanupChildren();
+    cardId = normalized.id;
+    lastCanonical = canonical;
+    const stateMap = getCardState(cardId, normalized);
+
+    const notifyState = (key, val) => {
+      if (destroyed || !iuiIsSafeKey(key) || !iuiIsStateValue(val)) return;
+      if (stateMap.get(key) === val) return;
+      stateMap.set(key, val);
+      for (const fn of reactiveUpdaters) { try { fn(); } catch { /* ignore */ } }
+      syncVisiblePillTabs();
+      if (typeof onStateChange === 'function') {
+        onStateChange(key, val, iuiStateMapToObject(stateMap));
+      }
+    };
+
+    const beginDrag = () => { activeDragCount += 1; };
+    const endDrag = () => {
+      activeDragCount = Math.max(0, activeDragCount - 1);
+      if (activeDragCount === 0 && pendingSpec && !destroyed) {
+        const queued = pendingSpec;
+        pendingSpec = null;
+        applySpec(queued);
+      }
+    };
+
+    const buildNode = (node) => {
+      let el = null;
+      const focusPrefix = `${cardId}:${node._path}`;
+
+      switch (node.type) {
+        case 'stack': {
+          el = document.createElement('div');
+          el.className = `ds-iui-node ds-iui-stack ds-iui-gap-${node.gap}`;
+          if (node.label) {
+            const heading = document.createElement('h4');
+            heading.className = 'ds-iui-section__label';
+            heading.textContent = node.label;
+            el.append(heading);
+          }
+          for (const child of node.children) el.append(buildNode(child));
+          break;
+        }
+        case 'columns': {
+          el = document.createElement('div');
+          el.className = `ds-iui-node ds-iui-columns ds-iui-gap-${node.gap}`;
+          el.style.setProperty('--iui-col-min', `${node.minWidth}px`);
+          for (const child of node.children) el.append(buildNode(child));
+          break;
+        }
+        case 'tabs': {
+          el = document.createElement('div');
+          el.className = 'ds-iui-node ds-iui-tabs';
+          const scroll = document.createElement('div');
+          scroll.className = 'ds-iui-tabs__scroll';
+          const bar = document.createElement('div');
+          bar.className = 'ds-pill-tabs ds-iui-tabs__bar';
+          bar.setAttribute('role', 'tablist');
+          const viewport = document.createElement('div');
+          viewport.className = 'ds-iui-tabs__viewport';
+          const innerWrap = document.createElement('div');
+          innerWrap.setAttribute('data-ds-auto-height-content', '');
+          viewport.append(innerWrap);
+
+          const panels = [];
+          const activeId = () => {
+            const cur = stateMap.get(node.stateKey);
+            return node.items.some((it) => it.id === cur) ? cur : node.defaultValue;
+          };
+
+          node.items.forEach((it, idx) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'ds-pill-tabs__tab';
+            btn.setAttribute('role', 'tab');
+            btn.dataset.value = it.id;
+            btn.setAttribute('data-iui-focus-key', `${focusPrefix}:tab:${it.id}`);
+            const isSel = it.id === activeId();
+            btn.setAttribute('aria-selected', String(isSel));
+            btn.tabIndex = isSel ? 0 : -1;
+            btn.textContent = it.label;
+            bar.append(btn);
+
+            const panel = document.createElement('div');
+            panel.className = 'ds-iui-tabs__panel';
+            panel.setAttribute('role', 'tabpanel');
+            panel.hidden = !isSel;
+            if (!isSel) panel.setAttribute('inert', '');
+            panel.append(buildNode(it.content));
+            innerWrap.append(panel);
+            panels.push({ id: it.id, panel, idx });
+          });
+
+          scroll.append(bar);
+          el.append(scroll, viewport);
+
+          const syncPanels = () => {
+            const cur = activeId();
+            for (const p of panels) {
+              const show = p.id === cur;
+              p.panel.hidden = !show;
+              if (show) p.panel.removeAttribute('inert');
+              else p.panel.setAttribute('inert', '');
+            }
+          };
+
+          const ptCtl = pillTabs(bar, {
+            select: Math.max(0, node.items.findIndex((it) => it.id === activeId())),
+            onChange: (_i, val) => {
+              notifyState(node.stateKey, val);
+            },
+          });
+          if (ptCtl) {
+            pillTabControllers.push(ptCtl);
+            childCleanups.push(() => ptCtl.destroy());
+          }
+          const ahCtl = autoHeight(viewport, { content: innerWrap });
+          if (ahCtl) childCleanups.push(() => ahCtl.destroy());
+
+          reactiveUpdaters.push(() => {
+            syncPanels();
+            const curIdx = node.items.findIndex((it) => it.id === activeId());
+            if (ptCtl && curIdx >= 0 && ptCtl.get() !== curIdx) ptCtl.select(curIdx, { silent: true });
+          });
+          break;
+        }
+        case 'disclosure': {
+          el = document.createElement('div');
+          el.className = 'ds-iui-node ds-iui-disclosure';
+          const isOpen = () => stateMap.get(node.stateKey) === 'open';
+          el.dataset.open = String(isOpen());
+
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'ds-iui-disclosure__btn';
+          btn.setAttribute('aria-expanded', String(isOpen()));
+          btn.setAttribute('data-iui-focus-key', `${focusPrefix}:disc`);
+          const head = document.createElement('span');
+          head.className = 'ds-iui-disclosure__head';
+          const lbl = document.createElement('span');
+          lbl.textContent = node.label;
+          head.append(lbl);
+          if (node.summary) {
+            const sum = document.createElement('span');
+            sum.className = 'ds-iui-disclosure__summary';
+            sum.textContent = node.summary;
+            head.append(sum);
+          }
+          const chev = svgEl('svg', { class: 'ds-iui-disclosure__chev', viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' });
+          chev.append(svgEl('path', { d: 'M6 4l4 4-4 4' }));
+          btn.append(head, chev);
+
+          const clip = document.createElement('div');
+          clip.className = 'ds-iui-disclosure__clip';
+          // Inner wrapper stays ALWAYS in layout flow (never display:none) so ds.autoHeight animates 0 <-> H cleanly both ways.
+          const inner = document.createElement('div');
+          inner.className = 'ds-iui-disclosure__inner';
+          inner.setAttribute('data-ds-auto-height-content', '');
+          const body = document.createElement('div');
+          body.className = 'ds-iui-disclosure__body';
+          body.hidden = !isOpen();
+          if (!isOpen()) body.setAttribute('inert', '');
+          body.append(buildNode(node.content));
+          inner.append(body);
+          clip.append(inner);
+          el.append(btn, clip);
+
+          const syncOpen = () => {
+            const open = isOpen();
+            el.dataset.open = String(open);
+            btn.setAttribute('aria-expanded', String(open));
+            body.hidden = !open;
+            if (open) body.removeAttribute('inert');
+            else body.setAttribute('inert', '');
+          };
+
+          const onToggle = () => {
+            notifyState(node.stateKey, isOpen() ? 'closed' : 'open');
+          };
+          btn.addEventListener('click', onToggle);
+          childCleanups.push(() => btn.removeEventListener('click', onToggle));
+          const ahCtl = autoHeight(clip, { content: inner });
+          if (ahCtl) childCleanups.push(() => ahCtl.destroy());
+          reactiveUpdaters.push(syncOpen);
+          break;
+        }
+        case 'metric': {
+          el = document.createElement('div');
+          el.className = `ds-iui-node ds-iui-metric ds-iui-tone-${node.tone}`;
+          const lbl = document.createElement('span');
+          lbl.className = 'ds-iui-metric__label';
+          lbl.textContent = node.label;
+          const row = document.createElement('div');
+          row.className = 'ds-iui-metric__row';
+          const valEl = document.createElement('span');
+          valEl.className = 'ds-iui-metric__value ds-tabular';
+          row.append(valEl);
+          if (node.unit) {
+            const u = document.createElement('span');
+            u.className = 'ds-iui-metric__unit';
+            u.textContent = node.unit;
+            row.append(u);
+          }
+          if (node.direction) {
+            const dirMap = { up: ['↑', 'Up'], down: ['↓', 'Down'], flat: ['→', 'Flat'] };
+            const [glyph, srLabel] = dirMap[node.direction];
+            const dir = document.createElement('span');
+            dir.className = 'ds-iui-metric__dir';
+            const gSpan = document.createElement('span');
+            gSpan.setAttribute('aria-hidden', 'true');
+            gSpan.textContent = glyph;
+            const srSpan = document.createElement('span');
+            srSpan.className = 'ds-sr';
+            srSpan.textContent = srLabel;
+            dir.append(gSpan, srSpan);
+            row.append(dir);
+          }
+          if (node.delta) {
+            const d = document.createElement('span');
+            d.className = 'ds-iui-metric__delta';
+            d.textContent = node.delta;
+            row.append(d);
+          }
+          el.append(lbl, row);
+          if (node.compare) {
+            const c = document.createElement('span');
+            c.className = 'ds-iui-metric__compare';
+            c.textContent = node.compare;
+            el.append(c);
+          }
+          const renderVal = (initial) => {
+            const computed = node.formula ? iuiEvalFormula(node.formula, stateMap, node.value) : node.value;
+            const formatted = typeof computed === 'number'
+              ? iuiFormatNumber(computed, node.formula?.decimals)
+              : String(computed);
+            if (node.formula && !initial && typeof document !== 'undefined') {
+              valEl.classList.add('ds-number');
+              number(valEl, formatted);
+            } else if (node.formula) {
+              valEl.classList.add('ds-number');
+              number(valEl, formatted);
+            } else {
+              valEl.textContent = formatted;
+            }
+          };
+          renderVal(true);
+          if (node.formula) reactiveUpdaters.push(() => renderVal(false));
+          break;
+        }
+        case 'progress': {
+          const isRing = node.variant === 'ring';
+          el = document.createElement('div');
+          el.className = `ds-iui-node ds-iui-progress ds-iui-tone-${node.tone}${isRing ? ' ds-iui-progress--ring' : ''}`;
+          const valText = document.createElement('span');
+          valText.className = 'ds-iui-progress__val';
+
+          if (isRing) {
+            const ringBox = document.createElement('div');
+            ringBox.className = 'ds-iui-ring';
+            ringBox.setAttribute('role', 'progressbar');
+            ringBox.setAttribute('aria-label', node.label);
+            ringBox.setAttribute('aria-valuemin', '0');
+            ringBox.setAttribute('aria-valuemax', String(node.max));
+            const svg = svgEl('svg', { viewBox: '0 0 48 48', 'aria-hidden': 'true', focusable: 'false' });
+            const track = svgEl('circle', { class: 'ds-iui-ring__track', cx: 24, cy: 24, r: 19 });
+            const arc = svgEl('circle', { class: 'ds-iui-ring__arc', cx: 24, cy: 24, r: 19, pathLength: 100, 'stroke-dasharray': '100 100', 'stroke-dashoffset': 100 });
+            svg.append(track, arc);
+            const pctEl = document.createElement('span');
+            pctEl.className = 'ds-iui-ring__pct';
+            ringBox.append(svg, pctEl);
+            const meta = document.createElement('div');
+            meta.className = 'ds-iui-progress__meta';
+            const lbl = document.createElement('span');
+            lbl.className = 'ds-iui-progress__label';
+            lbl.textContent = node.label;
+            meta.append(lbl, valText);
+            el.append(ringBox, meta);
+
+            const updateRing = () => {
+              const cur = node.formula ? iuiEvalFormula(node.formula, stateMap, node.value) : node.value;
+              const ratioVal = Math.max(0, Math.min(1, cur / node.max));
+              arc.setAttribute('stroke-dashoffset', (100 * (1 - ratioVal)).toFixed(2));
+              const pct = Math.round(ratioVal * 100);
+              pctEl.textContent = `${pct}%`;
+              const unitStr = node.unit ? ` ${node.unit}` : '';
+              const curStr = iuiFormatNumber(cur, node.formula?.decimals);
+              const txt = node.readout === 'value'
+                ? `${curStr}${unitStr}`
+                : `${curStr} / ${iuiFormatNumber(node.max)}${unitStr}`;
+              valText.textContent = txt;
+              ringBox.setAttribute('aria-valuenow', String(cur));
+              ringBox.setAttribute('aria-valuetext', txt);
+            };
+            updateRing();
+            if (node.formula) reactiveUpdaters.push(updateRing);
+          } else {
+            const head = document.createElement('div');
+            head.className = 'ds-iui-progress__head';
+            const lbl = document.createElement('span');
+            lbl.className = 'ds-iui-progress__label';
+            lbl.textContent = node.label;
+            head.append(lbl, valText);
+            const bar = document.createElement('div');
+            bar.className = 'ds-progress';
+            bar.setAttribute('role', 'progressbar');
+            bar.setAttribute('aria-label', node.label);
+            bar.setAttribute('aria-valuemin', '0');
+            bar.setAttribute('aria-valuemax', String(node.max));
+            if (iuiIsFiniteNumber(node.target)) {
+              const markFrac = Math.max(0, Math.min(1, node.target / node.max));
+              bar.style.setProperty('--mark', markFrac.toFixed(4));
+              const mark = document.createElement('span');
+              mark.className = 'ds-progress__mark';
+              bar.append(mark);
+            }
+            el.append(head, bar);
+
+            const updateBar = () => {
+              const cur = node.formula ? iuiEvalFormula(node.formula, stateMap, node.value) : node.value;
+              const ratioVal = Math.max(0, Math.min(1, cur / node.max));
+              bar.style.setProperty('--value', ratioVal.toFixed(4));
+              const unitStr = node.unit ? ` ${node.unit}` : '';
+              const curStr = iuiFormatNumber(cur, node.formula?.decimals);
+              const txt = node.readout === 'value'
+                ? `${curStr}${unitStr}`
+                : `${curStr} / ${iuiFormatNumber(node.max)}${unitStr}`;
+              valText.textContent = txt;
+              bar.setAttribute('aria-valuenow', String(cur));
+              bar.setAttribute('aria-valuetext', txt);
+            };
+            updateBar();
+            if (node.formula) reactiveUpdaters.push(updateBar);
+          }
+          break;
+        }
+        case 'chart': {
+          el = document.createElement('div');
+          el.className = `ds-iui-node ds-iui-chart ds-iui-tone-${node.tone}`;
+          const pts = node.points;
+          const isBar = node.variant === 'bar';
+          const { yMin, yMax } = iuiChartDomain(pts, node.target, isBar);
+          const W = 320;
+          const H = 148;
+          const padX = 12;
+          const padTop = 10;
+          const padBot = 10;
+          const plotW = W - padX * 2;
+          const plotH = H - padTop - padBot;
+          const xAt = (i) => (isBar
+            ? padX + ((i + 0.5) / pts.length) * plotW
+            : (pts.length <= 1 ? W / 2 : padX + (i / (pts.length - 1)) * plotW));
+          const yAt = (v) => padTop + (1 - (v - yMin) / (yMax - yMin)) * plotH;
+
+          const head = document.createElement('div');
+          head.className = 'ds-iui-chart__head';
+          const lbl = document.createElement('span');
+          lbl.className = 'ds-iui-chart__label';
+          lbl.textContent = node.label || node.seriesLabel || '';
+          const readout = document.createElement('span');
+          readout.className = 'ds-iui-chart__readout';
+          head.append(lbl, readout);
+
+          const stage = document.createElement('div');
+          stage.className = 'ds-iui-chart__stage';
+          stage.tabIndex = 0;
+          stage.setAttribute('role', 'slider');
+          stage.setAttribute('aria-label', node.label || 'Chart');
+          stage.setAttribute('aria-valuemin', '0');
+          stage.setAttribute('aria-valuemax', String(pts.length - 1));
+          stage.setAttribute('data-iui-focus-key', `${focusPrefix}:chart`);
+
+          const svg = svgEl('svg', { class: 'ds-iui-chart__svg', viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' });
+          // Horizontal baseline / reference grid
+          const baseVal = isBar ? 0 : yMin;
+          const baseY = yAt(baseVal);
+          svg.append(svgEl('line', { class: 'ds-iui-chart__grid', x1: padX, x2: W - padX, y1: baseY.toFixed(1), y2: baseY.toFixed(1) }));
+          if (iuiIsFiniteNumber(node.target)) {
+            const ty = yAt(node.target);
+            svg.append(svgEl('line', { class: 'ds-iui-chart__target', x1: padX, x2: W - padX, y1: ty.toFixed(1), y2: ty.toFixed(1) }));
+          }
+
+          const barEls = [];
+          if (isBar) {
+            const slotW = plotW / pts.length;
+            const barW = Math.max(4, Math.min(28, slotW * 0.62));
+            const zeroY = yAt(0);
+            pts.forEach((pt, i) => {
+              const cx = xAt(i);
+              const vy = yAt(pt.value);
+              const top = Math.min(zeroY, vy);
+              const h = Math.max(2, Math.abs(vy - zeroY));
+              const rect = svgEl('rect', {
+                class: 'ds-iui-chart__bar',
+                x: (cx - barW / 2).toFixed(1),
+                y: top.toFixed(1),
+                width: barW.toFixed(1),
+                height: h.toFixed(1),
+                rx: Math.min(4, barW / 2).toFixed(1),
+              });
+              if (pt.highlight) rect.dataset.highlight = 'true';
+              svg.append(rect);
+              barEls.push(rect);
+              if (iuiIsFiniteNumber(pt.compare)) {
+                const cy = yAt(pt.compare);
+                svg.append(svgEl('line', {
+                  class: 'ds-iui-chart__cmp-tick',
+                  x1: (cx - barW * 0.58).toFixed(1),
+                  x2: (cx + barW * 0.58).toFixed(1),
+                  y1: cy.toFixed(1),
+                  y2: cy.toFixed(1),
+                }));
+              }
+            });
+          } else {
+            // Optional sparse comparison line (splits into disjoint segments on missing compare values)
+            let cmpD = '';
+            pts.forEach((pt, i) => {
+              if (!iuiIsFiniteNumber(pt.compare)) return;
+              const prevHas = i > 0 && iuiIsFiniteNumber(pts[i - 1].compare);
+              cmpD += `${prevHas ? 'L' : 'M'}${xAt(i).toFixed(1)} ${yAt(pt.compare).toFixed(1)} `;
+            });
+            if (cmpD) svg.append(svgEl('path', { class: 'ds-iui-chart__compare', d: cmpD.trim() }));
+
+            const lineCoords = pts.map((pt, i) => `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)} ${yAt(pt.value).toFixed(1)}`).join(' ');
+            const areaD = `${lineCoords} L${xAt(pts.length - 1).toFixed(1)} ${(H - padBot).toFixed(1)} L${xAt(0).toFixed(1)} ${(H - padBot).toFixed(1)} Z`;
+            svg.append(svgEl('path', { class: 'ds-iui-chart__area', d: areaD }));
+            svg.append(svgEl('path', { class: 'ds-iui-chart__line', d: lineCoords }));
+            pts.forEach((pt, i) => {
+              if (!pt.highlight) return;
+              svg.append(svgEl('circle', { class: 'ds-iui-chart__hi-dot', cx: xAt(i).toFixed(1), cy: yAt(pt.value).toFixed(1), r: 4 }));
+            });
+          }
+
+          const cursorLine = svgEl('line', { class: 'ds-iui-chart__cursor', x1: 0, x2: 0, y1: padTop, y2: H - padBot });
+          const activeDot = svgEl('circle', { class: 'ds-iui-chart__dot', cx: 0, cy: 0, r: 4.5 });
+          cursorLine.setAttribute('visibility', 'hidden');
+          activeDot.setAttribute('visibility', 'hidden');
+          svg.append(cursorLine, activeDot);
+          stage.append(svg);
+
+          const axis = document.createElement('div');
+          axis.className = 'ds-iui-chart__axis';
+          for (const idx of iuiThinLabelIndices(pts.length)) {
+            const sp = document.createElement('span');
+            sp.textContent = pts[idx].label;
+            axis.append(sp);
+          }
+
+          el.append(head, stage, axis);
+
+          const highlightedPts = pts.filter((pt) => pt.highlight);
+          if (highlightedPts.length) {
+            const hiWrap = document.createElement('div');
+            hiWrap.className = 'ds-iui-chart__highlights';
+            const unitStr = node.unit ? ` ${node.unit}` : '';
+            for (const pt of highlightedPts) {
+              const chip = document.createElement('span');
+              chip.className = 'ds-iui-chart__hi-chip';
+              chip.textContent = `Highlight: ${pt.label} ${iuiFormatNumber(pt.value)}${unitStr}`;
+              hiWrap.append(chip);
+            }
+            el.append(hiWrap);
+          }
+
+          let activeIdx = null;
+          const paintReadout = (idx) => {
+            const shown = idx === null ? pts.length - 1 : idx;
+            const pt = pts[shown];
+            const unitStr = node.unit ? ` ${node.unit}` : '';
+            const mainText = `${pt.label} · ${iuiFormatNumber(pt.value)}${unitStr}`;
+            const subParts = [];
+            if (pt.highlight) subParts.push('Highlight');
+            if (iuiIsFiniteNumber(node.target)) {
+              const diff = pt.value - node.target;
+              if (Math.abs(diff) < 1e-9) subParts.push(`Equal to ${node.targetLabel || 'target'}`);
+              else if (diff > 0) subParts.push(`Compared with ${node.targetLabel || 'target'}: +${iuiFormatNumber(diff)}${unitStr}`);
+              else subParts.push(`Compared with ${node.targetLabel || 'target'}: -${iuiFormatNumber(Math.abs(diff))}${unitStr}`);
+            }
+            if (iuiIsFiniteNumber(pt.compare)) {
+              subParts.push(`${node.compareLabel || 'Comparison'} ${iuiFormatNumber(pt.compare)}${unitStr}`);
+            }
+            readout.replaceChildren();
+            const mainSpan = document.createElement('span');
+            mainSpan.textContent = mainText;
+            readout.append(mainSpan);
+            if (subParts.length) {
+              const subSpan = document.createElement('span');
+              subSpan.className = 'ds-iui-chart__sub';
+              subSpan.textContent = subParts.join(' · ');
+              readout.append(subSpan);
+            }
+            stage.setAttribute('aria-valuenow', String(shown));
+            stage.setAttribute('aria-valuetext', subParts.length ? `${mainText}, ${subParts.join(', ')}` : mainText);
+            barEls.forEach((b, k) => { b.dataset.active = String(idx !== null && k === idx); });
+            if (idx === null) {
+              cursorLine.setAttribute('visibility', 'hidden');
+              activeDot.setAttribute('visibility', 'hidden');
+            } else {
+              const cx = xAt(idx).toFixed(1);
+              const cy = yAt(pt.value).toFixed(1);
+              cursorLine.setAttribute('x1', cx);
+              cursorLine.setAttribute('x2', cx);
+              cursorLine.setAttribute('visibility', 'visible');
+              if (!isBar) {
+                activeDot.setAttribute('cx', cx);
+                activeDot.setAttribute('cy', cy);
+                activeDot.setAttribute('visibility', 'visible');
+              }
+            }
+          };
+          paintReadout(null);
+
+          const indexFromClientX = (clientX) => {
+            const r = stage.getBoundingClientRect();
+            const padRatio = padX / W;
+            const innerLeft = r.left + r.width * padRatio;
+            const innerW = r.width * (1 - padRatio * 2);
+            const frac = innerW > 0 ? Math.max(0, Math.min(1, (clientX - innerLeft) / innerW)) : 0;
+            if (isBar) {
+              return Math.max(0, Math.min(pts.length - 1, Math.floor(frac * pts.length)));
+            }
+            return Math.max(0, Math.min(pts.length - 1, Math.round(frac * (pts.length - 1))));
+          };
+
+          let pid = null;
+          let x0 = 0;
+          let y0 = 0;
+          let scrubbing = false;
+          let aborted = false;
+          const onPtrDown = (e) => {
+            if (e.button !== 0) return;
+            pid = e.pointerId;
+            x0 = e.clientX;
+            y0 = e.clientY;
+            scrubbing = false;
+            aborted = false;
+            if (e.pointerType === 'mouse') {
+              scrubbing = true;
+              beginDrag();
+              try { stage.setPointerCapture(pid); } catch { /* ignore */ }
+              activeIdx = indexFromClientX(e.clientX);
+              paintReadout(activeIdx);
+            }
+          };
+          const onPtrMove = (e) => {
+            if (pid === null || aborted || e.pointerId !== pid) return;
+            if (!scrubbing) {
+              const dx = e.clientX - x0;
+              const dy = e.clientY - y0;
+              if (Math.hypot(dx, dy) < 6) return;
+              if (Math.abs(dy) > Math.abs(dx)) { aborted = true; return; }
+              scrubbing = true;
+              beginDrag();
+              try { stage.setPointerCapture(pid); } catch { /* ignore */ }
+            }
+            activeIdx = indexFromClientX(e.clientX);
+            paintReadout(activeIdx);
+          };
+          const onPtrEnd = (e) => {
+            if (pid === null || e.pointerId !== pid) return;
+            const wasScrubbing = scrubbing;
+            const wasTap = !scrubbing && !aborted && e.type === 'pointerup';
+            pid = null;
+            scrubbing = false;
+            aborted = false;
+            if (wasTap) {
+              activeIdx = indexFromClientX(e.clientX);
+              paintReadout(activeIdx);
+            } else if (wasScrubbing) {
+              activeIdx = null;
+              paintReadout(null);
+              endDrag();
+            }
+          };
+          const onKey = (e) => {
+            if (e.isComposing || e.keyCode === 229) return;
+            const cur = activeIdx === null ? pts.length - 1 : activeIdx;
+            let next = null;
+            if (e.key === 'ArrowRight') next = Math.min(pts.length - 1, cur + 1);
+            else if (e.key === 'ArrowLeft') next = Math.max(0, cur - 1);
+            else if (e.key === 'Home') next = 0;
+            else if (e.key === 'End') next = pts.length - 1;
+            else if (e.key === 'Escape') { activeIdx = null; paintReadout(null); return; }
+            if (next === null) return;
+            e.preventDefault();
+            activeIdx = next;
+            paintReadout(activeIdx);
+          };
+          const onBlur = () => { activeIdx = null; paintReadout(null); };
+          stage.addEventListener('pointerdown', onPtrDown);
+          stage.addEventListener('pointermove', onPtrMove);
+          stage.addEventListener('pointerup', onPtrEnd);
+          stage.addEventListener('pointercancel', onPtrEnd);
+          stage.addEventListener('keydown', onKey);
+          stage.addEventListener('blur', onBlur);
+          childCleanups.push(() => {
+            if (scrubbing) { scrubbing = false; endDrag(); }
+            stage.removeEventListener('pointerdown', onPtrDown);
+            stage.removeEventListener('pointermove', onPtrMove);
+            stage.removeEventListener('pointerup', onPtrEnd);
+            stage.removeEventListener('pointercancel', onPtrEnd);
+            stage.removeEventListener('keydown', onKey);
+            stage.removeEventListener('blur', onBlur);
+          });
+          break;
+        }
+        case 'diff': {
+          el = document.createElement('div');
+          el.className = 'ds-iui-node ds-iui-diff';
+          const head = document.createElement('div');
+          head.className = 'ds-iui-diff__head';
+          const lbl = document.createElement('span');
+          lbl.className = 'ds-iui-diff__label';
+          lbl.textContent = node.label || '';
+          const scroll = document.createElement('div');
+          scroll.className = 'ds-iui-tabs__scroll';
+          const bar = document.createElement('div');
+          bar.className = 'ds-pill-tabs ds-iui-tabs__bar';
+          bar.setAttribute('role', 'radiogroup');
+          bar.setAttribute('aria-label', node.label || 'Comparison mode');
+
+          const curMode = () => (stateMap.get(node.stateKey) === 'changes' ? 'changes' : 'split');
+          const modes = [
+            { id: 'split', label: node.splitLabel },
+            { id: 'changes', label: node.changesLabel },
+          ];
+          modes.forEach((m) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'ds-pill-tabs__tab';
+            btn.setAttribute('role', 'radio');
+            btn.dataset.value = m.id;
+            btn.setAttribute('data-iui-focus-key', `${focusPrefix}:diff:${m.id}`);
+            const sel = curMode() === m.id;
+            btn.setAttribute('aria-checked', String(sel));
+            btn.tabIndex = sel ? 0 : -1;
+            btn.textContent = m.label;
+            bar.append(btn);
+          });
+          scroll.append(bar);
+          head.append(lbl, scroll);
+
+          const list = document.createElement('div');
+          list.className = 'ds-iui-diff__list';
+          const rowNodes = node.rows.map((r) => {
+            const row = document.createElement('div');
+            row.className = 'ds-iui-diff__row';
+            row.dataset.changed = String(r.changed);
+            const rlbl = document.createElement('span');
+            rlbl.className = 'ds-iui-diff__row-label';
+            rlbl.textContent = r.label;
+            const pair = document.createElement('div');
+            pair.className = 'ds-iui-diff__pair';
+
+            const bCell = document.createElement('div');
+            bCell.className = 'ds-iui-diff__cell ds-iui-diff__cell--before';
+            const bTag = document.createElement('span');
+            bTag.className = 'ds-iui-diff__cell-tag';
+            bTag.textContent = node.beforeLabel;
+            const bVal = document.createElement('span');
+            bVal.textContent = r.before;
+            bCell.append(bTag, bVal);
+
+            const aCell = document.createElement('div');
+            aCell.className = 'ds-iui-diff__cell ds-iui-diff__cell--after';
+            const aTag = document.createElement('span');
+            aTag.className = 'ds-iui-diff__cell-tag';
+            aTag.textContent = node.afterLabel;
+            const aVal = document.createElement('span');
+            aVal.textContent = r.after;
+            aCell.append(aTag, aVal);
+
+            pair.append(bCell, aCell);
+            row.append(rlbl, pair);
+            list.append(row);
+            return { row, changed: r.changed };
+          });
+          const empty = document.createElement('p');
+          empty.className = 'ds-iui-diff__empty';
+          empty.textContent = node.emptyChangesLabel;
+          empty.hidden = true;
+          list.append(empty);
+          el.append(head, list);
+
+          const syncDiff = () => {
+            const onlyChanges = curMode() === 'changes';
+            let shownCount = 0;
+            for (const item of rowNodes) {
+              const show = !onlyChanges || item.changed;
+              item.row.hidden = !show;
+              if (show) shownCount += 1;
+            }
+            empty.hidden = shownCount > 0;
+          };
+          syncDiff();
+
+          const ptCtl = pillTabs(bar, {
+            select: curMode() === 'changes' ? 1 : 0,
+            onChange: (_i, val) => notifyState(node.stateKey, val),
+          });
+          if (ptCtl) {
+            pillTabControllers.push(ptCtl);
+            childCleanups.push(() => ptCtl.destroy());
+          }
+          reactiveUpdaters.push(() => {
+            syncDiff();
+            const want = curMode() === 'changes' ? 1 : 0;
+            if (ptCtl && ptCtl.get() !== want) ptCtl.select(want, { silent: true });
+          });
+          break;
+        }
+        case 'timeline': {
+          el = document.createElement('ol');
+          el.className = 'ds-iui-node ds-iui-timeline';
+          const firstUpcoming = node.items.findIndex((it) => it.status === 'upcoming');
+          const makeAsOf = () => {
+            const li = document.createElement('li');
+            li.className = 'ds-iui-timeline__asof';
+            li.textContent = node.asOfLabel;
+            return li;
+          };
+          node.items.forEach((it, idx) => {
+            if (node.asOfLabel && idx === firstUpcoming) el.append(makeAsOf());
+            const li = document.createElement('li');
+            li.className = `ds-iui-timeline__item${it.tone ? ` ds-iui-tone-${it.tone}` : ''}`;
+            li.dataset.status = it.status;
+            const rail = document.createElement('span');
+            rail.className = 'ds-iui-timeline__rail';
+            rail.setAttribute('aria-hidden', 'true');
+            const dot = document.createElement('span');
+            dot.className = 'ds-iui-timeline__dot';
+            rail.append(dot);
+            const content = document.createElement('div');
+            content.className = 'ds-iui-timeline__content';
+            const top = document.createElement('div');
+            top.className = 'ds-iui-timeline__top';
+            const title = document.createElement('span');
+            title.className = 'ds-iui-timeline__title';
+            title.textContent = it.title;
+            top.append(title);
+            if (it.time) {
+              const tm = document.createElement('span');
+              tm.className = 'ds-iui-timeline__time';
+              tm.textContent = it.time;
+              top.append(tm);
+            }
+            content.append(top);
+            if (it.detail) {
+              const det = document.createElement('span');
+              det.className = 'ds-iui-timeline__detail';
+              det.textContent = it.detail;
+              content.append(det);
+            }
+            li.append(rail, content);
+            el.append(li);
+          });
+          if (node.asOfLabel && firstUpcoming < 0) el.append(makeAsOf());
+          break;
+        }
+        case 'callout': {
+          const isInline = node.variant === 'inline';
+          el = document.createElement('div');
+          el.className = `ds-iui-node ds-iui-callout ds-iui-tone-${node.tone}${isInline ? ' ds-iui-callout--inline' : ''}`;
+          el.setAttribute('role', 'note');
+          if (isInline) {
+            const dot = document.createElement('span');
+            dot.className = 'ds-iui-callout__dot';
+            dot.setAttribute('aria-hidden', 'true');
+            const bodySpan = document.createElement('span');
+            bodySpan.className = 'ds-iui-callout__body';
+            if (node.title) {
+              const t = document.createElement('span');
+              t.className = 'ds-iui-callout__title';
+              t.textContent = node.title;
+              bodySpan.append(t);
+            }
+            const p = document.createElement('span');
+            p.className = 'ds-iui-callout__text';
+            p.textContent = node.text;
+            bodySpan.append(p);
+            el.append(dot, bodySpan);
+          } else {
+            if (node.title) {
+              const t = document.createElement('span');
+              t.className = 'ds-iui-callout__title';
+              t.textContent = node.title;
+              el.append(t);
+            }
+            const p = document.createElement('p');
+            p.className = 'ds-iui-callout__text';
+            p.textContent = node.text;
+            el.append(p);
+          }
+          break;
+        }
+        case 'segmented_toggle': {
+          el = document.createElement('div');
+          el.className = 'ds-iui-node ds-iui-seg';
+          if (node.label) {
+            const lbl = document.createElement('span');
+            lbl.className = 'ds-iui-seg__label';
+            lbl.textContent = node.label;
+            el.append(lbl);
+          }
+          const scroll = document.createElement('div');
+          scroll.className = 'ds-iui-tabs__scroll';
+          const bar = document.createElement('div');
+          bar.className = 'ds-pill-tabs ds-iui-tabs__bar';
+          bar.setAttribute('role', 'radiogroup');
+          if (node.label) bar.setAttribute('aria-label', node.label);
+          const curVal = () => {
+            const v = stateMap.get(node.bindKey);
+            return node.options.some((o) => o.id === v) ? v : node.defaultValue;
+          };
+          node.options.forEach((op) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'ds-pill-tabs__tab';
+            btn.setAttribute('role', 'radio');
+            btn.dataset.value = op.id;
+            btn.setAttribute('data-iui-focus-key', `${focusPrefix}:seg:${op.id}`);
+            const sel = curVal() === op.id;
+            btn.setAttribute('aria-checked', String(sel));
+            btn.tabIndex = sel ? 0 : -1;
+            btn.textContent = op.label;
+            bar.append(btn);
+          });
+          scroll.append(bar);
+          el.append(scroll);
+
+          const ptCtl = pillTabs(bar, {
+            select: Math.max(0, node.options.findIndex((o) => o.id === curVal())),
+            onChange: (_i, val) => notifyState(node.bindKey, val),
+          });
+          if (ptCtl) {
+            pillTabControllers.push(ptCtl);
+            childCleanups.push(() => ptCtl.destroy());
+          }
+          reactiveUpdaters.push(() => {
+            const idx = node.options.findIndex((o) => o.id === curVal());
+            if (ptCtl && idx >= 0 && ptCtl.get() !== idx) ptCtl.select(idx, { silent: true });
+          });
+          break;
+        }
+        case 'linear_stepper': {
+          el = document.createElement('div');
+          el.className = 'ds-iui-node ds-iui-stepper';
+          const head = document.createElement('div');
+          head.className = 'ds-iui-stepper__head';
+          const lbl = document.createElement('span');
+          lbl.className = 'ds-iui-stepper__label';
+          lbl.textContent = node.label;
+          const readout = document.createElement('span');
+          readout.className = 'ds-iui-stepper__readout';
+          head.append(lbl, readout);
+
+          const controls = document.createElement('div');
+          controls.className = 'ds-iui-stepper__controls';
+          const decBtn = document.createElement('button');
+          decBtn.type = 'button';
+          decBtn.className = 'ds-iui-stepper__btn';
+          decBtn.setAttribute('aria-label', `Decrease ${node.label}`);
+          decBtn.setAttribute('data-iui-focus-key', `${focusPrefix}:dec`);
+          decBtn.textContent = '−';
+
+          const range = document.createElement('input');
+          range.type = 'range';
+          range.className = 'ds-iui-range';
+          range.min = String(node.min);
+          range.max = String(node.max);
+          range.step = String(node.step);
+          range.setAttribute('aria-label', node.label);
+          range.setAttribute('data-iui-focus-key', `${focusPrefix}:range`);
+
+          const incBtn = document.createElement('button');
+          incBtn.type = 'button';
+          incBtn.className = 'ds-iui-stepper__btn';
+          incBtn.setAttribute('aria-label', `Increase ${node.label}`);
+          incBtn.setAttribute('data-iui-focus-key', `${focusPrefix}:inc`);
+          incBtn.textContent = '+';
+
+          controls.append(decBtn, range, incBtn);
+          el.append(head, controls);
+
+          const prec = Math.max(iuiDecimalPlaces(node.step), iuiDecimalPlaces(node.min));
+          const presetBtns = [];
+          if (node.presets.length) {
+            const pRow = document.createElement('div');
+            pRow.className = 'ds-iui-presets';
+            node.presets.forEach((pv, pi) => {
+              const snapped = iuiClampStep(pv, node.min, node.max, node.step);
+              const pb = document.createElement('button');
+              pb.type = 'button';
+              pb.className = 'ds-iui-preset';
+              pb.setAttribute('data-iui-focus-key', `${focusPrefix}:pre:${pi}`);
+              pb.textContent = `${iuiFormatNumber(snapped, prec)}${node.unit ? ` ${node.unit}` : ''}`;
+              const onPre = () => notifyState(node.bindKey, snapped);
+              pb.addEventListener('click', onPre);
+              childCleanups.push(() => pb.removeEventListener('click', onPre));
+              pRow.append(pb);
+              presetBtns.push({ btn: pb, val: snapped });
+            });
+            el.append(pRow);
+          }
+
+          if (node.actionLabel) {
+            const foot = document.createElement('div');
+            foot.className = 'ds-iui-stepper__foot';
+            const act = document.createElement('button');
+            act.type = 'button';
+            act.className = 'ds-btn ds-btn--primary ds-btn--small';
+            act.setAttribute('data-iui-focus-key', `${focusPrefix}:act`);
+            act.textContent = node.actionLabel;
+            if (node.actionDisabled) {
+              act.disabled = true;
+              if (node.actionDisabledReason) {
+                const reasonId = `iui-reason-${cardId}-${node._path.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+                const srReason = document.createElement('span');
+                srReason.id = reasonId;
+                srReason.className = 'ds-sr';
+                srReason.textContent = node.actionDisabledReason;
+                act.setAttribute('aria-describedby', reasonId);
+                foot.append(srReason);
+              }
+            }
+            const onAct = () => {
+              if (act.disabled) return;
+              const cur = iuiClampStep(Number(stateMap.get(node.bindKey)), node.min, node.max, node.step);
+              onAction?.({ cardId, bindKey: node.bindKey, value: cur, state: iuiStateMapToObject(stateMap) });
+            };
+            act.addEventListener('click', onAct);
+            childCleanups.push(() => act.removeEventListener('click', onAct));
+            foot.append(act);
+            el.append(foot);
+          }
+
+          const syncStepper = () => {
+            const cur = iuiClampStep(Number(stateMap.get(node.bindKey)), node.min, node.max, node.step);
+            range.value = String(cur);
+            const txt = `${iuiFormatNumber(cur, prec)}${node.unit ? ` ${node.unit}` : ''}`;
+            readout.textContent = txt;
+            range.setAttribute('aria-valuetext', txt);
+            decBtn.disabled = cur <= node.min + 1e-9;
+            incBtn.disabled = cur >= node.max - 1e-9;
+            for (const p of presetBtns) p.btn.setAttribute('aria-pressed', String(Math.abs(cur - p.val) < 1e-6));
+          };
+          syncStepper();
+
+          let rangeDragging = false;
+          const unbindWindowDrag = () => {
+            window.removeEventListener('pointerup', onRangeUp);
+            window.removeEventListener('pointercancel', onRangeUp);
+            window.removeEventListener('blur', onRangeUp);
+          };
+          const onRangeDown = (e) => {
+            if (e.button !== 0) return;
+            if (!rangeDragging) {
+              rangeDragging = true;
+              beginDrag();
+              window.addEventListener('pointerup', onRangeUp);
+              window.addEventListener('pointercancel', onRangeUp);
+              window.addEventListener('blur', onRangeUp);
+            }
+          };
+          const onRangeUp = () => {
+            if (rangeDragging) {
+              rangeDragging = false;
+              unbindWindowDrag();
+              endDrag();
+            }
+          };
+          const onRangeInput = () => {
+            notifyState(node.bindKey, iuiClampStep(Number(range.value), node.min, node.max, node.step));
+          };
+          const onDec = () => {
+            const cur = iuiClampStep(Number(stateMap.get(node.bindKey)), node.min, node.max, node.step);
+            notifyState(node.bindKey, iuiClampStep(cur - node.step, node.min, node.max, node.step));
+          };
+          const onInc = () => {
+            const cur = iuiClampStep(Number(stateMap.get(node.bindKey)), node.min, node.max, node.step);
+            notifyState(node.bindKey, iuiClampStep(cur + node.step, node.min, node.max, node.step));
+          };
+          range.addEventListener('pointerdown', onRangeDown);
+          range.addEventListener('pointerup', onRangeUp);
+          range.addEventListener('pointercancel', onRangeUp);
+          range.addEventListener('change', onRangeUp);
+          range.addEventListener('input', onRangeInput);
+          decBtn.addEventListener('click', onDec);
+          incBtn.addEventListener('click', onInc);
+          childCleanups.push(() => {
+            unbindWindowDrag();
+            if (rangeDragging) { rangeDragging = false; endDrag(); }
+            range.removeEventListener('pointerdown', onRangeDown);
+            range.removeEventListener('pointerup', onRangeUp);
+            range.removeEventListener('pointercancel', onRangeUp);
+            range.removeEventListener('change', onRangeUp);
+            range.removeEventListener('input', onRangeInput);
+            decBtn.removeEventListener('click', onDec);
+            incBtn.removeEventListener('click', onInc);
+          });
+          reactiveUpdaters.push(syncStepper);
+          break;
+        }
+        case 'option_choice': {
+          el = document.createElement('div');
+          el.className = 'ds-iui-node ds-iui-options';
+          const grid = document.createElement('div');
+          grid.className = 'ds-iui-options__grid';
+          grid.setAttribute('role', 'radiogroup');
+
+          const curSelected = () => {
+            const v = stateMap.get(node.stateKey);
+            return node.options.find((o) => o.id === v) || node.options[0];
+          };
+
+          const cardBtns = [];
+          node.options.forEach((op, idx) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'ds-iui-option';
+            btn.setAttribute('role', 'radio');
+            btn.setAttribute('data-iui-focus-key', `${focusPrefix}:opt:${op.id}`);
+            const head = document.createElement('span');
+            head.className = 'ds-iui-option__head';
+            const title = document.createElement('span');
+            title.className = 'ds-iui-option__title';
+            title.textContent = op.title;
+            head.append(title);
+            if (op.recommended) {
+              const rec = document.createElement('span');
+              rec.className = 'ds-iui-option__rec';
+              rec.textContent = node.recommendedLabel;
+              head.append(rec);
+            }
+            btn.append(head);
+            if (op.summary) {
+              const sum = document.createElement('span');
+              sum.className = 'ds-iui-option__summary';
+              sum.textContent = op.summary;
+              btn.append(sum);
+            }
+            if (op.pros.length || op.cons.length) {
+              const bullets = document.createElement('span');
+              bullets.className = 'ds-iui-option__bullets';
+              for (const pr of op.pros) {
+                const item = document.createElement('span');
+                item.className = 'ds-iui-option__pro';
+                item.textContent = `+ ${pr}`;
+                bullets.append(item);
+              }
+              for (const cn of op.cons) {
+                const item = document.createElement('span');
+                item.className = 'ds-iui-option__con';
+                item.textContent = `− ${cn}`;
+                bullets.append(item);
+              }
+              btn.append(bullets);
+            }
+            if (op.impact) {
+              const imp = document.createElement('span');
+              imp.className = 'ds-iui-option__impact';
+              imp.textContent = op.impact;
+              btn.append(imp);
+            }
+            const onPick = () => notifyState(node.stateKey, op.id);
+            const onKey = (e) => {
+              if (e.isComposing || e.keyCode === 229) return;
+              let next = null;
+              if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (idx + 1) % node.options.length;
+              else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (idx - 1 + node.options.length) % node.options.length;
+              else if (e.key === 'Home') next = 0;
+              else if (e.key === 'End') next = node.options.length - 1;
+              if (next === null) return;
+              e.preventDefault();
+              notifyState(node.stateKey, node.options[next].id);
+              cardBtns[next]?.btn.focus({ preventScroll: true });
+            };
+            btn.addEventListener('click', onPick);
+            btn.addEventListener('keydown', onKey);
+            childCleanups.push(() => {
+              btn.removeEventListener('click', onPick);
+              btn.removeEventListener('keydown', onKey);
+            });
+            grid.append(btn);
+            cardBtns.push({ btn, op });
+          });
+
+          const foot = document.createElement('div');
+          foot.className = 'ds-iui-options__foot';
+          const confirmBtn = document.createElement('button');
+          confirmBtn.type = 'button';
+          confirmBtn.className = 'ds-btn ds-btn--primary ds-btn--small';
+          confirmBtn.setAttribute('data-iui-focus-key', `${focusPrefix}:confirm`);
+          const onConfirm = () => {
+            const picked = curSelected();
+            if (picked) onSelect?.({ cardId, stateKey: node.stateKey, option: picked, state: iuiStateMapToObject(stateMap) });
+          };
+          confirmBtn.addEventListener('click', onConfirm);
+          childCleanups.push(() => confirmBtn.removeEventListener('click', onConfirm));
+          foot.append(confirmBtn);
+          el.append(grid, foot);
+
+          const syncChoice = () => {
+            const picked = curSelected();
+            for (const c of cardBtns) {
+              const sel = c.op.id === picked.id;
+              c.btn.setAttribute('aria-checked', String(sel));
+              c.btn.tabIndex = sel ? 0 : -1;
+            }
+            confirmBtn.textContent = picked.actionLabel || node.confirmLabel;
+          };
+          syncChoice();
+          reactiveUpdaters.push(syncChoice);
+          break;
+        }
+        default: {
+          el = document.createElement('div');
+          break;
+        }
+      }
+
+      if (node.id) {
+        el.dataset.iuiId = `iui-${cardId}-${node.id}`;
+      }
+
+      if (node.when) {
+        const syncWhen = () => {
+          const visible = iuiCheckCondition(node.when, stateMap);
+          el.hidden = !visible;
+          if (visible) el.removeAttribute('inert');
+          else el.setAttribute('inert', '');
+        };
+        syncWhen();
+        reactiveUpdaters.push(syncWhen);
+      }
+
+      return el;
+    };
+
+    const card = document.createElement('section');
+    card.className = 'ds-card ds-iui-card';
+    card.dataset.iuiCardId = normalized.id;
+    if (normalized.title) {
+      const h = document.createElement('h3');
+      h.className = 'ds-iui-card__title';
+      h.textContent = normalized.title;
+      card.append(h);
+    }
+    card.append(buildNode(normalized.body));
+    host.replaceChildren(card);
+    syncVisiblePillTabs();
+
+    if (savedFocusKey) {
+      const target = [...host.querySelectorAll('[data-iui-focus-key]')].find((n) => n.getAttribute('data-iui-focus-key') === savedFocusKey);
+      if (target && !target.closest('[hidden], [inert]')) target.focus({ preventScroll: true });
+    }
+    return true;
+  };
+
+  const destroy = registerAgentViz(host, 'intelligentUI', () => {
+    if (destroyed) return;
+    destroyed = true;
+    pendingSpec = null;
+    activeDragCount = 0;
+    cleanupChildren();
+    host.replaceChildren();
+  });
+
+  applySpec(spec, { force: true });
+
+  return {
+    el: host,
+    update: (nextSpec) => applySpec(nextSpec),
+    getState: () => {
+      if (!cardId) return {};
+      const m = getHostBuckets().get(cardId);
+      return m ? iuiStateMapToObject(m) : {};
+    },
+    setState: (key, val) => {
+      if (destroyed || !cardId || !iuiIsSafeKey(key) || !iuiIsStateValue(val)) return false;
+      const m = getHostBuckets().get(cardId);
+      if (!m) return false;
+      m.set(key, val);
+      for (const fn of reactiveUpdaters) { try { fn(); } catch { /* ignore */ } }
+      syncVisiblePillTabs();
+      return true;
+    },
+    destroy,
+  };
+}
+
 // ---------- wiring ----------
 
 /** Wires every component under `root`: sheets, drawers, spotlights, iridescent buttons, menus, expanding cards, numbers, accordions, rings, status rings, pill tabs, range grids, toast buttons. */
@@ -5798,5 +7754,6 @@ if (typeof document !== 'undefined') {
     checkRing, glide, flip, pillTabs, curveScrub, streamText,
     waitLanes, decisionInbox, aiTrail, recommendation, morphTray, slideConfirm, asyncPill,
     motionKernel, motion: motionKernel(), spring, autoHeight, toastStack, numberFlow,
+    validateIntelligentUI, renderIntelligentUI,
   };
 }

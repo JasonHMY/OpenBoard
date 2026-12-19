@@ -39,13 +39,13 @@
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --w-body: 300;
+    --w-body: 400;
     --w-strong: 500;
     --w-title: 600;
   }
 }
 [data-theme="dark"] {
-  --w-body: 300;
+  --w-body: 400;
   --w-strong: 500;
   --w-title: 600;
 }
