@@ -217,7 +217,7 @@ async function speed(s, id, flags) {
   const today = Math.floor(now / 86_400_000);
   const collect = (from) => collectSpeed({ env: s.env, since: from * 86_400_000, now });
   if (flags['dry-run']) {
-    json({ days: collect(today - (asked ?? 31) + 1).days });
+    json({ days: (await collect(today - (asked ?? 31) + 1)).days });
     return 0;
   }
   const target = forAgent(s, id);
@@ -233,7 +233,7 @@ async function speed(s, id, flags) {
   const { last_day: last } = await send([]);
   const since = asked !== null || !last ? today - (asked ?? 31) + 1
     : Math.max(today - 30, Math.min(today - 1, Date.parse(last) / 86_400_000));
-  const { days, unread } = collect(since);
+  const { days, unread } = await collect(since);
   let rejected = 0;
   for (const batch of batches(days)) rejected += (await send(batch)).rejected_rows;
   json({ ok: true, days: days.length, rows: days.reduce((n, d) => n + d.rows.length, 0), rejected_rows: rejected });

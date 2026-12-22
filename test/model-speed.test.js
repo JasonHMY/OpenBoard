@@ -252,6 +252,23 @@ const joinAs = (home, id, token) => {
 };
 
 describe('board speed: the collector', () => {
+  test('reads a compressed log in pieces, and a broken one does not stop the rest', async () => {
+    const home = tempDir('speed-zst');
+    const T = (nowHour() - 2) * HOUR_MS + 600_000;
+    const sessions = path.join(home, '.codex', 'sessions');
+    const long = 'x'.repeat(3_000_000); // one line several pieces long
+    const turn = (at, id) => [
+      item(at, { type: 'message', role: 'user', content: long }),
+      item(at + 2000, { type: 'reasoning', summary: [] }),
+      codex(at + 4000, 'token_usage_record', { response_id: id, model: 'gpt-5-codex', usage: { output_tokens: 400 } }),
+    ];
+    writeLog(path.join(sessions, 'good.jsonl.zst'), [...turn(T, 'r1'), ...turn(T + 10_000, 'r2')]);
+    fs.writeFileSync(path.join(sessions, 'broken.jsonl.zst'), 'not zstd at all');
+    const dry = await cli(home, ['--dry-run']);
+    assert.equal(dry.code, 0, dry.all);
+    assert.deepEqual(JSON.parse(dry.out).days.flatMap((d) => d.rows), [[Math.floor(T / HOUR_MS), 'gpt-5-codex', 2, 2, 800, 8000]]);
+  });
+
   test('reads Claude Code and Codex logs and sends only numbers and model names', async (t) => {
     const { home, hour, T } = fakeHome();
     const dry = await cli(home, ['--dry-run']);

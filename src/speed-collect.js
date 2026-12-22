@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
 import zlib from 'node:zlib';
 
 export const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._:/@+()[\]-]{0,79}$/;
@@ -24,10 +25,12 @@ function logModel(value) {
   return MODEL_NAME.test(name) ? name : null;
 }
 
-// The file a megabyte at a time: session logs run to hundreds of megabytes. The buffer is reused.
-function* chunks(file) {
+// The file a megabyte at a time: session logs run to hundreds of megabytes, and compressed ones are
+// unpacked as they are read. The plain-file buffer is reused.
+async function* chunks(file) {
   if (file.endsWith('.zst')) {
-    yield zlib.zstdDecompressSync(fs.readFileSync(file));
+    // pipeline() carries a read or unpack error into the loop over its result
+    yield* pipeline(fs.createReadStream(file), zlib.createZstdDecompress({ chunkSize: 1 << 20 }), () => {});
     return;
   }
   const fd = fs.openSync(file, 'r');
@@ -39,38 +42,39 @@ function* chunks(file) {
   }
 }
 
-// The records of a JSON Lines file. A line that is no record (cut off while being written) is passed over.
-function* logLines(file) {
+// Hands every record of a JSON Lines file to take(). A line that is no record (cut off while being written)
+// is passed over. Waiting happens between pieces only: a wait per line would slow a long read by a quarter.
+async function eachRecord(file, take) {
   let parts = [];
-  function* record(tail) {
+  function record(tail) {
     let row = null;
     try {
       row = JSON.parse((parts.length ? Buffer.concat([...parts, tail]) : tail).toString('utf8'));
     } catch { /* not JSON */ }
     parts = [];
-    if (row && typeof row === 'object') yield row;
+    if (row && typeof row === 'object') take(row);
   }
-  for (const chunk of chunks(file)) {
+  for await (const chunk of chunks(file)) {
     let start = 0;
-    for (let end; (end = chunk.indexOf(10, start)) !== -1; start = end + 1) yield* record(chunk.subarray(start, end));
+    for (let end; (end = chunk.indexOf(10, start)) !== -1; start = end + 1) record(chunk.subarray(start, end));
     if (start < chunk.length) parts.push(Buffer.from(chunk.subarray(start)));
   }
-  if (parts.length) yield* record(Buffer.alloc(0));
+  if (parts.length) record(Buffer.alloc(0));
 }
 
 // Claude Code: one reply per message id. It starts when its request was recorded as sent (newer versions),
 // else at the last input before its first line: a tool result inside the same message is not its start.
-function claudeReplies(file) {
+async function claudeReplies(file) {
   const sent = new Map();
   const replies = new Map();
   let before = null;
-  for (const row of logLines(file)) {
+  await eachRecord(file, (row) => {
     const at = stamp(row.timestamp);
-    if (at === null) continue;
+    if (at === null) return;
     if (row.type === 'assistant') {
       const key = row.message?.id;
       const model = logModel(row.message?.model);
-      if (!model || typeof key !== 'string') continue;
+      if (!model || typeof key !== 'string') return;
       const tokens = Number.isSafeInteger(row.message.usage?.output_tokens) ? row.message.usage.output_tokens : 0;
       const got = replies.get(key);
       if (!got) {
@@ -85,7 +89,7 @@ function claudeReplies(file) {
     } else if (row.type === 'user' || row.type === 'system' || (row.type === 'attachment' && !AFTER_SEND.has(row.attachment?.type))) {
       before = at;
     }
-  }
+  });
   return [...replies].map(([key, reply]) => [key, { ...reply, sent: sent.get(reply.ref) ?? null }]);
 }
 
@@ -111,7 +115,7 @@ function claudeDone({ model, end, tokens, sent, before }) {
 
 // Codex: a reply starts at the newest input before its first item. A token_usage_record ends it; files
 // without that record use token_count, whose own time (after tool output) is never used.
-function codexReplies(file) {
+async function codexReplies(file) {
   const found = [];
   let model = null;
   let total = null;
@@ -124,7 +128,7 @@ function codexReplies(file) {
       found.push([key, { model: name, end, tokens, ms: start === null ? null : end - start }]);
     }
   };
-  for (const row of logLines(file)) {
+  await eachRecord(file, (row) => {
     const at = stamp(row.timestamp);
     const data = row.payload ?? {};
     const kind = typeof data.type === 'string' ? data.type : '';
@@ -151,7 +155,7 @@ function codexReplies(file) {
       reply = null;
     } else if (row.type === 'event_msg' && kind === 'token_count' && !records) {
       const sums = JSON.stringify(data.info?.total_token_usage ?? null);
-      if (sums === 'null' || sums === total) continue; // the same totals again: not another reply
+      if (sums === 'null' || sums === total) return; // the same totals again: not another reply
       total = sums;
       const tokens = data.info.last_token_usage?.output_tokens;
       const [start, end] = reply ?? [null, at];
@@ -159,7 +163,7 @@ function codexReplies(file) {
       previousEnd = end;
       reply = null;
     }
-  }
+  });
   return found;
 }
 
@@ -209,7 +213,7 @@ const SOURCES = [
 
 // Every reply that ended since `since` (ms), as [{day, rows: [[epochHour, model, replies, samples, tokens, ms]]}].
 // `unread` names a tool none of whose files could be read.
-export function collectSpeed({ env = process.env, since, now = Date.now() }) {
+export async function collectSpeed({ env = process.env, since, now = Date.now() }) {
   const home = env.HOME || os.homedir();
   const hours = new Map();
   const unread = [];
@@ -221,7 +225,7 @@ export function collectSpeed({ env = process.env, since, now = Date.now() }) {
       try {
         if (fs.statSync(file).mtimeMs < since) continue;
         files += 1;
-        for (const [key, reply] of source.read(file)) replies.set(key, replies.has(key) ? source.merge(replies.get(key), reply) : reply);
+        for (const [key, reply] of await source.read(file)) replies.set(key, replies.has(key) ? source.merge(replies.get(key), reply) : reply);
       } catch {
         failed += 1;
       }
