@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, test } from 'node:test';
+import { promisify } from 'node:util';
 import { createPool, migrate } from '../src/db.js';
 import { findChrome, openCdp } from './chrome.js';
+import { matchT3Icons, readT3Icons } from '../src/t3-icons.js';
 import { REPO, startBoard, tempDir } from './helpers.js';
 
+const execFileP = promisify(execFile);
 const read = (file) => fs.readFileSync(path.join(REPO, file), 'utf8');
 const symbolIcons = [...read('public/index.html').matchAll(/<symbol id="p-([a-z-]+)"/g)].map((m) => m[1]);
 
@@ -56,8 +60,72 @@ describe('Sidebar project list and project icons', () => {
     assert.equal((await post({ action: 'update', name: 'beta', icon: null })).data.project.icon, null);
   });
 
+  test('board project sync-icons: T3 Code decides, other projects keep theirs, a page draws every kind', async (t) => {
+    const home = tempDir('t3-home');
+    const root = path.join(home, 'web');
+    fs.mkdirSync(path.join(root, 'public'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'public', 'favicon.svg'), '\uFEFF<?xml version="1.0"?>\n<!-- made by hand -->\n<!DOCTYPE svg>\n<svg xmlns="http://www.w3.org/2000/svg"/>');
+    fs.mkdirSync(path.join(home, 'slow'));
+    fs.writeFileSync(path.join(home, 'slow', 'favicon.svg'), '<!---->'.repeat(2300));
+    fs.writeFileSync(path.join(home, 'big.png'), Buffer.alloc(17 * 1024));
+    // a cloned repository whose icon is a link to a file outside it, and one that is no picture
+    for (const name of ['linked', 'linked-svg', 'fake']) fs.mkdirSync(path.join(home, name));
+    fs.writeFileSync(path.join(home, 'secret.txt'), 'outside');
+    fs.writeFileSync(path.join(home, 'outside.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+    fs.symlinkSync(path.join(home, 'secret.txt'), path.join(home, 'linked', 'favicon.png'));
+    fs.symlinkSync(path.join(home, 'outside.svg'), path.join(home, 'linked-svg', 'favicon.svg'));
+    fs.writeFileSync(path.join(home, 'fake', 'favicon.png'), 'not a picture');
+    const file = path.join(home, 'statev2.sqlite');
+    const db = new DatabaseSync(file);
+    db.exec(`create table projection_projects (project_id text, title text, workspace_root text, project_icon_json text,
+      favicon_path text, updated_at text, deleted_at text, archived_at text)`);
+    const add = db.prepare('insert into projection_projects values (?, ?, ?, ?, ?, ?, ?, ?)');
+    const row = (title, { dir = home, icon = null, favicon = null, gone = null } = {}) =>
+      add.run(title, title, dir, icon && JSON.stringify(icon), favicon, '2026-01-01', gone, null);
+    row('API Server', { icon: { name: 'rocket', color: 'blue' } });
+    row('Web', { dir: root });
+    row('Large', { favicon: 'big.png' });
+    row('Odd', { icon: { name: 'no-such-icon' } });
+    row('Old', { icon: { name: 'map' }, gone: '2026-01-02' });
+    for (const name of ['linked', 'linked-svg', 'fake', 'slow']) row(name, { dir: path.join(home, name) });
+    row('Up', { dir: path.join(home, 'fake'), favicon: '../outside.svg' });
+    row('Plain', { dir: path.join(home, 'plain') });
+    db.close();
+
+    const found = readT3Icons(file);
+    assert.deepEqual(found.map((r) => r.title), ['API Server', 'Large', 'Odd', 'Web']);
+    assert.equal(found[0].icon, 'rocket:blue');
+    assert.match(found[3].icon, /^data:image\/svg\+xml;base64,/);
+    assert.deepEqual(matchT3Icons([{ name: 'api-server' }, { name: 'x1', display_name: 'Web' }, { name: 'plain' }], found)
+      .map((r) => [r.project.name, r.title]), [['api-server', 'API Server'], ['x1', 'Web']]);
+
+    const board = await startBoard();
+    t.after(() => board.close());
+    const owner = await board.owner();
+    for (const name of ['api-server', 'web', 'large', 'odd', 'plain']) await owner('POST', '/owner/projects', { action: 'add', name, icon: 'heart' });
+    const run = async () => (await execFileP(process.execPath, [path.join(REPO, 'src/cli.js'), 'project', 'sync-icons', '--t3-db', file],
+      { env: { ...process.env, BOARD_URL: board.base, BOARD_ADMIN_KEY: board.adminKey, BOARD_HOME: home } })).stdout;
+    const first = await run();
+    assert.match(first, /large: skipped, its picture is 17 KB/);
+    assert.match(first, /odd: skipped, unknown icon no-such-icon/);
+    assert.match(first, /Icons updated: api-server, web/);
+    assert.match(await run(), /Icons are up to date/);
+    const icons = Object.fromEntries((await owner('GET', '/owner/state')).data.projects.map((p) => [p.name, p.icon]));
+    assert.equal(icons['api-server'], 'rocket:blue');
+    assert.match(icons.web, /^data:image/);
+    assert.deepEqual([icons.large, icons.odd, icons.plain], ['heart', 'heart', 'heart']);
+
+    for (const bad of [[], [{ name: 'web' }], [{ name: 'web', icon: 'rocket:neon' }], [{ name: 'web', icon: 'data:text/html;base64,AAAA' }], 'x']) {
+      assert.equal((await board.admin('POST', '/admin/projects/icons', { icons: bad })).status, 400);
+    }
+    const svg = await fetch(`${board.base}/project-icons/home.svg`);
+    assert.equal(svg.headers.get('content-type'), 'image/svg+xml; charset=utf-8');
+    assert.match(await svg.text(), /<symbol id="i" viewBox="0 0 24 24"[^>]*><path /);
+    assert.equal((await fetch(`${board.base}/project-icons/constructor.svg`)).status, 404);
+  });
+
   const chrome = findChrome();
-  test('desktop sidebar: distinct icons, quiet counts, settings menu, icon picker and folded rail', { skip: !chrome ? 'Chrome not found' : false }, async (t) => {
+  test('desktop sidebar: a floating panel, quiet counts, settings menu, icon picker and folded rail', { skip: !chrome ? 'Chrome not found' : false }, async (t) => {
     const board = await startBoard();
     t.after(() => board.close());
     const cdp = await openCdp(chrome, tempDir('sidebar-chrome'));
@@ -88,8 +156,11 @@ describe('Sidebar project list and project icons', () => {
         pills: b.querySelectorAll('.pill:not([hidden])').length,
       }));
     })()`);
-    assert.deepEqual(rows.slice(0, 4).map((r) => r.key), ['proj:__all__', 'view:questions', 'view:agents', 'view:activity']);
-    assert.equal(new Set(rows.map((r) => r.icon)).size, rows.length, 'every row has its own icon');
+    assert.deepEqual(rows.slice(0, 4).map((r) => r.key), ['proj:__all__', 'view:questions', 'proj:api-server', 'proj:web-app']);
+    assert.equal(await cdp.evalJs(`Boolean(document.querySelector('.side-search, #cmdk-side'))`), false, 'no search box');
+    const float = `(() => { const s = document.getElementById('side'), r = s.getBoundingClientRect(), c = getComputedStyle(s);
+      return [r.left, r.top, innerHeight - r.bottom, parseFloat(c.borderRadius), c.boxShadow !== 'none', c.borderRightWidth]; })()`;
+    assert.deepEqual(await cdp.evalJs(float), [12, 12, 12, 18, true, '0px']);
     assert.ok(rows.every((r) => r.drawn && r.pills <= 1));
     assert.ok(rows.filter((r) => r.key.startsWith('view:')).every((r) => r.pills === 0));
     assert.equal(await cdp.evalJs(`document.querySelectorAll('.pj-stack').length`), 0);
@@ -105,6 +176,17 @@ describe('Sidebar project list and project icons', () => {
     })()`);
     assert.deepEqual(menu, { open: true, closed: true, dialog: true });
     await cdp.evalJs(`document.getElementById('shortcuts-close').click()`);
+
+    // Agents and Activity open from Settings, and its row shows where you are.
+    const page = await cdp.evalJs(`(() => {
+      document.getElementById('side-settings').click();
+      document.getElementById('agents-side').click();
+      const at = { title: document.getElementById('view-title').textContent, closed: !document.getElementById('side-menu').matches(':popover-open'),
+        current: document.getElementById('side-settings').getAttribute('aria-current') };
+      document.querySelector('[data-nav-key="proj:__all__"]').click();
+      return { ...at, after: document.getElementById('side-settings').getAttribute('aria-current') };
+    })()`);
+    assert.deepEqual(page, { title: 'Agents', closed: true, current: 'page', after: 'false' });
 
     // Pick an icon and save it.
     await cdp.evalJs(`(() => {

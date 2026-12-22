@@ -150,7 +150,7 @@ test('owner controls, attention changes and invite lifetime in isolated Chrome',
   await ready("document.title === 'OpenBoard' && !el('[data-card-snooze]')");
   assert.deepEqual(await evalJs('posts.at(-1)'), ['/owner/card/close',
     { project: 'alpha', key: 'choice', version: payload.version + 2 }]);
-  await evalJs(`press('[data-nav-key="view:agents"]'); window.row = el('tbody tr'); poll()`);
+  await evalJs(`press('#agents-side'); window.row = el('tbody tr'); poll()`);
   assert.equal(await evalJs('row.isConnected'), true);
   await evalJs(`window.accept = false; press('[data-revoke="bot-a"]')`);
   assert.equal(await evalJs("posts.some(([path]) => path.endsWith('/revoke'))"), false);

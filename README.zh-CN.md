@@ -160,6 +160,8 @@ docker compose up -d --build --wait --wait-timeout 600                          
 
 T3 Code 用 `--preset t3` 写入 `./AGENTS.md`，OpenBot 用 `--preset openbot` 生成独立说明文件。两者默认都主动拉取回复。使用 `push-t3` 或 `push-openbot` 前需自行提供投递脚本。
 
+如果你用 T3 Code，`board project sync-icons` 会把同名项目在那边的图标、颜色或小图片（最大 16 KB）带到看板。在 T3 Code 里换了图标后再跑一次即可。
+
 </details>
 
 在 `agent add` 或 `join` 时传入 `--with-hook`（以及可选 `--hook-config <settings.json|config.toml>`）即可配置轻量回合末未读回复提醒钩子。宿主机推送中继配置详见 [docs/channels.md](docs/channels.md)。

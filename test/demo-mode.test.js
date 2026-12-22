@@ -385,7 +385,7 @@ describe('Login-free interactive Demo mode (/demo)', () => {
     assert.deepEqual(bootState.apiFetches, []);
 
     // 2. Activity pagination on exact initial 105 entries: 100 -> Load more -> 105 unique rows, 0 duplicates!
-    await cdp.evalJs(`document.querySelector('#vlist [data-nav-key="view:activity"]').click()`);
+    await cdp.evalJs(`document.getElementById('activity-side').click()`);
     for (let i = 0; i < 30; i += 1) {
       if (await cdp.evalJs(`document.querySelectorAll('table.data-tbl tbody tr').length === 100`)) break;
       await new Promise((r) => setTimeout(r, 50));
@@ -567,7 +567,7 @@ describe('Login-free interactive Demo mode (/demo)', () => {
 
     // 7. Actually trigger Cmd+K palette and jump to cli-tools/sqlite-vacuum!
     await cdp.evalJs(`(() => {
-      document.getElementById('cmdk-side').click();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true }));
       const inp = document.getElementById('cmdk-input');
       inp.value = 'sqlite-vacuum';
       inp.dispatchEvent(new Event('input', { bubbles: true }));
@@ -647,7 +647,7 @@ describe('Login-free interactive Demo mode (/demo)', () => {
     assert.deepEqual(afterReset.apiFetches, []);
 
     await cdp.evalJs(`
-      document.querySelector('[data-nav-key="view:agents"]').click();
+      document.getElementById('agents-side').click();
       document.querySelector('#create-invite').click();
       document.querySelector('#invite-submit').click();
     `);
@@ -693,7 +693,7 @@ describe('Login-free interactive Demo mode (/demo)', () => {
     // The table can overflow inside its own panel even if the page fits.
     const mobileAgents = await cdp.evalJs(`(() => {
       if (document.documentElement.lang === 'en') document.querySelector('#lang-top').click();
-      document.querySelector('[data-nav-key="view:agents"]').click();
+      document.getElementById('agents-side').click();
       const panel = document.querySelector('.agents-table').parentElement;
       const actions = [...panel.querySelectorAll('[data-revoke]')];
       return { fits: panel.scrollWidth <= panel.clientWidth, readable: actions.length > 0 &&

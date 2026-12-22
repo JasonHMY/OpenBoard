@@ -1094,23 +1094,21 @@ function renderBadges(counts) {
   return h('span', { class: 'pj-badges' }, ...pills.map(([key, n]) => h('span', { class: `pill pill-${key}`, text: String(n) })));
 }
 
-// Project icons are the "p-*" symbols in index.html. A project without a chosen icon gets a free one
-// derived from its name, so no two projects share an icon until every icon is taken.
+// A project's icon: a picture, one of the "p-*" symbols in index.html, or another Lucide icon the server draws, with an
+// optional colour ("rocket:blue"). A project without one gets the folder.
 const PROJECT_ICONS = [...document.querySelectorAll('symbol[id^="p-"]')].map((el) => el.id.slice(2));
 
-function projectIcons(projects) {
-  const icons = new Map(projects.filter((p) => PROJECT_ICONS.includes(p.icon)).map((p) => [p.name, p.icon]));
-  const used = new Set(icons.values());
-  const rest = projects.filter((p) => !icons.has(p.name))
-    .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || a.name.localeCompare(b.name));
-  for (const p of rest) {
-    let i = [...p.name].reduce((sum, ch) => (sum * 31 + ch.charCodeAt(0)) % 9973, 7);
-    for (let n = 0; n < PROJECT_ICONS.length && used.has(PROJECT_ICONS[i % PROJECT_ICONS.length]); n += 1) i += 1;
-    const icon = PROJECT_ICONS[i % PROJECT_ICONS.length];
-    used.add(icon);
-    icons.set(p.name, icon);
+function projectIcon(value) {
+  if (value?.startsWith('data:image/')) {
+    const img = h('img', { class: 'nav-i pj-img', alt: '' });
+    img.src = value;
+    return img;
   }
-  return icons;
+  const [name, color] = (value ?? '').split(':');
+  const icon = svgIcon(name && PROJECT_ICONS.includes(name) ? `p-${name}` : 'i-folder', 'nav-i');
+  if (name && !PROJECT_ICONS.includes(name)) icon.firstChild.setAttribute('href', `/project-icons/${encodeURIComponent(name)}.svg#i`);
+  if (color) icon.dataset.tint = color;
+  return icon;
 }
 
 function selectProject(proj) {
@@ -1136,16 +1134,20 @@ let sideGlideHandle = null;
 function ensureSideRow(navKey, { icon, label, count, tone, isActive, onClick }) {
   let rec = sideNavRegistry.get(navKey);
   if (!rec) {
-    const iconEl = svgIcon(icon, 'nav-i');
     const nameEl = h('span', { class: 'nav-l' });
     const countEl = h('span');
-    const btn = h('button', { type: 'button', class: 'nav-row', 'data-nav-key': navKey }, iconEl, nameEl, countEl);
-    rec = { btn, iconEl, nameEl, countEl };
+    const btn = h('button', { type: 'button', class: 'nav-row', 'data-nav-key': navKey }, nameEl, countEl);
+    rec = { btn, nameEl, countEl };
     btn.addEventListener('click', () => rec.onClick());
     sideNavRegistry.set(navKey, rec);
   }
   rec.onClick = onClick;
-  rec.iconEl.firstChild.setAttribute('href', `#${icon}`);
+  if (rec.icon !== icon) {
+    rec.iconEl?.remove();
+    rec.iconEl = icon.startsWith('i-') ? svgIcon(icon, 'nav-i') : projectIcon(icon.slice('project '.length));
+    rec.icon = icon;
+    rec.btn.prepend(rec.iconEl);
+  }
   rec.nameEl.textContent = label;
   if (ui.sideFolded) rec.btn.title = label;
   else rec.btn.removeAttribute('title');
@@ -1219,7 +1221,6 @@ function renderChrome() {
   $('manage-projects').title = t('manageProjects');
   $('side-projects-label').textContent = t('projectsHeading');
   $('side-settings-label').textContent = t('settings');
-  $('cmdk-side-label').textContent = t('search');
   $('top-more').setAttribute('aria-label', t('moreMenu'));
   $('shortcuts-top').textContent = t('shortcutsTitle');
   $('update-message').textContent = t('newVersionAvailable');
@@ -1257,7 +1258,6 @@ function renderChrome() {
   $('side-fold').setAttribute('aria-expanded', String(!ui.sideFolded));
   $('side-fold').title = foldLabel;
   if (!$('side-fold').firstChild) $('side-fold').append(svgIcon('i-panel', 'nav-i'));
-  $('cmdk-side').title = ui.sideFolded ? t('search') : '';
   $('side-settings').title = ui.sideFolded ? t('settings') : '';
 
   if (!signedIn) {
@@ -1283,17 +1283,25 @@ function renderChrome() {
 
   const liveNavKeys = new Set();
 
-  // Views first, then projects. Rows are keyed so focus, the glide and counters survive a refresh.
+  // Focus and the inbox first, then projects. Rows are keyed so focus, the glide and counters survive a refresh.
   const sideRow = (key, row) => {
     liveNavKeys.add(key);
     return ensureSideRow(key, row);
   };
   const inboxCount = d.questions.length + (d.open_tasks_total ?? ui.openTasks.length);
   const views = [
-    ['questions', t('tabQuestions'), inboxCount, 'i-inbox'],
-    ['agents', t('tabAgents'), d.agents.filter((a) => !a.revoked_at).length, 'i-agents'],
-    ['activity', t('tabActivity'), 0, 'i-activity'],
+    ['questions', t('tabQuestions'), inboxCount],
+    ['agents', t('tabAgents'), d.agents.filter((a) => !a.revoked_at).length],
+    ['activity', t('tabActivity'), 0],
   ];
+  // On a desktop the pages an owner rarely opens are in the Settings menu.
+  for (const [id, label, count] of views.slice(1)) {
+    const row = $(`${id}-side`);
+    row.firstElementChild.textContent = label;
+    if (row.children[1]) row.children[1].textContent = count || '';
+    row.setAttribute('aria-current', ui.view === id ? 'page' : 'false');
+  }
+  $('side-settings').setAttribute('aria-current', views.slice(1).some(([id]) => ui.view === id) ? 'page' : 'false');
   syncChildList($('vlist'), [
     sideRow(`proj:${ALL_PROJECT}`, {
       icon: 'i-focus',
@@ -1302,14 +1310,13 @@ function renderChrome() {
       isActive: ui.view === 'board' && ui.project === ALL_PROJECT,
       onClick: () => selectProject(ALL_PROJECT),
     }),
-    ...views.map(([id, label, count, icon]) => sideRow(`view:${id}`, {
-      icon, label, count, isActive: ui.view === id, onClick: () => selectView(id),
-    })),
+    sideRow('view:questions', {
+      icon: 'i-inbox', label: t('tabQuestions'), count: inboxCount, isActive: ui.view === 'questions', onClick: () => selectView('questions'),
+    }),
   ]);
 
-  const icons = projectIcons(d.projects);
   const projectRow = (p) => sideRow(`proj:${p.name}`, {
-    icon: `p-${icons.get(p.name)}`,
+    icon: `project ${p.icon ?? ''}`,
     label: p.display_name || p.name,
     ...attentionBadge(projectCounts(p.name, d)),
     isActive: ui.view === 'board' && ui.project === p.name,
@@ -2725,7 +2732,6 @@ function renderProjectsDialog() {
   $('projects-err').textContent = '';
 
   const projects = d.projects;
-  const icons = projectIcons(projects);
   const list = $('projects-list');
   list.replaceChildren(...projects.map((p, idx) => {
     const nameInput = h('input', { type: 'text', maxlength: 80, value: p.display_name ?? '', placeholder: p.name });
@@ -2733,19 +2739,17 @@ function renderProjectsDialog() {
     inOthersBox.checked = Boolean(p.in_others);
     const hiddenBox = h('input', { type: 'checkbox' });
     hiddenBox.checked = Boolean(p.hidden);
-    let icon = icons.get(p.name);
-    let iconPicked = false;
+    let picked = null;
     const iconBtn = h('button', {
       type: 'button', class: 'nav-act icon-pick', 'aria-label': t('projectIcon'), title: t('projectIcon'), 'aria-expanded': 'false',
       onclick: () => toggleIcons(iconGrid.hidden),
-    }, svgIcon(`p-${icon}`, 'nav-i'));
+    }, projectIcon(p.icon));
     const iconGrid = h('div', { class: 'icon-grid', role: 'group', 'aria-label': t('projectIcon'), hidden: true },
       ...PROJECT_ICONS.map((name) => h('button', {
-        type: 'button', class: 'nav-act', 'aria-label': name, 'aria-pressed': String(name === icon), 'data-icon': name,
+        type: 'button', class: 'nav-act', 'aria-label': name, 'aria-pressed': String(name === p.icon), 'data-icon': name,
         onclick: () => {
-          icon = name;
-          iconPicked = true;
-          iconBtn.firstChild.firstChild.setAttribute('href', `#p-${name}`);
+          picked = name;
+          iconBtn.replaceChildren(projectIcon(name));
           for (const b of iconGrid.children) b.setAttribute('aria-pressed', String(b.dataset.icon === name));
           toggleIcons(false);
           iconBtn.focus();
@@ -2765,7 +2769,7 @@ function renderProjectsDialog() {
         display_name: nameInput.value.trim(),
         in_others: inOthersBox.checked,
         hidden: hiddenBox.checked,
-        ...(iconPicked ? { icon } : {}),
+        ...(picked ? { icon: picked } : {}),
       });
       if (reqEpoch !== sessionEpoch) return;
       if (r.status === 401) { handleUnauthorized(reqEpoch); return; }
@@ -3001,7 +3005,9 @@ $('theme-top').addEventListener('click', cycleTheme);
 $('logout-side').addEventListener('click', doLogout);
 $('logout-top').addEventListener('click', doLogout);
 $('manage-projects').addEventListener('click', openProjectsDialog);
-for (const id of ['shortcuts-side', 'logout-side']) {
+$('agents-side').addEventListener('click', () => selectView('agents'));
+$('activity-side').addEventListener('click', () => selectView('activity'));
+for (const id of ['agents-side', 'activity-side', 'shortcuts-side', 'logout-side']) {
   $(id).addEventListener('click', () => $('side-menu').hidePopover());
 }
 
@@ -3371,7 +3377,6 @@ wireModalDialog($('cmdk-dialog'), () => {
   if (cmdkTriggerEl?.isConnected) cmdkTriggerEl.focus({ preventScroll: true });
   cmdkTriggerEl = null;
 });
-$('cmdk-side').addEventListener('click', openCmdk);
 $('cmdk-top').addEventListener('click', openCmdk);
 $('cmdk-close').addEventListener('click', () => closeCmdk({ restoreFocus: true }));
 $('cmdk-input').addEventListener('input', () => {

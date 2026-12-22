@@ -69,6 +69,8 @@ SOFTWARE.
 ## Lucide icons (`lucide-static` 1.94.0)
 
 The sidebar and project icons in `public/index.html` are copied from Lucide.
+The drawings in `src/lucide-icons.json` come from the same project through
+`@iconify-json/lucide` 1.2.168.
 
 ISC License
 

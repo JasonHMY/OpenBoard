@@ -1,0 +1,3 @@
+- Changed: The desktop sidebar floats as a rounded panel with the same gap on every side. Its search box is gone; Cmd+K still opens search.
+- Changed: A project without a chosen icon shows one plain folder instead of an automatic icon.
+- Added: `board project sync-icons` copies the icons, colours and small pictures that T3 Code shows for projects of the same name.

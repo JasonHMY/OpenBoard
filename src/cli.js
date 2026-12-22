@@ -23,6 +23,8 @@ import {
   readLocalEnv, readServerService, stopLocalServer, systemdQuote,
 } from './local-server.js';
 import { probeLocalServerLock } from './local-lock.js';
+import { validProjectIcon } from './project-icons.js';
+import { matchT3Icons, readT3Icons, t3DatabasePath } from './t3-icons.js';
 import { runStdioMcpBridge } from './mcp-stdio.js';
 
 // The Node half of `board`. bin/board handles setup, uninstall and the environment check, then hands
@@ -203,6 +205,35 @@ async function action(s, id, name, input) {
   json(r.data);
   if (r.status === 200) return 0;
   return r.status === 429 || r.status >= 500 ? 2 : 1;
+}
+
+async function syncIcons(s, flags) {
+  const file = typeof flags['t3-db'] === 'string' ? flags['t3-db'] : t3DatabasePath();
+  if (!fs.existsSync(file)) throw new CliError(1, `T3 Code keeps no project database at ${file}`);
+  let found;
+  try {
+    found = readT3Icons(file);
+  } catch (err) {
+    throw new CliError(1, `Cannot read the project icons of this T3 Code version: ${err.message}`);
+  }
+  const { projects } = must(await admin(s, 'GET', '/admin/projects'), 'Listing projects');
+  const rows = matchT3Icons(projects, found);
+  for (const row of rows) {
+    if (row.tooLarge) out(`${row.project.name}: skipped, its picture is ${Math.ceil(row.tooLarge / 1024)} KB (16 KB at most)`);
+    else if (!validProjectIcon(row.icon)) out(`${row.project.name}: skipped, unknown icon ${row.icon.slice(0, 40)}`);
+  }
+  const icons = rows.filter((row) => validProjectIcon(row.icon)).map((row) => ({ name: row.project.name, icon: row.icon }));
+  if (!icons.length) {
+    out('No board project has the name of a T3 Code project with an icon.');
+    return 0;
+  }
+  const changed = [];
+  for (let i = 0; i < icons.length; i += 10) {
+    const r = await admin(s, 'POST', '/admin/projects/icons', { icons: icons.slice(i, i + 10) });
+    changed.push(...must(r, 'Saving the icons').changed);
+  }
+  out(changed.length ? `Icons updated: ${changed.join(', ')}` : 'Icons are up to date.');
+  return 0;
 }
 
 function fingerprint(token) {
@@ -1129,6 +1160,8 @@ Owner and setup:
   board init [--project NAME]           create the first project and print the owner login link
   board login-link                      print a fresh one-time owner login link
   board project add <name> | list
+  board project sync-icons [--t3-db FILE]
+                                        copy the project icons T3 Code shows on this computer to the board
   board agent add <id> (--kind <kind> | --preset claude-code|codex|cursor|gemini-cli|t3|openbot|generic)
                   [--channel pull|push-<name> --route JSON] [--label L] [--entry FILE]
                   [--projects a,b] [--actions x,y]
@@ -1333,7 +1366,8 @@ export async function main(argv, env = process.env) {
         else for (const p of r.projects) out(p.name);
         return 0;
       }
-      throw new CliError(2, 'usage: board project add <name> | board project list');
+      if (sub === 'sync-icons') return syncIcons(s, flags);
+      throw new CliError(2, 'usage: board project add <name> | board project list | board project sync-icons [--t3-db FILE]');
     }
     case 'agent': {
       if (sub === 'add') return agentAdd(s, rest[0], flags);
