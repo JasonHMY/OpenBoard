@@ -14,6 +14,19 @@ const FOUND = ['', 'public/', 'web/public/', 'app/', 'src/', 'src/app/', 'assets
   .flatMap((dir) => ['favicon.svg', 'favicon.ico', 'favicon.png', 'icon.svg', 'icon.png', 'icon.ico'].map((name) => dir + name))
   .filter((name) => !/^icon\./.test(name));
 
+// Skips the XML declaration, comments and doctype in one pass, then expects <svg.
+function startsAsSvg(text) {
+  let at = 0;
+  for (;;) {
+    while (at < text.length && !text[at].trim()) at += 1;
+    const end = text.startsWith('<!--', at) ? '-->' : /^<(?:\?|!doctype)/i.test(text.slice(at, at + 9)) ? '>' : null;
+    if (!end) return /^<svg[\s>]/i.test(text.slice(at, at + 5));
+    const to = text.indexOf(end, at + 2);
+    if (to < 0) return false;
+    at = to + end.length;
+  }
+}
+
 // What a picture of each type starts with, so nothing but a picture is ever sent.
 const STARTS = {
   png: (b) => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
@@ -21,7 +34,7 @@ const STARTS = {
   gif: (b) => /^GIF8[79]a$/.test(b.toString('latin1', 0, 6)),
   webp: (b) => b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP',
   'x-icon': (b) => b.subarray(0, 4).equals(Buffer.from([0, 0, 1, 0])),
-  'svg+xml': (b) => /^\uFEFF?\s*(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*|<!DOCTYPE[^>]*>\s*)*<svg[\s>]/i.test(b.toString('utf8')),
+  'svg+xml': (b) => startsAsSvg(b.toString('utf8')),
 };
 
 // The project's folder may be a repository someone else wrote: a link in it must not lead to a file outside.

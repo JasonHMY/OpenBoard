@@ -64,7 +64,9 @@ describe('Sidebar project list and project icons', () => {
     const home = tempDir('t3-home');
     const root = path.join(home, 'web');
     fs.mkdirSync(path.join(root, 'public'), { recursive: true });
-    fs.writeFileSync(path.join(root, 'public', 'favicon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+    fs.writeFileSync(path.join(root, 'public', 'favicon.svg'), '\uFEFF<?xml version="1.0"?>\n<!-- made by hand -->\n<!DOCTYPE svg>\n<svg xmlns="http://www.w3.org/2000/svg"/>');
+    fs.mkdirSync(path.join(home, 'slow'));
+    fs.writeFileSync(path.join(home, 'slow', 'favicon.svg'), '<!---->'.repeat(2300));
     fs.writeFileSync(path.join(home, 'big.png'), Buffer.alloc(17 * 1024));
     // a cloned repository whose icon is a link to a file outside it, and one that is no picture
     for (const name of ['linked', 'linked-svg', 'fake']) fs.mkdirSync(path.join(home, name));
@@ -85,7 +87,7 @@ describe('Sidebar project list and project icons', () => {
     row('Large', { favicon: 'big.png' });
     row('Odd', { icon: { name: 'no-such-icon' } });
     row('Old', { icon: { name: 'map' }, gone: '2026-01-02' });
-    for (const name of ['linked', 'linked-svg', 'fake']) row(name, { dir: path.join(home, name) });
+    for (const name of ['linked', 'linked-svg', 'fake', 'slow']) row(name, { dir: path.join(home, name) });
     row('Up', { dir: path.join(home, 'fake'), favicon: '../outside.svg' });
     row('Plain', { dir: path.join(home, 'plain') });
     db.close();
