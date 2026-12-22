@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { findChrome, openCdp } from './chrome.js';
 import { startBoard, tempDir } from './helpers.js';
+import { createDemoStore } from '../public/demo-data.js';
 
 const HOUR = 3600_000;
 // A time zone where it is about noon now, so "earlier today" and "yesterday" both exist whenever this runs.
@@ -23,7 +24,7 @@ async function board(t) {
   return { b, token, write, at, seen, owner: await b.owner() };
 }
 
-async function page(t, b, { width = 1280, height = 860, mobile = false } = {}) {
+async function page(t, b, { width = 1280, height = 860, mobile = false, fastPoll = false } = {}) {
   const cdp = await openCdp(findChrome(), tempDir('sections-chrome'));
   t.after(() => cdp.close());
   const errors = [];
@@ -31,6 +32,9 @@ async function page(t, b, { width = 1280, height = 860, mobile = false } = {}) {
   cdp.on('Runtime.exceptionThrown', (p) => errors.push(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text));
   await cdp.send('Page.enable');
   await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
+  if (fastPoll) {
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: 'const every = window.setInterval; window.setInterval = (run) => every(run, 200);' });
+  }
   const link = await b.admin('POST', '/admin/login-links', {});
   await cdp.send('Page.navigate', { url: link.data.url });
   const until = async (expr) => {
@@ -65,6 +69,31 @@ describe('Board sections, silent agents and phone cards', () => {
     assert.equal(data.replies.length, 1);
     await seen(3);
     assert.deepEqual(await stale(), { busy: true, ask: false, idle: false, later: false });
+  });
+
+  test('an unread reply counts only against the agent it was sent to', async (t) => {
+    const { b, token, write, owner } = await board(t);
+    const next = await b.addAgent('next', { label: 'Next Bot' });
+    await write('ask', 'you', { ask: 'Ship it?' });
+    const question = (await owner('GET', '/owner/state')).data.questions[0];
+    await owner('POST', '/owner/reply', { question_id: question.id_str, text: 'Yes' });
+    const base = (await b.act(token, 'read_card', { project: 'web', key: 'ask' })).data.card.write_base;
+    const taken = await b.act(next, 'write_card', { project: 'web', key: 'ask', base, title: 'Card ask', state: 'waiting' });
+    assert.equal(taken.status, 200, JSON.stringify(taken.data));
+    await b.pool.query('update agents set last_seen_at = $1', [ago(3)]);
+    const { holder, agent_stale: stale } = (await owner('GET', '/owner/state')).data.cards[0];
+    assert.deepEqual({ holder, stale }, { holder: 'next', stale: false });
+  });
+
+  test('the demo delivers a reply for the list and for its card alike', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const demo = createDemoStore({ latencyMs: 0 });
+    const q = (await demo.handle('/owner/state')).data.questions.find((x) => x.source === 'card_you');
+    await demo.handle('/owner/reply', { question_id: q.id_str, text: 'Yes', undo_window_ms: 5000 });
+    t.mock.timers.tick(3 * HOUR);
+    const { cards, answered } = (await demo.handle('/owner/state')).data;
+    const card = cards.find((c) => c.project === q.project && c.key === q.key);
+    assert.deepEqual([answered[0].receipt, card.state, card.agent_stale], ['delivered', 'waiting', false]);
   });
 
   const chrome = findChrome();
@@ -143,6 +172,46 @@ describe('Board sections, silent agents and phone cards', () => {
     assert.deepEqual(errors, []);
   });
 
+  test('a card that moved while the search was open is still shown, with the focus on it', { skip }, async (t) => {
+    const { b, token, write } = await board(t);
+    await write('a', 'doing');
+    await write('b', 'doing');
+    await write('c', 'queued');
+    const { evalJs, until, errors } = await page(t, b, { fastPoll: true });
+    await evalJs(`(() => {
+      document.querySelector('[data-section="queued"] h2 button').click();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, ctrlKey: true, bubbles: true }));
+      const box = document.querySelector('#cmdk-dialog input');
+      box.value = 'Card b';
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    const base = (await b.act(token, 'read_card', { project: 'web', key: 'b' })).data.card.write_base;
+    await write('b', 'queued', { base });
+    await until(`!document.querySelector('[data-card="web/b"]')`);
+    await evalJs(`document.querySelector('#cmdk-dialog .ds-cmd__item').click()`);
+    await until(`document.activeElement === document.querySelector('[data-section="queued"] .card.open[data-card="web/b"] .card-top')`);
+    assert.deepEqual(errors, []);
+  });
+
+  test('an answer on its way keeps its form locked when a section folds', { skip }, async (t) => {
+    const { b, write } = await board(t);
+    await write('ask', 'you', { ask: 'Ship it?', options: ['Yes', 'No'] });
+    await write('busy', 'doing');
+    const { evalJs, until, errors } = await page(t, b);
+    await evalJs(`(() => {
+      const send = window.fetch;
+      window.fetch = (url, init) => (String(url).endsWith('/owner/reply')
+        ? new Promise((go) => { window.release = () => go(send(url, init)); }) : send(url, init));
+      document.querySelector('[data-card="web/ask"] .opt-btn').click();
+      document.querySelector('[data-section="doing"] h2 button').click();
+    })()`);
+    const locked = await evalJs(`[...document.querySelectorAll('[data-card="web/ask"] .decision-box :is(button, textarea)')].map((el) => el.disabled)`);
+    assert.deepEqual(locked, [true, true, true, true]);
+    await evalJs(`window.release()`);
+    await until(`document.querySelector('[data-section="waiting"] [data-card="web/ask"]')`);
+    assert.deepEqual(errors, []);
+  });
+
   test('a silent agent shows since when, why that may be, and what it means for the card', { skip }, async (t) => {
     const { b, write, seen, owner } = await board(t);
     await write('busy', 'doing', { body: 'Halfway.' });
@@ -159,7 +228,7 @@ describe('Board sections, silent agents and phone cards', () => {
     const [chip, busy] = await says('busy');
     assert.match(chip, /^No contact since \d+ \w+,? \d\d:\d\d$/);
     assert.match(busy, /^Build Bot .*session may have ended.*asleep.*last thing it reported/);
-    assert.match((await says('ask'))[1], /^Build Bot has not picked up your reply.*asleep.*saved/);
+    assert.match((await says('ask'))[1], /^Build Bot has not picked up your reply.*session may have ended.*asleep.*saved/);
     await evalJs(`document.getElementById('lang-side').click()`);
     await until(`document.documentElement.lang.startsWith('zh')`);
     const zh = await says('ask');
@@ -169,6 +238,11 @@ describe('Board sections, silent agents and phone cards', () => {
     await evalJs(`document.getElementById('lang-side').click()`);
     await evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }))`);
     await until(`document.querySelector('[data-card="web/busy"] [data-agent-stale]').textContent === 'No contact yet'`);
+    // A relay speaks for an agent with a push channel, so the silence is the relay's.
+    const { status } = await b.admin('PUT', '/admin/agents/bot/route', { channel: 'push-webhook', route: { target: 'hook' } });
+    assert.equal(status, 200);
+    await evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }))`);
+    await until(`/relay.*may have stopped/.test(document.querySelector('[data-card="web/busy"] .agent-away').textContent)`);
     assert.deepEqual(errors, []);
   });
 

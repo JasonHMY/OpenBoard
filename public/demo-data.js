@@ -620,8 +620,15 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
 
       const nowMs = Date.now();
       const STALE_AGENT_MS = 2 * 60 * 60 * 1000;
+      const answered = db.answered.map((a) => {
+        const holdMs = a.hold_until ? Date.parse(a.hold_until) : NaN;
+        if (!a.acked_at && !a.reply_withdrawn_at && Number.isFinite(holdMs) && holdMs <= nowMs) {
+          return { ...a, fetched_at: a.hold_until, acked_at: a.hold_until, receipt: 'delivered' };
+        }
+        return a;
+      });
       const latestReplyByCard = new Map();
-      for (const a of db.answered) {
+      for (const a of answered) {
         if (a.source === 'card_you' && a.project && a.key && a.reply_id && !a.withdrawn_at) {
           const cid = `${a.project}/${a.key}`;
           if (!latestReplyByCard.has(cid)) latestReplyByCard.set(cid, a);
@@ -631,7 +638,8 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
         const ag = c.holder ? agById.get(c.holder) : null;
         const lastSeenMs = ag?.last_seen_at ? Date.parse(ag.last_seen_at) : NaN;
         const latestR = latestReplyByCard.get(`${c.project}/${c.key}`);
-        const replyUnread = c.state === 'waiting' && latestR && !latestR.fetched_at && !latestR.acked_at && !latestR.reply_withdrawn_at;
+        const replyUnread = c.state === 'waiting' && latestR && latestR.agent_id === c.holder
+          && !latestR.fetched_at && !latestR.acked_at && !latestR.reply_withdrawn_at;
         const agentStale = Boolean(
           c.state !== 'done' && ag && (
             ag.revoked_at ||
@@ -664,13 +672,6 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
         }
         return { ...c, agent_stale: agentStale, reply_issue: replyIssue, pending_undo: pendingUndo };
       });
-      const mappedAnswered = db.answered.slice(0, 50).map((a) => {
-        const holdMs = a.hold_until ? Date.parse(a.hold_until) : NaN;
-        if (!a.acked_at && !a.reply_withdrawn_at && Number.isFinite(holdMs) && holdMs <= nowMs) {
-          return { ...a, fetched_at: a.hold_until, acked_at: a.hold_until, receipt: 'delivered' };
-        }
-        return a;
-      });
 
       return {
         status: 200,
@@ -682,7 +683,7 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
           projects: structuredClone(sortedProjects()),
           cards: structuredClone(mappedCards),
           questions: structuredClone(sortedQuestions),
-          answered: structuredClone(mappedAnswered),
+          answered: structuredClone(answered.slice(0, 50)),
           open_tasks: structuredClone(openTasks),
           open_tasks_total: db.open_tasks.length,
           has_more_open_tasks: hasMoreOpenTasks,

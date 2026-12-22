@@ -1646,6 +1646,10 @@ function renderDecisionBox(c, q, cardEl) {
     },
   }, textarea, sendBtn, statusEl);
   box.append(form);
+  // An answer on its way keeps the form locked when the board is drawn again.
+  if (pendingReplies.get(qKey)?.state === 'sending') {
+    for (const el of box.querySelectorAll('button, textarea')) el.disabled = true;
+  }
   return box;
 }
 
@@ -1878,8 +1882,10 @@ function populateCardBody(entry, c, { isYou, q }) {
   if (activeIsSameReply) return;
 
   const nodes = [];
-  if (c.agent_stale && !holderOf(c)?.revoked_at) {
-    nodes.push(h('p', { class: 'agent-away', text: fill(c.state === 'waiting' ? 'awayReply' : 'awayWork', { agent: agentName(c.holder) }) }));
+  const holder = holderOf(c);
+  if (c.agent_stale && !holder?.revoked_at) {
+    const why = t(holder?.channel?.startsWith('push-') ? 'awayRelay' : 'awaySession');
+    nodes.push(h('p', { class: 'agent-away', text: fill(c.state === 'waiting' ? 'awayReply' : 'awayWork', { agent: agentName(c.holder), why }) }));
   }
   if (c.body) nodes.push(renderRichBody(c.body, c.updated_at, cardId(c), isYou && Boolean(q)));
   if (c.steps?.length) nodes.push(renderStepsBox(c.steps));
@@ -3305,13 +3311,16 @@ function buildCmdkItems(query) {
         run: () => {
           ui.view = 'board';
           ui.project = visible.some((p) => p.name === c.project) ? c.project : ALL_PROJECT;
-          ui.folds[sectionFinder(d)(c)] = true;
-          ui.collapsedYou.delete(cardId(c));
-          ui.openCards.add(cardId(c));
+          const id = cardId(c), latest = getDisplayData();   // the card may have moved while the search was open
+          ui.folds[sectionFinder(latest)(latest.cards.find((x) => cardId(x) === id) ?? c)] = true;
+          ui.collapsedYou.delete(id);
+          ui.openCards.add(id);
           remember('wb-tab', 'board');
           remember('wb-project', ui.project);
           render({ animateFlip: false });
-          document.querySelector(`[data-card="${CSS.escape(cardId(c))}"]`)?.scrollIntoView?.({ block: 'nearest' });
+          const el = document.querySelector(`[data-card="${CSS.escape(id)}"]`);
+          el?.scrollIntoView({ block: 'nearest' });
+          el?.querySelector('.card-top').focus({ preventScroll: true });
         },
       });
     }
