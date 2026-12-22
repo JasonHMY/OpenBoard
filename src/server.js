@@ -17,10 +17,11 @@ import { handleMcpMessage, parseError } from './mcp.js';
 import {
   consumeInvite, consumeLoginLink, createInvite, endAllSessions, endSession, mintLoginLink, sessionValid,
 } from './owner-tokens.js';
+import { iconFile, validProjectIcon } from './project-icons.js';
 import { RateLimiter } from './ratelimit.js';
 import { containsBoardSecret, createRedactor, sameSecret } from './secrets.js';
 
-// Mirrors the "p-*" symbols in public/index.html.
+// The icons an owner can pick on the page: the "p-*" symbols in public/index.html.
 const PROJECT_ICONS = new Set([
   'server', 'globe', 'terminal', 'file-text', 'smartphone', 'cloud',
   'database', 'palette', 'layers', 'package', 'book-open', 'chart-line',
@@ -206,6 +207,17 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       });
       if (matches) return res.end();
       return res.end(f.body);
+    }
+    if (req.method === 'GET' && p.startsWith('/project-icons/') && p.endsWith('.svg')) {
+      const body = iconFile(p.slice('/project-icons/'.length, -'.svg'.length));
+      if (!body) return send(res, 404, { error: 'not_found' });
+      res.writeHead(200, {
+        ...SECURITY_HEADERS, ...hstsHeaders,
+        'content-type': 'image/svg+xml; charset=utf-8',
+        'content-security-policy': pageCsp,
+        'cache-control': 'public, max-age=86400',
+      });
+      return res.end(body);
     }
     if (p === '/mcp') return mcp(req, res);
     if (p.startsWith('/api/v1/')) return agentApi(req, res, p.slice('/api/v1/'.length));
@@ -1583,6 +1595,25 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
           return r.rows.length > 0;
         });
         return send(res, created ? 201 : 200, { name, created });
+      }
+      case 'POST projects/icons': {
+        const { icons } = await readJson(req);
+        if (!Array.isArray(icons) || !icons.length || icons.length > 100 ||
+            !icons.every((row) => typeof row?.name === 'string' && validProjectIcon(row.icon))) {
+          return send(res, 400, { error: 'invalid_input', message: 'icons must list 1-100 projects, each with a name and a known icon' });
+        }
+        const changed = await tx(pool, async (c) => {
+          const names = [];
+          for (const { name, icon } of icons) {
+            const r = await c.query(
+              'update projects set icon = $2 where name = $1 and (icon is null or icon <> $2) returning name', [name, icon],
+            );
+            names.push(...r.rows.map((row) => row.name));
+          }
+          if (names.length) await audit(c, { actor: 'admin', action: 'project.icons', detail: { projects: names } });
+          return names;
+        });
+        return send(res, 200, { ok: true, changed });
       }
       case 'POST login-links':
         await readJson(req);

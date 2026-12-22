@@ -160,6 +160,8 @@ Run the installer from the target project or specify a file with `--entry`. Pres
 
 T3 Code (`--preset t3`) uses `./AGENTS.md`. OpenBot (`--preset openbot`) gets standalone instructions. Both pull by default. Supply your own delivery command for `push-t3` or `push-openbot`.
 
+If you use T3 Code, `board project sync-icons` gives projects of the same name the icon, colour or small picture (16 KB at most) they have there. Run it again after you change one.
+
 </details>
 
 Pass `--with-hook` (and optionally `--hook-config <settings.json|config.toml>`) to `agent add` or `join` for a lightweight turn-end reply reminder hook. See [docs/channels.md](docs/channels.md) for host push relay setup.
