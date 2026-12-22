@@ -1088,53 +1088,29 @@ function projectCounts(projectName, d = getDisplayData(), attention = null) {
   return { you, look, stop, doing, queued, waiting, todo };
 }
 
-function renderStackBar(counts) {
-  const segs = [
-    ['b-you', counts.you],
-    ['b-stop', counts.stop],
-    ['b-look', counts.look],
-    ['b-doing', counts.doing],
-    ['b-queued', counts.queued],
-    ['b-waiting', counts.waiting],
-    ['b-todo', counts.todo],
-  ].filter(([, n]) => n > 0);
-  if (!segs.length) return null;
-  const bar = h('span', { class: 'pj-stack', 'aria-hidden': 'true' });
-  for (const [cls, n] of segs) {
-    const seg = h('i', { class: cls });
-    seg.style.flexGrow = String(n);
-    bar.append(seg);
-  }
-  return bar;
-}
-
-function syncBadgesInPlace(wrap, counts, { useFlow = false } = {}) {
-  const desired = [];
-  if (counts.you) desired.push(['you', 'pill pill-you', counts.you]);
-  if (counts.look) desired.push(['look', 'pill pill-look', counts.look]);
-  if (counts.stop) desired.push(['stop', 'pill pill-stop', counts.stop]);
-  if (!counts.you && !counts.look && !counts.stop && counts.doing) {
-    desired.push(['doing', 'pill pill-doing', counts.doing]);
-  }
-  const existing = new Map([...wrap.children].map((el) => [el.dataset.pillKey, el]));
-  const nodes = desired.map(([key, cls, num]) => {
-    let pill = existing.get(key);
-    if (!pill) {
-      pill = h('span', { class: cls, 'data-pill-key': key });
-    } else {
-      pill.className = cls;
-    }
-    if (useFlow) setFlowCount(pill, num);
-    else pill.textContent = String(num);
-    return pill;
-  });
-  wrap.replaceChildren(...nodes);
-}
-
 function renderBadges(counts) {
-  const wrap = h('span', { class: 'pj-badges' });
-  syncBadgesInPlace(wrap, counts, { useFlow: false });
-  return wrap;
+  const pills = [['you', counts.you], ['look', counts.look], ['stop', counts.stop]].filter(([, n]) => n);
+  if (!pills.length && counts.doing) pills.push(['doing', counts.doing]);
+  return h('span', { class: 'pj-badges' }, ...pills.map(([key, n]) => h('span', { class: `pill pill-${key}`, text: String(n) })));
+}
+
+// Project icons are the "p-*" symbols in index.html. A project without a chosen icon gets a free one
+// derived from its name, so no two projects share an icon until every icon is taken.
+const PROJECT_ICONS = [...document.querySelectorAll('symbol[id^="p-"]')].map((el) => el.id.slice(2));
+
+function projectIcons(projects) {
+  const icons = new Map(projects.filter((p) => PROJECT_ICONS.includes(p.icon)).map((p) => [p.name, p.icon]));
+  const used = new Set(icons.values());
+  const rest = projects.filter((p) => !icons.has(p.name))
+    .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || a.name.localeCompare(b.name));
+  for (const p of rest) {
+    let i = [...p.name].reduce((sum, ch) => (sum * 31 + ch.charCodeAt(0)) % 9973, 7);
+    for (let n = 0; n < PROJECT_ICONS.length && used.has(PROJECT_ICONS[i % PROJECT_ICONS.length]); n += 1) i += 1;
+    const icon = PROJECT_ICONS[i % PROJECT_ICONS.length];
+    used.add(icon);
+    icons.set(p.name, icon);
+  }
+  return icons;
 }
 
 function selectProject(proj) {
@@ -1157,44 +1133,35 @@ function selectView(view) {
 const sideNavRegistry = new Map();
 let sideGlideHandle = null;
 
-function ensureSideProjectBtn(navKey, label, counts, isActive, onClick) {
+function ensureSideRow(navKey, { icon, label, count, tone, isActive, onClick }) {
   let rec = sideNavRegistry.get(navKey);
   if (!rec) {
-    const nameEl = h('span', { class: 'pj-name' });
-    const badgesEl = h('span', { class: 'pj-badges' });
-    const btn = h('button', { type: 'button', class: 'pj', 'data-nav-key': navKey }, nameEl, badgesEl);
-    rec = { btn, nameEl, badgesEl, stackEl: null, onClick };
+    const iconEl = svgIcon(icon, 'nav-i');
+    const nameEl = h('span', { class: 'nav-l' });
+    const countEl = h('span');
+    const btn = h('button', { type: 'button', class: 'nav-row', 'data-nav-key': navKey }, iconEl, nameEl, countEl);
+    rec = { btn, iconEl, nameEl, countEl };
     btn.addEventListener('click', () => rec.onClick());
     sideNavRegistry.set(navKey, rec);
   }
   rec.onClick = onClick;
+  rec.iconEl.firstChild.setAttribute('href', `#${icon}`);
   rec.nameEl.textContent = label;
+  if (ui.sideFolded) rec.btn.title = label;
+  else rec.btn.removeAttribute('title');
   rec.btn.setAttribute('aria-current', isActive ? 'page' : 'false');
-  syncBadgesInPlace(rec.badgesEl, counts, { useFlow: true });
-  const nextStack = renderStackBar(counts);
-  if (rec.stackEl) rec.stackEl.remove();
-  rec.stackEl = nextStack;
-  if (nextStack) rec.btn.append(nextStack);
+  rec.countEl.className = tone ? `pill pill-${tone}` : 'nav-n';
+  rec.countEl.hidden = !count;
+  if (count) setFlowCount(rec.countEl, count);
   return rec.btn;
 }
 
-function ensureSideViewBtn(navKey, label, count, pillCls, isActive, onClick) {
-  let rec = sideNavRegistry.get(navKey);
-  if (!rec) {
-    const nameEl = h('span', { class: 'pj-name' });
-    const pillEl = h('span', { class: pillCls });
-    const btn = h('button', { type: 'button', class: 'pj', 'data-nav-key': navKey }, nameEl, pillEl);
-    rec = { btn, nameEl, pillEl, onClick };
-    btn.addEventListener('click', () => rec.onClick());
-    sideNavRegistry.set(navKey, rec);
-  }
-  rec.onClick = onClick;
-  rec.nameEl.textContent = label;
-  rec.btn.setAttribute('aria-current', isActive ? 'page' : 'false');
-  rec.pillEl.className = pillCls;
-  rec.pillEl.hidden = !count;
-  if (count) setFlowCount(rec.pillEl, count);
-  return rec.btn;
+// One number per project, only when something needs the owner. Colour names the most urgent reason.
+function attentionBadge(counts) {
+  return {
+    count: counts.you + counts.stop + counts.look,
+    tone: counts.you ? 'you' : counts.stop ? 'stop' : 'look',
+  };
 }
 
 function syncSideGlide() {
@@ -1202,12 +1169,12 @@ function syncSideGlide() {
   const layerEl = $('side-glide');
   if (!scrollEl || !layerEl) return;
   const signedIn = Boolean(ui.data);
-  if (!signedIn || ui.sideFolded || $('side').hidden) {
+  if (!signedIn || $('side').hidden) {
     scrollEl.dataset.glideActive = 'false';
     sideGlideHandle = glide(layerEl, null);
     return;
   }
-  const activeBtn = scrollEl.querySelector('.pj[aria-current="page"]');
+  const activeBtn = scrollEl.querySelector('.nav-row[aria-current="page"]');
   if (!activeBtn || activeBtn.offsetParent === null) {
     scrollEl.dataset.glideActive = 'false';
     sideGlideHandle = glide(layerEl, null);
@@ -1237,14 +1204,22 @@ function renderChrome() {
   $('demo-badge-side').hidden = !IS_DEMO;
   $('demo-badge-mobile').textContent = t('demoBadge');
   $('demo-badge-mobile').hidden = !IS_DEMO;
-  $('theme-side').textContent = themeLabel();
+  const [themeName, themeValue] = $('theme-side').children;
+  themeName.textContent = t('appearance');
+  themeValue.textContent = themeLabel();
   $('theme-top').textContent = themeLabel();
-  $('lang-side').textContent = t('language');
+  const [langName, langValue] = $('lang-side').children;
+  langName.textContent = t('languageLabel');
+  langValue.textContent = t('language');
+  $('shortcuts-side').firstElementChild.textContent = t('shortcutsTitle');
   $('lang-top').textContent = t('language');
   $('logout-side').textContent = IS_DEMO ? t('demoReset') : t('logout');
   $('logout-top').textContent = IS_DEMO ? t('demoReset') : t('logout');
-  $('manage-projects').textContent = t('manageProjects');
-  $('cmdk-side').textContent = t('cmdkBtn');
+  $('manage-projects').setAttribute('aria-label', t('manageProjects'));
+  $('manage-projects').title = t('manageProjects');
+  $('side-projects-label').textContent = t('projectsHeading');
+  $('side-settings-label').textContent = t('settings');
+  $('cmdk-side-label').textContent = t('search');
   $('top-more').setAttribute('aria-label', t('moreMenu'));
   $('shortcuts-top').textContent = t('shortcutsTitle');
   $('update-message').textContent = t('newVersionAvailable');
@@ -1277,14 +1252,16 @@ function renderChrome() {
   if (!hasVisibleProjects) forceCloseComposer(false);
   else if (composerOpen) syncComposerControls();
 
-  $('side-fold').setAttribute('aria-label', t('collapseSidebar'));
-  $('side-fold').setAttribute('title', t('collapseSidebar'));
-  $('side-fold').replaceChildren(svgIcon('i-chev'));
-  $('side-rail').setAttribute('aria-label', t('expandSidebar'));
-  $('side-rail').setAttribute('title', t('expandSidebar'));
-  $('side-rail').replaceChildren(svgIcon('i-chev'));
+  const foldLabel = t(ui.sideFolded ? 'expandSidebar' : 'collapseSidebar');
+  $('side-fold').setAttribute('aria-label', foldLabel);
+  $('side-fold').setAttribute('aria-expanded', String(!ui.sideFolded));
+  $('side-fold').title = foldLabel;
+  if (!$('side-fold').firstChild) $('side-fold').append(svgIcon('i-panel', 'nav-i'));
+  $('cmdk-side').title = ui.sideFolded ? t('search') : '';
+  $('side-settings').title = ui.sideFolded ? t('settings') : '';
 
   if (!signedIn) {
+    if ($('side-menu').matches(':popover-open')) $('side-menu').hidePopover();
     $('view-title').textContent = t('title');
     syncSideGlide();
     return;
@@ -1306,85 +1283,72 @@ function renderChrome() {
 
   const liveNavKeys = new Set();
 
-  // Keyed desktop project list
-  const plist = $('plist');
-  const mainNodes = [];
-  liveNavKeys.add(`proj:${ALL_PROJECT}`);
-  mainNodes.push(ensureSideProjectBtn(
-    `proj:${ALL_PROJECT}`,
-    t('allFocus'),
-    allCounts,
-    ui.view === 'board' && ui.project === ALL_PROJECT,
-    () => selectProject(ALL_PROJECT),
-  ));
-  for (const p of mainProjects) {
-    const key = `proj:${p.name}`;
+  // Views first, then projects. Rows are keyed so focus, the glide and counters survive a refresh.
+  const sideRow = (key, row) => {
     liveNavKeys.add(key);
-    mainNodes.push(ensureSideProjectBtn(
-      key,
-      p.display_name || p.name,
-      projectCounts(p.name, d),
-      ui.view === 'board' && ui.project === p.name,
-      () => selectProject(p.name),
-    ));
-  }
-  syncChildList(plist, mainNodes);
+    return ensureSideRow(key, row);
+  };
+  const inboxCount = d.questions.length + (d.open_tasks_total ?? ui.openTasks.length);
+  const views = [
+    ['questions', t('tabQuestions'), inboxCount, 'i-inbox'],
+    ['agents', t('tabAgents'), d.agents.filter((a) => !a.revoked_at).length, 'i-agents'],
+    ['activity', t('tabActivity'), 0, 'i-activity'],
+  ];
+  syncChildList($('vlist'), [
+    sideRow(`proj:${ALL_PROJECT}`, {
+      icon: 'i-focus',
+      label: t('allFocus'),
+      ...attentionBadge(allCounts),
+      isActive: ui.view === 'board' && ui.project === ALL_PROJECT,
+      onClick: () => selectProject(ALL_PROJECT),
+    }),
+    ...views.map(([id, label, count, icon]) => sideRow(`view:${id}`, {
+      icon, label, count, isActive: ui.view === id, onClick: () => selectView(id),
+    })),
+  ]);
 
-  // Collapsible Others group (keyed rows inside)
+  const icons = projectIcons(d.projects);
+  const projectRow = (p) => sideRow(`proj:${p.name}`, {
+    icon: `p-${icons.get(p.name)}`,
+    label: p.display_name || p.name,
+    ...attentionBadge(projectCounts(p.name, d)),
+    isActive: ui.view === 'board' && ui.project === p.name,
+    onClick: () => selectProject(p.name),
+  });
+  syncChildList($('plist'), mainProjects.map(projectRow));
+
+  // Collapsible Others group. While closed, its row carries the attention of the projects inside.
   const pothers = $('pothers');
   if (otherProjects.length) {
-    let toggle = pothers.querySelector(':scope > .pothers-btn');
-    let list = pothers.querySelector(':scope > .pothers-list');
-    if (!toggle || !list) {
-      toggle = h('button', {
+    let list = pothers.querySelector(':scope > .nav-list');
+    if (!list) {
+      list = h('div', { class: 'nav-list', id: 'pothers-list' });
+      pothers.replaceChildren(h('button', {
         type: 'button',
-        class: 'pothers-btn',
+        class: 'nav-row pothers-btn',
         'data-ds-instant': true,
+        'aria-controls': 'pothers-list',
         onclick: () => { ui.othersOpen = !ui.othersOpen; renderChrome(); },
-      }, svgIcon('i-chev'), h('span', { class: 'pothers-label' }));
-      list = h('div', { class: 'pothers-list' });
-      pothers.replaceChildren(toggle, list);
+      }, svgIcon('i-chev', 'nav-i'), h('span', { class: 'nav-l' }), h('span')), list);
     }
-    toggle.setAttribute('aria-expanded', ui.othersOpen ? 'true' : 'false');
-    const lbl = toggle.querySelector('.pothers-label');
-    if (lbl) lbl.textContent = `${t('othersGroup')} (${otherProjects.length})`;
+    const [toggle] = pothers.children;
+    const [, label, badge] = toggle.children;
+    const sum = { you: 0, stop: 0, look: 0 };
+    for (const p of otherProjects) {
+      const c = projectCounts(p.name, d);
+      for (const k of Object.keys(sum)) sum[k] += c[k];
+    }
+    const { count, tone } = attentionBadge(sum);
+    toggle.setAttribute('aria-expanded', String(ui.othersOpen));
+    label.textContent = t('othersGroup');
+    badge.className = `pill pill-${tone}`;
+    badge.textContent = String(count);
+    badge.hidden = ui.othersOpen || !count;
     list.hidden = !ui.othersOpen;
-    const otherNodes = otherProjects.map((p) => {
-      const key = `proj:${p.name}`;
-      liveNavKeys.add(key);
-      return ensureSideProjectBtn(
-        key,
-        p.display_name || p.name,
-        projectCounts(p.name, d),
-        ui.view === 'board' && ui.project === p.name,
-        () => selectProject(p.name),
-      );
-    });
-    syncChildList(list, otherNodes);
+    syncChildList(list, otherProjects.map(projectRow));
   } else {
     pothers.replaceChildren();
   }
-
-  // Secondary views
-  const inboxCount = d.questions.length + (d.open_tasks_total ?? ui.openTasks.length);
-  const views = [
-    ['questions', t('tabQuestions'), inboxCount],
-    ['agents', t('tabAgents'), d.agents.filter((a) => !a.revoked_at).length],
-    ['activity', t('tabActivity'), 0],
-  ];
-  const viewNodes = views.map(([id, label, count]) => {
-    const key = `view:${id}`;
-    liveNavKeys.add(key);
-    return ensureSideViewBtn(
-      key,
-      label,
-      count,
-      id === 'questions' ? 'pill pill-you' : 'pill pill-muted',
-      ui.view === id,
-      () => selectView(id),
-    );
-  });
-  syncChildList($('vlist'), viewNodes);
 
   for (const key of [...sideNavRegistry.keys()]) {
     if (!liveNavKeys.has(key)) sideNavRegistry.delete(key);
@@ -2761,6 +2725,7 @@ function renderProjectsDialog() {
   $('projects-err').textContent = '';
 
   const projects = d.projects;
+  const icons = projectIcons(projects);
   const list = $('projects-list');
   list.replaceChildren(...projects.map((p, idx) => {
     const nameInput = h('input', { type: 'text', maxlength: 80, value: p.display_name ?? '', placeholder: p.name });
@@ -2768,6 +2733,28 @@ function renderProjectsDialog() {
     inOthersBox.checked = Boolean(p.in_others);
     const hiddenBox = h('input', { type: 'checkbox' });
     hiddenBox.checked = Boolean(p.hidden);
+    let icon = icons.get(p.name);
+    let iconPicked = false;
+    const iconBtn = h('button', {
+      type: 'button', class: 'nav-act icon-pick', 'aria-label': t('projectIcon'), title: t('projectIcon'), 'aria-expanded': 'false',
+      onclick: () => toggleIcons(iconGrid.hidden),
+    }, svgIcon(`p-${icon}`, 'nav-i'));
+    const iconGrid = h('div', { class: 'icon-grid', role: 'group', 'aria-label': t('projectIcon'), hidden: true },
+      ...PROJECT_ICONS.map((name) => h('button', {
+        type: 'button', class: 'nav-act', 'aria-label': name, 'aria-pressed': String(name === icon), 'data-icon': name,
+        onclick: () => {
+          icon = name;
+          iconPicked = true;
+          iconBtn.firstChild.firstChild.setAttribute('href', `#p-${name}`);
+          for (const b of iconGrid.children) b.setAttribute('aria-pressed', String(b.dataset.icon === name));
+          toggleIcons(false);
+          iconBtn.focus();
+        },
+      }, svgIcon(`p-${name}`, 'nav-i'))));
+    const toggleIcons = (open) => {
+      iconGrid.hidden = !open;
+      iconBtn.setAttribute('aria-expanded', String(open));
+    };
 
     const saveRow = async () => {
       const reqEpoch = sessionEpoch;
@@ -2778,6 +2765,7 @@ function renderProjectsDialog() {
         display_name: nameInput.value.trim(),
         in_others: inOthersBox.checked,
         hidden: hiddenBox.checked,
+        ...(iconPicked ? { icon } : {}),
       });
       if (reqEpoch !== sessionEpoch) return;
       if (r.status === 401) { handleUnauthorized(reqEpoch); return; }
@@ -2811,8 +2799,10 @@ function renderProjectsDialog() {
 
     return h('div', { class: 'proj-edit-row' },
       h('div', { class: 'proj-edit-top' },
+        iconBtn,
         h('span', { class: 'proj-slug', text: p.name }),
         nameInput),
+      iconGrid,
       h('div', { class: 'proj-edit-controls' },
         h('label', {}, inOthersBox, h('span', { text: t('inOthers') })),
         h('label', {}, hiddenBox, h('span', { text: t('hidden') })),
@@ -3011,6 +3001,9 @@ $('theme-top').addEventListener('click', cycleTheme);
 $('logout-side').addEventListener('click', doLogout);
 $('logout-top').addEventListener('click', doLogout);
 $('manage-projects').addEventListener('click', openProjectsDialog);
+for (const id of ['shortcuts-side', 'logout-side']) {
+  $(id).addEventListener('click', () => $('side-menu').hidePopover());
+}
 
 // Task Composer ("New task" / POST /owner/task) powered by single-surface ds.morphTray.
 // Explicit recipient state machine so background refreshes never silently substitute a disappeared agent.
@@ -3444,7 +3437,6 @@ $('shortcuts-side').addEventListener('click', openShortcuts);
 $('shortcuts-close').addEventListener('click', closeShortcuts);
 
 $('side-fold').addEventListener('click', toggleSidebar);
-$('side-rail').addEventListener('click', toggleSidebar);
 $('pv-close').addEventListener('click', () => closePreview({ restoreFocus: true }));
 
 document.addEventListener('keydown', (ev) => {

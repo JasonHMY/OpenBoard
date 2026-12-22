@@ -99,10 +99,10 @@ function buildInitialState() {
     tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
     preview_origins: [],
     projects: [
-      { name: 'api-server', display_name: 'API Server', sort_order: 10, in_others: false, hidden: false, created_at: isoOffset(4200) },
-      { name: 'web-app', display_name: 'Web App', sort_order: 20, in_others: false, hidden: false, created_at: isoOffset(4100) },
-      { name: 'cli-tools', display_name: 'CLI Tools', sort_order: 30, in_others: false, hidden: false, created_at: isoOffset(3900) },
-      { name: 'infra-ops', display_name: 'Infra Ops', sort_order: 40, in_others: true, hidden: false, created_at: isoOffset(3800) },
+      { name: 'api-server', display_name: 'API Server', sort_order: 10, in_others: false, hidden: false, icon: 'server', created_at: isoOffset(4200) },
+      { name: 'web-app', display_name: 'Web App', sort_order: 20, in_others: false, hidden: false, icon: 'globe', created_at: isoOffset(4100) },
+      { name: 'cli-tools', display_name: 'CLI Tools', sort_order: 30, in_others: false, hidden: false, icon: 'terminal', created_at: isoOffset(3900) },
+      { name: 'infra-ops', display_name: 'Infra Ops', sort_order: 40, in_others: true, hidden: false, icon: 'cloud', created_at: isoOffset(3800) },
     ],
     agents: [
       {
@@ -487,6 +487,19 @@ function parseDisplayName(raw) {
     return { ok: false, status: 422, data: { error: 'credential_blocked', message: 'display_name contains a board secret' } };
   }
   return { ok: true, value: trimmed };
+}
+
+// Mirrors the "p-*" symbols in public/index.html.
+const PROJECT_ICONS = new Set([
+  'server', 'globe', 'terminal', 'file-text', 'smartphone', 'cloud',
+  'database', 'palette', 'layers', 'package', 'book-open', 'chart-line',
+  'shopping-cart', 'camera', 'music', 'heart', 'rocket', 'flask-conical',
+  'wrench', 'lightbulb', 'message-circle', 'map', 'graduation-cap', 'pencil',
+]);
+
+function parseIcon(raw) {
+  if (raw === null || PROJECT_ICONS.has(raw)) return { ok: true, value: raw };
+  return { ok: false, status: 400, data: { error: 'invalid_input', message: 'icon must be a known icon name or null' } };
 }
 
 function parseSortOrder(raw) {
@@ -1436,6 +1449,12 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
           if (!parsed.ok) return { status: parsed.status, data: parsed.data };
           hidden = parsed.value;
         }
+        let icon = null;
+        if (Object.hasOwn(body, 'icon')) {
+          const parsed = parseIcon(body.icon);
+          if (!parsed.ok) return { status: parsed.status, data: parsed.data };
+          icon = parsed.value;
+        }
         const existing = db.projects.find((x) => x.name === name);
         if (existing) {
           return { status: 200, data: { ok: true, created: false, project: structuredClone(existing) } };
@@ -1446,6 +1465,7 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
           sort_order: sortOrder,
           in_others: inOthers,
           hidden,
+          icon,
           created_at: new Date().toISOString(),
         };
         db.projects.push(created);
@@ -1454,6 +1474,7 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
           sort_order: sortOrder,
           in_others: inOthers,
           hidden,
+          icon,
         });
         return { status: 201, data: { ok: true, created: true, project: structuredClone(created) } };
       }
@@ -1484,8 +1505,13 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
           if (!parsed.ok) return { status: parsed.status, data: parsed.data };
           patch.hidden = parsed.value;
         }
+        if (Object.hasOwn(body, 'icon')) {
+          const parsed = parseIcon(body.icon);
+          if (!parsed.ok) return { status: parsed.status, data: parsed.data };
+          patch.icon = parsed.value;
+        }
         if (!Object.keys(patch).length) {
-          return { status: 400, data: { error: 'invalid_input', message: 'Provide display_name, sort_order, in_others, or hidden to update' } };
+          return { status: 400, data: { error: 'invalid_input', message: 'Provide display_name, sort_order, in_others, hidden, or icon to update' } };
         }
         const proj = db.projects.find((x) => x.name === name);
         if (!proj) return { status: 404, data: { error: 'not_found', message: `No project ${name}` } };
