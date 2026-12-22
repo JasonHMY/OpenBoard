@@ -138,7 +138,7 @@ function buildInitialState() {
         kind: 'gemini-cli',
         channel: 'pull',
         permissions: { v: 1, projects: ['cli-tools', 'infra-ops'], actions: ['read_card', 'write_card', 'ask_owner', 'fetch_replies', 'ack_replies'] },
-        last_seen_at: isoOffset(5),
+        last_seen_at: isoOffset(200),
         revoked_at: null,
       },
       {
@@ -288,7 +288,7 @@ function buildInitialState() {
         key: 'sqlite-vacuum',
         title: 'Add WAL checkpoint verification on local uninstall',
         state: 'doing',
-        holder: 'codex-worker',
+        holder: 'gemini-cli',
         version: 2,
         body: '```sh\n./bin/board doctor --json\n```',
         ask: null,
@@ -304,8 +304,8 @@ function buildInitialState() {
         answered_at: null,
         last_answer: null,
         preview_url: null,
-        updated_at: isoOffset(31),
-        updated_by: 'agent:codex-worker',
+        updated_at: isoOffset(200),
+        updated_by: 'agent:gemini-cli',
       },
       {
         project: 'cli-tools',
@@ -325,7 +325,7 @@ function buildInitialState() {
         answered_at: null,
         last_answer: null,
         preview_url: null,
-        updated_at: isoOffset(44),
+        updated_at: isoOffset(210),
         updated_by: 'agent:gemini-cli',
       },
       {
@@ -363,11 +363,11 @@ function buildInitialState() {
         steps: null,
         due_at: null,
         look: false,
-        seen_at: isoOffset(180),
+        seen_at: isoOffset(30),
         answered_at: null,
         last_answer: null,
         preview_url: null,
-        updated_at: isoOffset(190),
+        updated_at: isoOffset(35),
         updated_by: 'agent:claude-code',
       },
       {
@@ -630,12 +630,16 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
       const mappedCards = sortedCards.map((c) => {
         const ag = c.holder ? agById.get(c.holder) : null;
         const lastSeenMs = ag?.last_seen_at ? Date.parse(ag.last_seen_at) : NaN;
+        const latestR = latestReplyByCard.get(`${c.project}/${c.key}`);
+        const replyUnread = c.state === 'waiting' && latestR && !latestR.fetched_at && !latestR.acked_at && !latestR.reply_withdrawn_at;
         const agentStale = Boolean(
-          c.state !== 'done' && ag && (ag.revoked_at || (c.state === 'doing' && (!Number.isFinite(lastSeenMs) || (nowMs - lastSeenMs) > STALE_AGENT_MS))),
+          c.state !== 'done' && ag && (
+            ag.revoked_at ||
+            ((c.state === 'doing' || replyUnread) && (!Number.isFinite(lastSeenMs) || (nowMs - lastSeenMs) > STALE_AGENT_MS))
+          ),
         );
         let replyIssue = null;
         let pendingUndo = null;
-        const latestR = latestReplyByCard.get(`${c.project}/${c.key}`);
         if (c.state === 'waiting' && latestR) {
           const holdMs = latestR.hold_until ? Date.parse(latestR.hold_until) : NaN;
           if (!latestR.acked_at && !latestR.reply_withdrawn_at && Number.isFinite(holdMs) && holdMs > nowMs) {
