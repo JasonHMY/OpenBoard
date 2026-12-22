@@ -1,0 +1,2 @@
+- Changed: The desktop sidebar is now a plain list. Views come first, then projects, each with its own icon and one count only when something needs you. Search sits at the top, appearance, language, alerts and sign-out move into Settings, and the folded sidebar keeps its icons.
+- Added: Pick an icon for each project under Manage projects.

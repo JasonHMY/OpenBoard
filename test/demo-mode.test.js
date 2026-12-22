@@ -411,7 +411,7 @@ describe('Login-free interactive Demo mode (/demo)', () => {
     assert.equal(auditInitial.uniqueRows, 105, 'all 105 paginated audit rows must be distinct');
     assert.equal(auditInitial.lastTarget, 'Infra Ops · canary-check-r1');
     assert.equal(auditInitial.hasLoadMore, false);
-    await cdp.evalJs(`document.querySelector('#plist [data-nav-key="proj:__all__"]').click()`);
+    await cdp.evalJs(`document.querySelector('[data-nav-key="proj:__all__"]').click()`);
     for (let i = 0; i < 30; i += 1) {
       if (await cdp.evalJs(`Boolean(document.querySelector('[data-card="web-app/release-report"] [data-preview-open]'))`)) break;
       await new Promise((r) => setTimeout(r, 50));
@@ -581,7 +581,7 @@ describe('Login-free interactive Demo mode (/demo)', () => {
     assert.equal(await cdp.evalJs(`Boolean(document.querySelector('[data-card="cli-tools/sqlite-vacuum"].open'))`), true);
 
     // 8. Theme + Language toggle + synthetic pagehide/pageshow(persisted) + Composer non-default project + mid-in-flight commit Reset!
-    await cdp.evalJs(`document.querySelector('#plist [data-nav-key="proj:__all__"]').click()`);
+    await cdp.evalJs(`document.querySelector('[data-nav-key="proj:__all__"]').click()`);
     await cdp.evalJs(`document.getElementById('theme-side').click()`);
     await cdp.evalJs(`document.getElementById('lang-side').click()`);
     await cdp.evalJs(`document.getElementById('lang-side').click()`);

@@ -20,6 +20,14 @@ import {
 import { RateLimiter } from './ratelimit.js';
 import { containsBoardSecret, createRedactor, sameSecret } from './secrets.js';
 
+// Mirrors the "p-*" symbols in public/index.html.
+const PROJECT_ICONS = new Set([
+  'server', 'globe', 'terminal', 'file-text', 'smartphone', 'cloud',
+  'database', 'palette', 'layers', 'package', 'book-open', 'chart-line',
+  'shopping-cart', 'camera', 'music', 'heart', 'rocket', 'flask-conical',
+  'wrench', 'lightbulb', 'message-circle', 'map', 'graduation-cap', 'pencil',
+]);
+
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 const BAD_TOKEN = { error: 'bad_token' };
@@ -467,7 +475,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     const tasksLimit = rawLimit ? Math.min(Math.max(Number(rawLimit) || 200, 1), 200) : 200;
 
     const [projects, cards, questions, answered, cardYouReplies, openTasksRes, openTasksCount, recentTasksRes, agents, boardInstanceId] = await Promise.all([
-      pool.query('select name, display_name, sort_order, in_others, hidden, created_at from projects order by sort_order, name'),
+      pool.query('select name, display_name, sort_order, in_others, hidden, icon, created_at from projects order by sort_order, name'),
       pool.query(`select c.id as _card_id, p.name as project, c.key, c.title, c.state, c.body, c.holder, c.version,
                          c.ask, c.suggest, c.options, c.steps, c.due_at, c.look, c.seen_at, c.answered_at, c.last_answer, c.preview_url,
                          c.updated_at, c.updated_by
@@ -1390,6 +1398,10 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
   }
 
   async function ownerProjects(body) {
+    const parseIcon = (raw) => {
+      if (raw === null || PROJECT_ICONS.has(raw)) return raw;
+      throw new HttpError(400, { error: 'invalid_input', message: 'icon must be a known icon name or null' });
+    };
     const PROJECT_SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
     const parseDisplayName = (raw) => {
       if (raw === null || raw === '') return null;
@@ -1432,25 +1444,26 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       const sortOrder = Object.hasOwn(body, 'sort_order') ? parseSortOrder(body.sort_order) : 0;
       const inOthers = Object.hasOwn(body, 'in_others') ? parseBool(body.in_others, 'in_others') : false;
       const hidden = Object.hasOwn(body, 'hidden') ? parseBool(body.hidden, 'hidden') : false;
+      const icon = Object.hasOwn(body, 'icon') ? parseIcon(body.icon) : null;
       return tx(pool, async (c) => {
         const ins = await c.query(
-          `insert into projects (name, display_name, sort_order, in_others, hidden)
-           values ($1, $2, $3, $4, $5)
+          `insert into projects (name, display_name, sort_order, in_others, hidden, icon)
+           values ($1, $2, $3, $4, $5, $6)
            on conflict (name) do nothing
-           returning name, display_name, sort_order, in_others, hidden, created_at`,
-          [name, displayName, sortOrder, inOthers, hidden],
+           returning name, display_name, sort_order, in_others, hidden, icon, created_at`,
+          [name, displayName, sortOrder, inOthers, hidden, icon],
         );
         if (ins.rows.length) {
           await audit(c, {
             actor: 'owner',
             action: 'project.add',
             project: name,
-            detail: { display_name: displayName, sort_order: sortOrder, in_others: inOthers, hidden },
+            detail: { display_name: displayName, sort_order: sortOrder, in_others: inOthers, hidden, icon },
           });
           return { status: 201, data: { ok: true, created: true, project: ins.rows[0] } };
         }
         const cur = await c.query(
-          'select name, display_name, sort_order, in_others, hidden, created_at from projects where name = $1',
+          'select name, display_name, sort_order, in_others, hidden, icon, created_at from projects where name = $1',
           [name],
         );
         return { status: 200, data: { ok: true, created: false, project: cur.rows[0] } };
@@ -1467,21 +1480,22 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       if (Object.hasOwn(body, 'sort_order')) patch.sort_order = parseSortOrder(body.sort_order);
       if (Object.hasOwn(body, 'in_others')) patch.in_others = parseBool(body.in_others, 'in_others');
       if (Object.hasOwn(body, 'hidden')) patch.hidden = parseBool(body.hidden, 'hidden');
+      if (Object.hasOwn(body, 'icon')) patch.icon = parseIcon(body.icon);
       if (!Object.keys(patch).length) {
-        throw new HttpError(400, { error: 'invalid_input', message: 'Provide display_name, sort_order, in_others, or hidden to update' });
+        throw new HttpError(400, { error: 'invalid_input', message: 'Provide display_name, sort_order, in_others, hidden, or icon to update' });
       }
       return tx(pool, async (c) => {
         const cur = await c.query(
-          'select name, display_name, sort_order, in_others, hidden, created_at from projects where name = $1 for update',
+          'select name, display_name, sort_order, in_others, hidden, icon, created_at from projects where name = $1 for update',
           [name],
         );
         if (!cur.rows.length) throw new HttpError(404, { error: 'not_found', message: `No project ${name}` });
         const next = { ...cur.rows[0], ...patch };
         const upd = await c.query(
-          `update projects set display_name = $2, sort_order = $3, in_others = $4, hidden = $5
+          `update projects set display_name = $2, sort_order = $3, in_others = $4, hidden = $5, icon = $6
            where name = $1
-           returning name, display_name, sort_order, in_others, hidden, created_at`,
-          [name, next.display_name, next.sort_order, next.in_others, next.hidden],
+           returning name, display_name, sort_order, in_others, hidden, icon, created_at`,
+          [name, next.display_name, next.sort_order, next.in_others, next.hidden, next.icon],
         );
         await audit(c, { actor: 'owner', action: 'project.update', project: name, detail: patch });
         return { status: 200, data: { ok: true, project: upd.rows[0] } };
@@ -1511,7 +1525,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
         }
         await audit(c, { actor: 'owner', action: 'project.reorder', detail: { order } });
         const all = await c.query(
-          'select name, display_name, sort_order, in_others, hidden, created_at from projects order by sort_order, name',
+          'select name, display_name, sort_order, in_others, hidden, icon, created_at from projects order by sort_order, name',
         );
         return { status: 200, data: { ok: true, projects: all.rows } };
       });
@@ -1552,7 +1566,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       case 'GET projects':
         return send(res, 200, {
           projects: (await pool.query(
-            'select name, display_name, sort_order, in_others, hidden, created_at from projects order by sort_order, name',
+            'select name, display_name, sort_order, in_others, hidden, icon, created_at from projects order by sort_order, name',
           )).rows,
         });
       case 'POST projects': {

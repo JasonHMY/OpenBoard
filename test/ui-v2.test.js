@@ -550,7 +550,7 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     assert.equal(await cdp.evalJs(`document.getElementById('shortcuts-dialog').open`), false);
 
     // 4. Test keyed card DOM reuse, 2-layer ds.autoHeight expand/collapse, ds.glide, and live ds.numberFlow counters!
-    await cdp.evalJs(`document.querySelector('#plist .pj').click()`);
+    await cdp.evalJs(`document.querySelector('[data-nav-key="proj:__all__"]').click()`);
     const motionPrimitivesCheck = await cdp.evalJs(`(async () => {
       const card = document.querySelector('[data-card="backend/queue-worker"]');
       window.__keptCardNode = card;
@@ -788,7 +788,7 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     const inboxUndo = `[...document.querySelectorAll('.ds-toast-stack__item')]
       .find(item => item.textContent.includes('Approve Inbox'))?.querySelector('.ds-toast-stack__action')`;
     await waitForUi(inboxUndo, 'Inbox reply Undo button');
-    await cdp.evalJs(`document.querySelector('#plist [data-nav-key="proj:__all__"]').click()`);
+    await cdp.evalJs(`document.querySelector('[data-nav-key="proj:__all__"]').click()`);
     await waitForUi(`document.querySelector('[data-section="waiting"] [data-card="backend/qview-sync"]')`,
       'Inbox reply in the waiting section');
     await cdp.evalJs(`(${inboxUndo}).click()`);
@@ -878,7 +878,7 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     assert.equal(qViewCheck.failHasReopen, true);
 
     // Click Reopen on the failed reply -> restores qview-sync to Needs you!
-    await cdp.evalJs(`document.querySelector('#plist [data-nav-key="proj:__all__"]').click()`);
+    await cdp.evalJs(`document.querySelector('[data-nav-key="proj:__all__"]').click()`);
     await cdp.evalJs(`document.querySelector('[data-card="backend/qview-sync"] [data-reply-reopen]')?.click()`);
     for (let i = 0; i < 30; i += 1) {
       if (await cdp.evalJs(`Boolean(document.querySelector('[data-section="you"] [data-card="backend/qview-sync"] textarea'))`)) break;

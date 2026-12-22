@@ -179,6 +179,8 @@ test('owner controls, attention changes and invite lifetime in isolated Chrome',
   await login();
   assert.deepEqual(await evalJs("[notices, requests, el('#notify-side').getAttribute('aria-pressed')]"), [[], 0, 'false']);
   await evalJs("window.choice = 'denied'");
+  await tap('#side-settings');
+  await ready("el('#side-menu').matches(':popover-open')");
   await tap('#notify-side');
   await ready("requests === 1");
   assert.equal(await evalJs("el('#notify-side').getAttribute('aria-pressed')"), 'false');
@@ -189,6 +191,13 @@ test('owner controls, attention changes and invite lifetime in isolated Chrome',
   await evalJs("press('#logout-side')");
   await ready("el('.sign-in-box')");
   assert.deepEqual(await evalJs("[el('#invite-code').value, document.title]"), ['', 'OpenBoard']);
+  // An expired session also closes an open settings menu, which lives outside the sidebar.
+  await login();
+  await evalJs("press('#side-settings')");
+  assert.equal(await evalJs("el('#side-menu').matches(':popover-open')"), true);
+  await evalJs('window.expire = true; poll()');
+  await ready("el('.sign-in-box')");
+  assert.equal(await evalJs("el('#side-menu').matches(':popover-open')"), false);
   assert.deepEqual(errors, []);
 });
 

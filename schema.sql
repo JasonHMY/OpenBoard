@@ -12,12 +12,14 @@ create table if not exists projects (
   sort_order    integer not null default 0,
   in_others     boolean not null default false,
   hidden        boolean not null default false,
+  icon          text,
   created_at    timestamptz not null default now()
 );
 alter table projects add column if not exists display_name text;
 alter table projects add column if not exists sort_order integer not null default 0;
 alter table projects add column if not exists in_others boolean not null default false;
 alter table projects add column if not exists hidden boolean not null default false;
+alter table projects add column if not exists icon text;
 
 -- One row per agent, kept after removal so its history stays attributed.
 create table if not exists agents (

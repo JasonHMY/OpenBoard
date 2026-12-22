@@ -14,6 +14,7 @@ create table if not exists projects (
   sort_order    integer not null default 0,
   in_others     boolean not null default 0 check (in_others in (0, 1)),
   hidden        boolean not null default 0 check (hidden in (0, 1)),
+  icon          text,
   created_at    timestamptz not null default (now())
 );
 

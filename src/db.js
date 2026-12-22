@@ -62,6 +62,10 @@ export async function migrate(pool) {
       if (!cols.rows.some((r) => r.name === 'hold_until')) {
         await c.exec('alter table messages add column hold_until timestamptz');
       }
+      const projectCols = await c.query("pragma table_info('projects')");
+      if (!projectCols.rows.some((r) => r.name === 'icon')) {
+        await c.exec('alter table projects add column icon text');
+      }
       const ver = await c.query('pragma user_version');
       const curVer = Number(ver.rows[0]?.user_version ?? 0);
       if (curVer < 2) {
