@@ -320,7 +320,8 @@ describe('board speed: the collector', () => {
 
 async function until(cdp, expr) {
   for (let i = 0; i < 100; i += 1) {
-    if (await cdp.evalJs(`Boolean(${expr})`)) return;
+    // a page that is reloading has no context to ask yet
+    if (await cdp.evalJs(`Boolean(${expr})`).catch(() => false)) return;
     await new Promise((r) => setTimeout(r, 50));
   }
   assert.fail(`Timed out: ${expr}`);
@@ -384,8 +385,10 @@ describe('Model speed page', () => {
     assert.deepEqual((await desk.evalJs(listed)).map((r) => r[0]),
       ['GPT Test', 'Month Only', 'Claude Test 4', 'Name Only Model With A Rather Long Name']);
     assert.equal(reads(), before, 'switching the period asks nothing');
+    // the view is remembered through a reload; the mark tells the new page from the old one
+    await desk.evalJs(`window.before = true`);
     await desk.send('Page.reload');
-    await until(desk, `document.querySelector('.speed-list li')`);
+    await until(desk, `!window.before && document.querySelector('.speed-list li')`);
     assert.equal(await desk.evalJs(`document.getElementById('view-title').textContent`), 'Model speed');
     assert.deepEqual(desk.errors, []);
 
