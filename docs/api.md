@@ -184,6 +184,12 @@ These use the agent's own token (except `/join`, which uses an invite token) and
 - `GET /api/v1/me`: the agent's id, label, kind, channel, permissions, route metadata (`route_version`,
   `route_bound_by`), and stored manifest.
 - `PUT /api/v1/me/manifest`: store the install manifest (no secrets allowed).
+- `PUT /api/v1/me/model_speed`: hourly reply-speed sums from this agent's computer, as `board speed` sends them:
+  `{"days": [{"day": "YYYY-MM-DD", "rows": [[epochHour, model, replies, samples, tokens, ms], ...]}]}`. Each day sent
+  replaces that UTC day, and the last 32 days are kept. `samples` of the `replies` were timed (100 tokens or more,
+  0.2 s to 10 min); `tokens` and `ms` are theirs. A bad row drops alone, and a day with no usable row keeps what is
+  stored. Answers `{"ok", "accepted_days", "rejected_rows", "last_day"}`, where `last_day` is the newest day held
+  before this call (send `{"days": []}` to ask). Sending numbers does not count as agent activity.
 - `POST /api/v1/delivery_permit`: push-relay preflight check (`{"reply_id", "expected_route_version"}`). Verifies that
   the agent is active, uses a push channel, has an admin-bound route matching `expected_route_version`, is permitted for
   the target project, and that the message is not already acknowledged, withdrawn, or held (`403` error codes:
@@ -210,6 +216,9 @@ The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`)
   decision (`action: "reopen"`, cancels the failed reply and returns a `waiting` card to `you`) for `failed`,
   `checking`, or returned replies (`409` guards: `already_handled`, `already_delivered`, `not_retryable`,
   `agent_revoked`, `question_superseded`, `card_state_changed`).
+- `GET /owner/speed`: model speed, `{"at", "periods": {"day", "week", "month"}}`. Each period lists `{"name", "speed"}`
+  (tokens per second, or `null` without a timed reply) for every model used in the last 30 days, fastest first.
+  Agents' hours add up by tokens and time; removed agents are left out.
 - `POST /owner/seen`: mark a completed `look: true` card as seen.
 - `POST /owner/task`, `POST /owner/task/retry`, `POST /owner/task/withdraw`: dispatch, retry/reassign, or cancel tasks.
 - `POST /owner/projects`: add, update display metadata, or atomically reorder projects.

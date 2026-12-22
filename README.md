@@ -185,6 +185,21 @@ Pass `--with-hook` (and optionally `--hook-config <settings.json|config.toml>`) 
 
 The exact same seven actions (`list_projects`, `list_cards`, `read_card`, `write_card`, `ask_owner`, `fetch_replies`, `ack_replies`) are exposed over plain JSON HTTP (`POST /api/v1/<action>` with `Authorization: Bearer <token>`) and Streamable HTTP MCP (`POST /mcp`). See [docs/api.md](docs/api.md) for schemas and error codes.
 
+## Model Speed
+
+**Settings → Model speed** lists every model you used in the last 30 days with its average reply speed (tokens per second) over the past day, week or month. The numbers come from the session logs Claude Code and Codex keep on your computer: `board speed` sends only hours, model names and counts, never text, paths or accounts. `board speed --dry-run` prints the rows of the last 31 days without sending anything.
+
+Run it on each computer as one agent of that computer, then every hour from your own scheduler, for example cron:
+
+```sh
+./bin/board speed --as my-agent          # npm install: openboard speed --as my-agent
+
+# crontab -e (cron has a short PATH: put the folder that holds Node 24 on it)
+17 * * * * PATH="/path/to/node/bin:$PATH" /path/to/OpenBoard/bin/board speed --as my-agent >/dev/null 2>&1
+```
+
+The first run reads the last 31 days, later runs only the days since the one before. Remove the cron line when you remove the agent.
+
 ## FAQ
 
 **Can I try it without saving sample cards?** Open `/demo` on the running board. Only an explicit `up --seed` saves examples to your local database.

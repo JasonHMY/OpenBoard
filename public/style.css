@@ -842,6 +842,25 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
   border-radius: 14px;
   box-shadow: 0 0 0 1px var(--line);
 }
+/* Model speed: a bar per model, its number at the end; on a phone the bar takes its own line */
+.speed-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 12px; }
+.speed-period { width: min(100%, 360px); }
+.speed-at { margin: 0; font-size: 12.5px; }
+.speed-list { list-style: none; display: grid; grid-template-columns: minmax(0, 13em) minmax(0, 1fr) max-content; gap: 10px 12px; margin-top: 0; }
+.speed-list > li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; font-size: 14px; line-height: 20px; }
+.speed-name { overflow-wrap: anywhere; }
+.speed-name:only-child { grid-column: 1 / -1; }
+.speed-bar { height: 8px; border-radius: 4px; background: var(--sunk); overflow: hidden; }
+.speed-bar > i { display: block; height: 100%; border-radius: 4px; background: var(--fill); }
+.speed-value { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+@media (max-width: 959px), (pointer: coarse) {
+  .speed-period > label { min-height: 40px; }
+}
+@media (max-width: 560px) {
+  .speed-period { width: 100%; }
+  .speed-list { grid-template-columns: minmax(0, 1fr) max-content; row-gap: 14px; }
+  .speed-bar { grid-column: 1 / -1; grid-row: 2; margin-top: 4px; }
+}
 .sign-in-box {
   max-width: 440px;
   margin: 48px auto;

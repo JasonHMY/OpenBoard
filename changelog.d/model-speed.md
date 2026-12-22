@@ -1,0 +1,2 @@
+- Added: A Model speed page shows how fast every model used in the last 30 days answers, over the past day, week or month.
+- Added: `board speed` sends hourly reply speed per model from the Claude Code and Codex logs on a computer (model names and counts only); run it hourly with your own scheduler.

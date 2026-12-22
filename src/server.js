@@ -18,6 +18,7 @@ import {
   consumeInvite, consumeLoginLink, createInvite, endAllSessions, endSession, mintLoginLink, sessionValid,
 } from './owner-tokens.js';
 import { iconFile, validProjectIcon } from './project-icons.js';
+import { readModelSpeed, saveModelSpeed } from './model-speed.js';
 import { RateLimiter } from './ratelimit.js';
 import { containsBoardSecret, createRedactor, sameSecret } from './secrets.js';
 
@@ -298,6 +299,11 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       await setManifest(pool, agent.id, body.manifest, `agent:${agent.id}`, { adminKey: config.adminKey });
       return send(res, 200, { ok: true });
     }
+    // Numbers from the agent's session logs, not a sign of life: a cron job sends them while the agent sleeps.
+    if (rest === 'me/model_speed' && req.method === 'PUT') {
+      const agent = await authAgent(req);
+      return send(res, 200, await saveModelSpeed(pool, agent.id, await readJson(req)));
+    }
     if (rest === 'me/leave' && req.method === 'POST') {
       const agent = await authAgent(req);
       return send(res, 200, { ok: true, ...(await leaveAgent(pool, agent.id)) });
@@ -459,6 +465,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     if (!(await sessionValid(pool, session))) return send(res, 401, { error: 'login_required' });
     if (rest === 'state' && req.method === 'GET') return send(res, 200, await ownerState(url));
     if (rest === 'audit' && req.method === 'GET') return send(res, 200, await auditPage(url));
+    if (rest === 'speed' && req.method === 'GET') return send(res, 200, await readModelSpeed(pool));
     if (rest === 'reply' && req.method === 'POST') return send(res, 200, await ownerReply(await readJson(req)));
     if (rest === 'reply/undo' && req.method === 'POST') return send(res, 200, await ownerReplyUndo(await readJson(req)));
     if (rest === 'reply/retry' && req.method === 'POST') return send(res, 200, await ownerReplyRetry(await readJson(req)));

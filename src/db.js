@@ -66,6 +66,10 @@ export async function migrate(pool) {
       if (!projectCols.rows.some((r) => r.name === 'icon')) {
         await c.exec('alter table projects add column icon text');
       }
+      const agentCols = await c.query("pragma table_info('agents')");
+      if (!agentCols.rows.some((r) => r.name === 'model_speed')) {
+        await c.exec('alter table agents add column model_speed json');
+      }
       const ver = await c.query('pragma user_version');
       const curVer = Number(ver.rows[0]?.user_version ?? 0);
       if (curVer < 2) {

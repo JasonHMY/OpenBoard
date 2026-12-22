@@ -37,10 +37,12 @@ create table if not exists agents (
   created_at    timestamptz not null default now(),
   revoked_at    timestamptz,
   revoked_by    text,
-  last_seen_at  timestamptz
+  last_seen_at  timestamptz,
+  model_speed   jsonb                          -- hourly sums `board speed` sends: numbers and model names
 );
 alter table agents add column if not exists route_version integer not null default 1;
 alter table agents add column if not exists route_bound_by text not null default 'legacy';
+alter table agents add column if not exists model_speed jsonb;
 
 -- holder null means the project owner holds the card. Every change bumps version.
 create table if not exists cards (

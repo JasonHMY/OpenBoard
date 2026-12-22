@@ -1,0 +1,265 @@
+// `board speed`: reply speed per model and hour, from the session logs Claude Code and Codex keep on this
+// computer. Only hours, model names and counts leave this file: no words, paths or accounts.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
+
+export const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._:/@+()[\]-]{0,79}$/;
+// Only replies of 100 tokens or more that took 0.2 s to 10 min say anything about speed.
+export const timeable = (replies, tokens, ms) => tokens >= 100 * replies && ms > 200 * replies && ms < 600_000 * replies;
+
+const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
+const BATCH_CHARS = 200_000; // the board takes 256 KB a request
+const AFTER_SEND = new Set(['deferred_tools_record', 'thinking_drop']); // attachments written after a request left
+
+const stamp = (value) => (typeof value === 'string' && !Number.isNaN(Date.parse(value)) ? Date.parse(value) : null);
+
+// The model as the log names it, without what could point at a person: a model run from a local file or a
+// cloud resource keeps its last path part, a fine-tune keeps its base model.
+function logModel(value) {
+  if (typeof value !== 'string' || value === '<synthetic>') return null;
+  const name = (value.split(/[/\\]/).filter(Boolean).pop() ?? '').replace(/^(ft:[^:]+):.*$/, '$1');
+  return MODEL_NAME.test(name) ? name : null;
+}
+
+// The file a megabyte at a time: session logs run to hundreds of megabytes. The buffer is reused.
+function* chunks(file) {
+  if (file.endsWith('.zst')) {
+    yield zlib.zstdDecompressSync(fs.readFileSync(file));
+    return;
+  }
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buffer = Buffer.alloc(1 << 20);
+    for (let size; (size = fs.readSync(fd, buffer)) > 0;) yield buffer.subarray(0, size);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// The records of a JSON Lines file. A line that is no record (cut off while being written) is passed over.
+function* logLines(file) {
+  let parts = [];
+  function* record(tail) {
+    let row = null;
+    try {
+      row = JSON.parse((parts.length ? Buffer.concat([...parts, tail]) : tail).toString('utf8'));
+    } catch { /* not JSON */ }
+    parts = [];
+    if (row && typeof row === 'object') yield row;
+  }
+  for (const chunk of chunks(file)) {
+    let start = 0;
+    for (let end; (end = chunk.indexOf(10, start)) !== -1; start = end + 1) yield* record(chunk.subarray(start, end));
+    if (start < chunk.length) parts.push(Buffer.from(chunk.subarray(start)));
+  }
+  if (parts.length) yield* record(Buffer.alloc(0));
+}
+
+// Claude Code: one reply per message id. It starts when its request was recorded as sent (newer versions),
+// else at the last input before its first line: a tool result inside the same message is not its start.
+function claudeReplies(file) {
+  const sent = new Map();
+  const replies = new Map();
+  let before = null;
+  for (const row of logLines(file)) {
+    const at = stamp(row.timestamp);
+    if (at === null) continue;
+    if (row.type === 'assistant') {
+      const key = row.message?.id;
+      const model = logModel(row.message?.model);
+      if (!model || typeof key !== 'string') continue;
+      const tokens = Number.isSafeInteger(row.message.usage?.output_tokens) ? row.message.usage.output_tokens : 0;
+      const got = replies.get(key);
+      if (!got) {
+        replies.set(key, { model, first: at, end: at, tokens, ref: row.requestRef, before, forked: Boolean(row.forkedFrom) });
+      } else {
+        got.end = Math.max(got.end, at);
+        got.tokens = Math.max(got.tokens, tokens);
+        got.ref ||= row.requestRef;
+      }
+    } else if (row.type === 'api-request') {
+      if (typeof row.id === 'string' && !sent.has(row.id)) sent.set(row.id, at);
+    } else if (row.type === 'user' || row.type === 'system' || (row.type === 'attachment' && !AFTER_SEND.has(row.attachment?.type))) {
+      before = at;
+    }
+  }
+  return [...replies].map(([key, reply]) => [key, { ...reply, sent: sent.get(reply.ref) ?? null }]);
+}
+
+// Forked and subagent files copy replies: the original's times and the largest token count. A fork rewrites
+// times by a few hundred ms, so its lines only fill what the original lacks.
+function mergeClaude(a, b) {
+  const [best, other] = [a, b].sort((x, y) => x.forked - y.forked || y.end - x.end);
+  const starts = [best.before, other.forked === best.forked || best.before === null ? other.before : null]
+    .filter((t) => t !== null && t <= best.first);
+  const sent = [a.sent, b.sent].filter((t) => t !== null);
+  return {
+    ...best,
+    tokens: Math.max(a.tokens, b.tokens),
+    sent: sent.length ? Math.min(...sent) : null,
+    before: starts.length ? Math.max(...starts) : null,
+  };
+}
+
+function claudeDone({ model, end, tokens, sent, before }) {
+  const start = sent ?? before;
+  return { model, end, tokens, ms: start === null ? null : end - start };
+}
+
+// Codex: a reply starts at the newest input before its first item. A token_usage_record ends it; files
+// without that record use token_count, whose own time (after tool output) is never used.
+function codexReplies(file) {
+  const found = [];
+  let model = null;
+  let total = null;
+  let input = null;
+  let previousEnd = null;
+  let reply = null; // [start or null, end] while its items arrive
+  let records = false;
+  const add = (key, name, start, end, tokens) => {
+    if (name && end !== null && Number.isSafeInteger(tokens)) {
+      found.push([key, { model: name, end, tokens, ms: start === null ? null : end - start }]);
+    }
+  };
+  for (const row of logLines(file)) {
+    const at = stamp(row.timestamp);
+    const data = row.payload ?? {};
+    const kind = typeof data.type === 'string' ? data.type : '';
+    if (row.type === 'response_item') {
+      if (kind === 'reasoning' || kind.endsWith('_call') || (kind === 'message' && data.role === 'assistant')) {
+        if (reply) reply[1] = at;
+        else reply = [input !== null && (previousEnd === null || input >= previousEnd) ? input : null, at];
+      } else if (kind === 'message' || kind === 'agent_message' || kind.endsWith('_output')) {
+        input = at;
+      }
+    } else if (row.type === 'token_usage_record') {
+      const name = logModel(data.model) ?? model;
+      const tokens = data.usage?.output_tokens;
+      add(data.response_id || `${name} ${at} ${tokens}`, name, reply?.[0] ?? null, at, tokens);
+      records = true;
+      previousEnd = reply ? reply[1] : at;
+      reply = null;
+    } else if (row.type === 'turn_context') {
+      model = logModel(data.model) ?? model;
+    } else if (row.type === 'compacted' || (row.type === 'event_msg' && kind === 'task_started')) {
+      input = at;
+      reply = null;
+    } else if (row.type === 'event_msg' && (kind === 'task_complete' || kind === 'turn_aborted')) {
+      reply = null;
+    } else if (row.type === 'event_msg' && kind === 'token_count' && !records) {
+      const sums = JSON.stringify(data.info?.total_token_usage ?? null);
+      if (sums === 'null' || sums === total) continue; // the same totals again: not another reply
+      total = sums;
+      const tokens = data.info.last_token_usage?.output_tokens;
+      const [start, end] = reply ?? [null, at];
+      add(`${model} ${sums} ${tokens}`, model, start, end, tokens);
+      previousEnd = end;
+      reply = null;
+    }
+  }
+  return found;
+}
+
+function* walk(dir, suffixes) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const file = path.join(dir, entry.name);
+    if (entry.isDirectory()) yield* walk(file, suffixes);
+    else if (entry.isFile() && suffixes.some((suffix) => entry.name.endsWith(suffix))) yield file;
+  }
+}
+
+// Each folder once, however it is reached.
+function folders(...dirs) {
+  return [...new Set(dirs.filter(Boolean).map((dir) => {
+    try {
+      return fs.realpathSync(dir);
+    } catch {
+      return dir;
+    }
+  }))];
+}
+
+const SOURCES = [
+  {
+    name: 'Claude Code',
+    files: (env, home) => folders(env.CLAUDE_CONFIG_DIR, path.join(home, '.claude'), path.join(home, '.config', 'claude'))
+      .flatMap((dir) => [...walk(path.join(dir, 'projects'), ['.jsonl'])]),
+    read: claudeReplies,
+    merge: mergeClaude,
+    done: claudeDone,
+  },
+  {
+    name: 'Codex',
+    files: (env, home) => folders(env.CODEX_HOME, path.join(home, '.codex'))
+      .flatMap((dir) => ['sessions', 'archived_sessions'].flatMap((sub) => [...walk(path.join(dir, sub), ['.jsonl', '.jsonl.zst'])])),
+    read: codexReplies,
+    merge: (a, b) => (a.ms === null && b.ms !== null ? b : a),
+    done: (reply) => reply,
+  },
+];
+
+// Every reply that ended since `since` (ms), as [{day, rows: [[epochHour, model, replies, samples, tokens, ms]]}].
+// `unread` names a tool none of whose files could be read.
+export function collectSpeed({ env = process.env, since, now = Date.now() }) {
+  const home = env.HOME || os.homedir();
+  const hours = new Map();
+  const unread = [];
+  for (const source of SOURCES) {
+    const replies = new Map();
+    let files = 0;
+    let failed = 0;
+    for (const file of source.files(env, home)) {
+      try {
+        if (fs.statSync(file).mtimeMs < since) continue;
+        files += 1;
+        for (const [key, reply] of source.read(file)) replies.set(key, replies.has(key) ? source.merge(replies.get(key), reply) : reply);
+      } catch {
+        failed += 1;
+      }
+    }
+    if (failed && failed === files) unread.push(source.name);
+    for (const reply of replies.values()) {
+      const { model, end, tokens, ms } = source.done(reply);
+      if (end < since || end > now + 300_000) continue;
+      const hour = Math.floor(end / HOUR_MS);
+      const row = hours.get(`${hour} ${model}`) ?? [hour, model, 0, 0, 0, 0];
+      row[2] += 1;
+      if (ms !== null && tokens <= 10_000_000 && timeable(1, tokens, ms)) {
+        row[3] += 1;
+        row[4] += tokens;
+        row[5] += Math.round(ms);
+      }
+      hours.set(`${hour} ${model}`, row);
+    }
+  }
+  const days = new Map();
+  for (const row of [...hours.values()].sort((a, b) => a[0] - b[0] || (a[1] < b[1] ? -1 : 1))) {
+    const day = new Date(Math.floor(row[0] * HOUR_MS / DAY_MS) * DAY_MS).toISOString().slice(0, 10);
+    days.set(day, [...(days.get(day) ?? []), row]);
+  }
+  return { days: [...days].map(([day, rows]) => ({ day, rows })), unread };
+}
+
+export function batches(days) {
+  const out = [];
+  let size = 0;
+  for (const day of days) {
+    const chars = JSON.stringify(day).length;
+    if (!out.length || size + chars > BATCH_CHARS) {
+      out.push([]);
+      size = 0;
+    }
+    out.at(-1).push(day);
+    size += chars;
+  }
+  return out;
+}

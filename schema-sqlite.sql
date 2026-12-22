@@ -34,7 +34,8 @@ create table if not exists agents (
   created_at      timestamptz not null default (now()),
   revoked_at      timestamptz,
   revoked_by      text,
-  last_seen_at    timestamptz
+  last_seen_at    timestamptz,
+  model_speed     json
 );
 
 -- holder null means the project owner holds the card. Every change bumps version.
