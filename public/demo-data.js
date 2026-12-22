@@ -5,6 +5,21 @@ const PROJECT_SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 const CARD_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const CREDENTIAL = /wb[alsim]_[A-Za-z0-9_-]{43}/;
 
+// Made-up models and numbers for the model speed page: [name, past day, past week, past month] tokens per second.
+const DEMO_SPEEDS = [
+  ['Aurora Mini', 212, 198.4, 191.7],
+  ['Cobalt Coder', 96.3, 104, 101.2],
+  ['Aurora Large', 58.1, 55.6, 54],
+  ['Drift 7B', null, 31.5, 29.8],
+  ['Lumen Preview', null, null, null],
+];
+
+function demoSpeed() {
+  const list = (column) => DEMO_SPEEDS.map((row) => ({ name: row[0], speed: row[column] }))
+    .sort((a, b) => (b.speed ?? -1) - (a.speed ?? -1) || (a.name < b.name ? -1 : 1));
+  return { at: isoOffset(25), periods: { day: list(1), week: list(2), month: list(3) } };
+}
+
 function isoOffset(minutesAgo) {
   return new Date(Date.now() - minutesAgo * 60_000).toISOString();
 }
@@ -693,6 +708,8 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
         },
       };
     }
+
+    if (p === '/owner/speed' && body === undefined) return { status: 200, data: demoSpeed() };
 
     if (p === '/owner/audit' && body === undefined) {
       const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 100, 1), 500);

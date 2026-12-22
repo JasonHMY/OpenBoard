@@ -26,7 +26,7 @@ const sectionOpen = (section) => ui.folds[section] ?? !['done-today', 'done-befo
 const ui = {
   lang: 'en',
   theme: 'auto',
-  view: 'board', // 'board' | 'questions' | 'agents' | 'activity'
+  view: 'board', // 'board' | 'questions' | 'agents' | 'activity' | 'speed'
   project: ALL_PROJECT,
   sideFolded: false,
   othersOpen: false,
@@ -39,6 +39,9 @@ const ui = {
   data: null,
   audit: [],
   auditDone: false,
+  speed: null,
+  speedPeriod: 'week',
+  speedFailed: false,
   error: null,
   dirtyWhileTyping: false,
   dirtyWhileSelecting: false,
@@ -56,7 +59,7 @@ try {
     const savedTheme = localStorage.getItem('wb-theme');
     if (savedTheme && THEMES.includes(savedTheme)) ui.theme = savedTheme;
     const savedView = localStorage.getItem('wb-tab');
-    if (savedView && ['board', 'questions', 'agents', 'activity'].includes(savedView)) ui.view = savedView;
+    if (savedView && ['board', 'questions', 'agents', 'activity', 'speed'].includes(savedView)) ui.view = savedView;
     const savedProj = localStorage.getItem('wb-project');
     if (savedProj) ui.project = savedProj;
     if (localStorage.getItem('wb-side-folded') === '1') ui.sideFolded = true;
@@ -891,6 +894,8 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   ui.data = null;
   ui.openTasks = [];
   ui.audit = [];
+  ui.speed = null;
+  ui.speedFailed = false;
   teardownBoardRegistry();
   closePreview({ restoreFocus: false });
   composeSubmitting = false;
@@ -1041,6 +1046,23 @@ async function loadAudit(more = false) {
   if (ui.view === 'activity' && !deferForSelection()) render();
 }
 
+// Model speed is read when its page opens and again after five minutes. One read carries every period, so a
+// switch between them asks nothing.
+let speedReadAt = 0;
+async function loadSpeed() {
+  const reqEpoch = sessionEpoch;
+  speedReadAt = Date.now();
+  const { status, data } = await api('/owner/speed').catch(() => ({}));
+  if (reqEpoch !== sessionEpoch) return;
+  if (status === 401) {
+    handleUnauthorized(reqEpoch);
+    return;
+  }
+  ui.speedFailed = status !== 200;
+  if (!ui.speedFailed) ui.speed = data;
+  if (ui.view === 'speed' && !deferForSelection()) render();
+}
+
 function projectLabel(name) {
   const p = ui.data?.projects.find((x) => x.name === name);
   return p?.display_name || name;
@@ -1133,6 +1155,7 @@ function selectView(view) {
   ui.view = view;
   remember('wb-tab', view);
   if (view === 'activity') loadAudit();
+  if (view === 'speed') loadSpeed();
   render({ animateFlip: false });
 }
 
@@ -1286,6 +1309,8 @@ function renderChrome() {
     $('view-title').textContent = t('tabQuestions');
   } else if (ui.view === 'agents') {
     $('view-title').textContent = t('tabAgents');
+  } else if (ui.view === 'speed') {
+    $('view-title').textContent = t('tabSpeed');
   } else {
     $('view-title').textContent = t('tabActivity');
   }
@@ -1302,6 +1327,7 @@ function renderChrome() {
     ['questions', t('tabQuestions'), inboxCount],
     ['agents', t('tabAgents'), d.agents.filter((a) => !a.revoked_at).length],
     ['activity', t('tabActivity'), 0],
+    ['speed', t('tabSpeed'), 0],
   ];
   // On a desktop the pages an owner rarely opens are in the Settings menu.
   for (const [id, label, count] of views.slice(1)) {
@@ -2622,10 +2648,50 @@ function tableView(activity) {
   };
 }
 
+const SPEED_PERIODS = [['day', 'speedDay'], ['week', 'speedWeek'], ['month', 'speedMonth']];
+function speedView() {
+  const at = h('p', { class: 'speed-at muted' });
+  const head = h('div', { class: 'speed-head' },
+    h('div', { class: 'ds-segmented speed-period', role: 'radiogroup', 'aria-label': t('speedPeriod') },
+      SPEED_PERIODS.map(([period, label]) => h('label', {},
+        h('input', {
+          type: 'radio', name: 'speed-period', value: period, checked: period === ui.speedPeriod,
+          onchange: () => { ui.speedPeriod = period; draw(); },
+        }),
+        h('span', { text: t(label) }))),
+      h('i', { class: 'ds-segmented__thumb', 'aria-hidden': 'true' })),
+    at);
+  const list = h('ol', { class: 'panel speed-list' });
+  const empty = h('div', { class: 'empty-box' });
+  let drawn = [];
+  function draw() {
+    // Redrawn only for new numbers or another period, so a poll never disturbs a selection.
+    if (drawn[0] === ui.speed && drawn[1] === ui.speedPeriod && drawn[2] === ui.speedFailed) return;
+    drawn = [ui.speed, ui.speedPeriod, ui.speedFailed];
+    const rows = ui.speed?.periods[ui.speedPeriod] ?? [];
+    head.hidden = list.hidden = !rows.length;
+    empty.hidden = Boolean(rows.length) || !(ui.speed || ui.speedFailed);
+    empty.textContent = empty.hidden ? '' : t(ui.speed ? 'speedEmpty' : 'loadFailed');
+    at.textContent = ui.speed?.at ? fill('speedUpdated', { time: when(ui.speed.at) }) : '';
+    const most = Math.max(...rows.map((r) => r.speed ?? 0));
+    list.replaceChildren(...rows.map((r) => {
+      const item = h('li', {}, h('span', { class: 'speed-name', text: r.name }));
+      if (r.speed !== null) {
+        const bar = h('i');
+        bar.style.width = `${Math.max(2, Math.round(r.speed / most * 100))}%`;
+        item.append(h('span', { class: 'speed-bar', 'aria-hidden': 'true' }, bar),
+          h('span', { class: 'speed-value', text: `${r.speed} token/s` }));
+      }
+      return item;
+    }));
+  }
+  return { root: h('div', { class: 'speed' }, head, list, empty), update: draw };
+}
+
 function syncListView(main, d) {
   const key = `${ui.lang}:${ui.view}`;
   if (listView?.key !== key) {
-    const view = ui.view === 'questions' ? questionsView() : tableView(ui.view === 'activity');
+    const view = ui.view === 'questions' ? questionsView() : ui.view === 'speed' ? speedView() : tableView(ui.view === 'activity');
     listView = { ...view, key, rows: new Map() };
     main.replaceChildren(view.root);
   }
@@ -2947,6 +3013,8 @@ async function resetDemo() {
   ui.collapsedYou.clear();
   ui.audit = [];
   ui.auditDone = false;
+  ui.speed = null;
+  ui.speedPeriod = 'week';
   ui.view = 'board';
   ui.project = ALL_PROJECT;
   ui.sideFolded = false;
@@ -3031,7 +3099,8 @@ $('logout-top').addEventListener('click', doLogout);
 $('manage-projects').addEventListener('click', openProjectsDialog);
 $('agents-side').addEventListener('click', () => selectView('agents'));
 $('activity-side').addEventListener('click', () => selectView('activity'));
-for (const id of ['agents-side', 'activity-side', 'shortcuts-side', 'logout-side']) {
+$('speed-side').addEventListener('click', () => selectView('speed'));
+for (const id of ['agents-side', 'activity-side', 'speed-side', 'shortcuts-side', 'logout-side']) {
   $(id).addEventListener('click', () => $('side-menu').hidePopover());
 }
 
@@ -3330,6 +3399,7 @@ function buildCmdkItems(query) {
     [t('tabQuestions'), 'inbox questions tasks', () => selectView('questions')],
     [t('tabAgents'), 'agents', () => selectView('agents')],
     [t('tabActivity'), 'activity audit', () => selectView('activity')],
+    [t('tabSpeed'), 'model speed tokens', () => selectView('speed')],
     [t('manageProjects'), 'projects settings', () => openProjectsDialog()],
     [themeLabel(), 'theme light dark', () => cycleTheme()],
     [t('language'), 'language chinese english', () => toggleLang()],
@@ -3507,6 +3577,7 @@ document.addEventListener('keydown', (ev) => {
   } else if (ev.key.toLowerCase() === 'r') {
     ev.preventDefault();
     load({ preservePages: true, forceRender: true, userTriggered: true });
+    if (ui.view === 'speed') loadSpeed();
   } else if (ev.key.toLowerCase() === 't') {
     ev.preventDefault();
     cycleTheme();
@@ -3554,10 +3625,12 @@ if (!IS_DEMO) {
 }
 await load({ forceRender: true });
 if (ui.view === 'activity' && ui.data) loadAudit();
+if (ui.view === 'speed' && ui.data) loadSpeed();
 if (!IS_DEMO) {
   setInterval(() => {
     if (document.visibilityState === 'visible' && ui.data && !loadingMoreTasks && !loggingOut) {
-      return Promise.all([load({ preservePages: true }), ui.view === 'activity' && loadAudit()]);
+      const staleSpeed = ui.view === 'speed' && (ui.speedFailed || Date.now() - speedReadAt > 300_000);
+      return Promise.all([load({ preservePages: true }), ui.view === 'activity' && loadAudit(), staleSpeed && loadSpeed()]);
     }
   }, 10_000);
 }

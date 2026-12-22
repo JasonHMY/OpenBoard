@@ -26,6 +26,7 @@ import { probeLocalServerLock } from './local-lock.js';
 import { validProjectIcon } from './project-icons.js';
 import { matchT3Icons, readT3Icons, t3DatabasePath } from './t3-icons.js';
 import { runStdioMcpBridge } from './mcp-stdio.js';
+import { batches, collectSpeed } from './speed-collect.js';
 
 // The Node half of `board`. bin/board handles setup, uninstall and the environment check, then hands
 // everything else to this file (on the host, or inside the app image).
@@ -91,7 +92,7 @@ export function parseArgs(argv) {
     const name = a.slice(2, eq > 0 ? eq : undefined);
     let value = true;
     if (eq > 0) value = a.slice(eq + 1);
-    else if (!['json', 'force', 'local', 'deep', 'help', 'look', 'clear-options', 'clear-steps', 'allow-local-http', 'no-load', 'with-hook', 'foreground', 'seed', 'allow-repo-entry'].includes(name)) {
+    else if (!['json', 'force', 'local', 'deep', 'help', 'look', 'clear-options', 'clear-steps', 'allow-local-http', 'no-load', 'with-hook', 'foreground', 'seed', 'allow-repo-entry', 'dry-run'].includes(name)) {
       if (i + 1 >= argv.length) throw new CliError(2, `--${name} needs a value`);
       value = argv[++i];
     }
@@ -205,6 +206,39 @@ async function action(s, id, name, input) {
   json(r.data);
   if (r.status === 200) return 0;
   return r.status === 429 || r.status >= 500 ? 2 : 1;
+}
+
+// `board speed`: hourly reply speed from this computer's Claude Code and Codex logs. It asks the board for
+// the newest day it holds, then replaces from there (yesterday at the latest; 31 days the first time).
+async function speed(s, id, flags) {
+  const asked = flags.days === undefined ? null : Number(flags.days);
+  if (asked !== null && !(Number.isInteger(asked) && asked >= 1 && asked <= 31)) throw new CliError(2, '--days must be 1 to 31');
+  const now = Date.now();
+  const today = Math.floor(now / 86_400_000);
+  const collect = (from) => collectSpeed({ env: s.env, since: from * 86_400_000, now });
+  if (flags['dry-run']) {
+    json({ days: (await collect(today - (asked ?? 31) + 1)).days });
+    return 0;
+  }
+  const target = forAgent(s, id);
+  const token = agentToken(s, id);
+  const send = async (days) => {
+    const r = await call(target, 'PUT', '/api/v1/me/model_speed', { token, body: { days } });
+    if (r.status === 404) throw new CliError(1, 'This board does not take model speed yet: update the board, then run this again');
+    if (r.status !== 200) {
+      throw new CliError(r.status === 429 || r.status >= 500 ? 2 : 1, `model speed upload failed (${r.status}): ${r.data.message ?? r.data.error ?? 'no detail'}`);
+    }
+    return r.data;
+  };
+  const { last_day: last } = await send([]);
+  const since = asked !== null || !last ? today - (asked ?? 31) + 1
+    : Math.max(today - 30, Math.min(today - 1, Date.parse(last) / 86_400_000));
+  const { days, unread } = await collect(since);
+  let rejected = 0;
+  for (const batch of batches(days)) rejected += (await send(batch)).rejected_rows;
+  json({ ok: true, days: days.length, rows: days.reduce((n, d) => n + d.rows.length, 0), rejected_rows: rejected });
+  if (unread.length) throw new CliError(1, `No ${unread.join(' or ')} log file could be read`);
+  return 0;
 }
 
 async function syncIcons(s, flags) {
@@ -1193,6 +1227,9 @@ Agents (--as <id>, or BOARD_AGENT):
   board ask PROJECT "QUESTION" [--card KEY] [--option ANSWER]...
   board replies [--after N] [--limit N]
   board ack REPLY_ID... [--status delivered|checking|failed] [--refusal TEXT]
+  board speed [--days 1-31] [--dry-run]
+                                        send this computer's reply speed per model, read from its Claude Code
+                                        and Codex logs (numbers and model names only; run it hourly with cron)
   board leave --as <id>                 revoke your own token and undo your install
 
 Exit codes: 0 done; 1 refused, failed or residue found; 2 usage error or the board cannot be reached.`;
@@ -1560,6 +1597,8 @@ export async function main(argv, env = process.env) {
         receipts: ids.map((reply_id) => ({ reply_id, status, ...(flags.refusal ? { refusal: String(flags.refusal) } : {}) })),
       });
     }
+    case 'speed':
+      return speed(s, as, flags);
     default:
       throw new CliError(2, `Unknown command: ${cmd}. Run: board help`);
   }

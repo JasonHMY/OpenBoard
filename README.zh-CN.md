@@ -185,6 +185,21 @@ T3 Code 用 `--preset t3` 写入 `./AGENTS.md`，OpenBot 用 `--preset openbot` 
 
 同一套 7 个动作（`list_projects`、`list_cards`、`read_card`、`write_card`、`ask_owner`、`fetch_replies`、`ack_replies`）也可直接通过 JSON HTTP（`POST /api/v1/<action>`，带 `Authorization: Bearer <token>`）与 Streamable HTTP MCP（`POST /mcp`）调用。接口字段与错误码详见 [docs/api.md](docs/api.md)。
 
+## 模型速度
+
+**设置 → 模型速度** 列出最近 30 天用过的每个模型，以及最近一天、一周、一个月的平均回复速度（token/s）。数字来自 Claude Code 和 Codex 留在你电脑上的会话记录：`board speed` 只发送小时、模型名和计数，不发送任何正文、路径或账号；`board speed --dry-run` 只打印最近 31 天的数据行，不发送任何东西。
+
+每台电脑用它自己的一个智能体运行一次，再用你自己的定时方式每小时运行，例如 cron：
+
+```sh
+./bin/board speed --as my-agent          # npm 安装：openboard speed --as my-agent
+
+# crontab -e（cron 的 PATH 很短，要加上装有 Node 24 的目录）
+17 * * * * PATH="/path/to/node/bin:$PATH" /path/to/OpenBoard/bin/board speed --as my-agent >/dev/null 2>&1
+```
+
+第一次读取最近 31 天，之后只重算上次之后的几天。移除智能体时记得删掉这行 cron。
+
 ## 常见问题 (FAQ)
 
 **只想看看效果，会留下样例卡吗？** 打开本机 `/demo` 即可。只有显式使用 `up --seed` 才会把样例写入本机数据库。
