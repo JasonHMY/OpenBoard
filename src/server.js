@@ -504,8 +504,8 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
                   left join messages r on r.question_id = q.id and r.cancelled_at is null and r.superseded_by is null
                   where q.kind = 'question' and (q.answered_at is not null or q.withdrawn_at is not null)
                   order by coalesce(q.answered_at, q.withdrawn_at) desc limit 50`),
-      pool.query(`select q.card_id, q.id as question_id, a.revoked_at as agent_revoked_at,
-                         r.id as reply_id, r.receipt, r.refusal, r.withdrawn_at, r.hold_until, r.acked_at
+      pool.query(`select q.card_id, q.id as question_id, q.agent_id, a.revoked_at as agent_revoked_at,
+                         r.id as reply_id, r.receipt, r.refusal, r.withdrawn_at, r.hold_until, r.fetched_at, r.acked_at
                   from messages q
                   join cards c on c.id = q.card_id
                   join messages r on r.question_id = q.id and r.cancelled_at is null and r.superseded_by is null
@@ -545,15 +545,18 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     const mappedCards = cards.rows.map(({ _card_id: cardId, ...c }) => {
       const ag = c.holder ? agentById.get(c.holder) : null;
       const lastSeenMs = ag?.last_seen_at ? new Date(ag.last_seen_at).getTime() : NaN;
+      const latestR = latestCardReply.get(String(cardId));
+      // Silence matters while the agent is working, or while the owner's reply to it still waits.
+      const replyUnread = c.state === 'waiting' && latestR && latestR.agent_id === c.holder
+        && !latestR.fetched_at && !latestR.acked_at && !latestR.withdrawn_at;
       const agentStale = Boolean(
         c.state !== 'done' && ag && (
           ag.revoked_at ||
-          (c.state === 'doing' && (!Number.isFinite(lastSeenMs) || (nowMs - lastSeenMs) > STALE_AGENT_MS))
+          ((c.state === 'doing' || replyUnread) && (!Number.isFinite(lastSeenMs) || (nowMs - lastSeenMs) > STALE_AGENT_MS))
         ),
       );
       let replyIssue = null;
       let pendingUndo = null;
-      const latestR = latestCardReply.get(String(cardId));
       if (c.state === 'waiting' && latestR) {
         const holdMs = latestR.hold_until ? new Date(latestR.hold_until).getTime() : NaN;
         if (!latestR.acked_at && !latestR.withdrawn_at && Number.isFinite(holdMs) && holdMs > nowMs) {

@@ -1,0 +1,5 @@
+- Added: Doing, Queued, Waiting and To do fold, and this browser remembers which. Finished cards are split into the last hour, earlier today and before today.
+- Changed: A card whose agent went quiet says since when, why that may be, and what it means. This now covers a reply the agent has not fetched yet.
+- Changed: Jumping to a card from search puts the keyboard focus on it.
+- Changed: On phones the buttons of a card stand below its title instead of squeezing it.
+- Fixed: A reply form stays locked while its answer is on the way, also when the board is drawn again.

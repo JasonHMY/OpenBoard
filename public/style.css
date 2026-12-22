@@ -410,21 +410,23 @@ button:disabled { opacity: var(--disabled-opacity); cursor: default; }
 }
 .sec-count { color: var(--muted); font-size: 13px; }
 .fold-head {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
-  width: 100%;
+  margin: -6px -8px;
+  padding: 6px 8px;
+  border-radius: 8px;
   background: transparent;
-  color: var(--muted);
-  font-size: 14px;
-  font-weight: var(--w-strong);
-  padding: 8px 4px;
+  color: inherit;
+  font: inherit;
   text-align: left;
 }
-.fold-head:hover { color: var(--ink); }
 .fold-head:active:not(:disabled) { transform: none; }
-.fold-head .chev { width: 14px; height: 14px; transition: transform var(--dur-quick) var(--ease-std); }
+.fold-head .chev { width: 14px; height: 14px; color: var(--muted); transition: transform var(--dur-quick) var(--ease-std); }
 .fold-head[aria-expanded="true"] .chev { transform: rotate(90deg); }
+@media (hover: hover) and (pointer: fine) {
+  .fold-head:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+}
 
 /* Cards (aligned with card-style-1216: clean borderless tinted grounds + soft open lift + grouped calm-list) */
 .card-stack { display: flex; flex-direction: column; gap: 6px; }
@@ -688,6 +690,7 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
   border-left: 3px solid var(--fill);
   padding-left: 8px;
 }
+.agent-away { margin: 0; font-size: 13px; color: var(--muted); }
 .reply-issue-bar {
   display: flex;
   flex-wrap: wrap;
@@ -1292,5 +1295,11 @@ dialog.ds-drawer.pv-drawer[data-dragging] .pv-frame {
   #top-more-menu .util-btn { text-align: left; padding-inline: 12px; font-size: 15px; }
 }
 @media (max-width: 480px) {
+  /* A card's buttons stand below its title, and the arrow keeps its corner. */
+  .card-top:has(> .has-btns) { position: relative; flex-wrap: wrap; row-gap: 8px; }
+  .card-top:has(> .has-btns) .card-head-main { flex-basis: calc(100% - 18px); padding-right: 24px; }
+  .card-top-acts.has-btns { flex: 1 0 100%; padding-left: 18px; }
+  .has-btns > .card-chev { position: absolute; top: 12px; right: 14px; }
+  .calm-list .has-btns > .card-chev { right: 2px; }
   .v-metrics, .v-opts, .v-diff .ds-iui-diff__pair { grid-template-columns: minmax(0, 1fr); }
 }

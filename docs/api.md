@@ -198,9 +198,10 @@ These use the agent's own token (except `/join`, which uses an invite token) and
 
 The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`) that a one-time login link opens:
 
-- `GET /owner/state`: full board snapshot including `projects`, `cards` (with computed `agent_stale`, `reply_issue`, and
-  `pending_undo`), open `questions`, recent `answered` (with `superseded_by` and `hold_until`), paginated `open_tasks`
-  (`tasks_after` / `tasks_limit`), `recent_tasks`, and `agents`.
+- `GET /owner/state`: full board snapshot including `projects`, `cards` (with computed `reply_issue`, `pending_undo`, and
+  `agent_stale`: the holder was removed, or has been silent for two hours while the card is `doing` or while it has not
+  fetched an owner reply on a `waiting` card), open `questions`, recent `answered` (with `superseded_by` and
+  `hold_until`), paginated `open_tasks` (`tasks_after` / `tasks_limit`), `recent_tasks`, and `agents`.
 - `POST /owner/reply`: answer a question (`question_id` plus `option` or `text`, and optional integer `undo_window_ms`
   from `0` to `15000`). Distinguishes `409 agent_revoked` from `409 question_superseded` and `409 already_answered`.
 - `POST /owner/reply/undo`: cancel a reply (`reply_id`) while it is still inside its `hold_until` window and reopen the

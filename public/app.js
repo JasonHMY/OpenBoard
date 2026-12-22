@@ -19,6 +19,10 @@ const MAX_PENDING_UNDOS = 3;
 const CSP_NONCE = document.querySelector('meta[name="csp-nonce"]')?.getAttribute('content') || undefined;
 let demoStore = IS_DEMO ? createDemoStore() : null;
 
+// Sections that ask nothing of the owner fold away, and this browser remembers which. Older finished cards start folded.
+const FOLDABLE = ['doing', 'queued', 'waiting', 'todo', 'done-hour', 'done-today', 'done-before'];
+const sectionOpen = (section) => ui.folds[section] ?? !['done-today', 'done-before'].includes(section);
+
 const ui = {
   lang: 'en',
   theme: 'auto',
@@ -26,7 +30,7 @@ const ui = {
   project: ALL_PROJECT,
   sideFolded: false,
   othersOpen: false,
-  doneOpen: false,
+  folds: {},
   openCards: new Set(),
   collapsedYou: new Set(),
   drafts: new Map(),
@@ -56,6 +60,8 @@ try {
     const savedProj = localStorage.getItem('wb-project');
     if (savedProj) ui.project = savedProj;
     if (localStorage.getItem('wb-side-folded') === '1') ui.sideFolded = true;
+    const savedFolds = JSON.parse(localStorage.getItem('wb-folds') ?? 'null');
+    for (const section of FOLDABLE) if (typeof savedFolds?.[section] === 'boolean') ui.folds[section] = savedFolds[section];
   }
 } catch { /* storage may be blocked; defaults apply */ }
 
@@ -87,6 +93,7 @@ function persistDrafts() {
 loadSavedDrafts();
 
 const t = (key) => STRINGS[ui.lang]?.[key] ?? STRINGS.en[key] ?? key;
+const fill = (key, values) => t(key).replace(/\{(\w+)\}/g, (_, name) => values[name]);
 const tKnown = (key) => (key ? (STRINGS[ui.lang]?.[key] ?? STRINGS.en[key] ?? '') : '');
 const $ = (id) => document.getElementById(id);
 const currentLocale = () => (ui.lang === 'zh' ? 'zh-CN' : 'en-US');
@@ -1039,6 +1046,8 @@ function projectLabel(name) {
   return p?.display_name || name;
 }
 
+const holderOf = (c, d = ui.data) => d?.agents.find((a) => a.id === c.holder);
+
 function agentName(id) {
   if (!id) return t('holderOwner');
   const a = ui.data?.agents.find((x) => x.id === id);
@@ -1637,6 +1646,10 @@ function renderDecisionBox(c, q, cardEl) {
     },
   }, textarea, sendBtn, statusEl);
   box.append(form);
+  // An answer on its way keeps the form locked when the board is drawn again.
+  if (pendingReplies.get(qKey)?.state === 'sending') {
+    for (const el of box.querySelectorAll('button, textarea')) el.disabled = true;
+  }
   return box;
 }
 
@@ -1869,6 +1882,11 @@ function populateCardBody(entry, c, { isYou, q }) {
   if (activeIsSameReply) return;
 
   const nodes = [];
+  const holder = holderOf(c);
+  if (c.agent_stale && !holder?.revoked_at) {
+    const why = t(holder?.channel?.startsWith('push-') ? 'awayRelay' : 'awaySession');
+    nodes.push(h('p', { class: 'agent-away', text: fill(c.state === 'waiting' ? 'awayReply' : 'awayWork', { agent: agentName(c.holder), why }) }));
+  }
   if (c.body) nodes.push(renderRichBody(c.body, c.updated_at, cardId(c), isYou && Boolean(q)));
   if (c.steps?.length) nodes.push(renderStepsBox(c.steps));
   if (c.last_answer && !isYou) {
@@ -2049,11 +2067,12 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
   }
   subNodes.push(h('span', { text: `${agentName(c.holder)} \u00b7 ${when(c.updated_at)}` }));
   if (c.agent_stale) {
-    const holderAg = (displayData?.agents ?? []).find((a) => a.id === c.holder);
+    const holder = holderOf(c, displayData);
     subNodes.push(h('span', {
       class: 'badge warn',
       'data-agent-stale': '1',
-      text: holderAg?.revoked_at ? t('agentRevokedBadge') : t('agentStale'),
+      text: holder?.revoked_at ? t('agentRevokedBadge')
+        : holder?.last_seen_at ? fill('noContactSince', { time: when(holder.last_seen_at) }) : t('noContact'),
     }));
   }
   if (c.state === 'waiting' && c.reply_issue) {
@@ -2100,6 +2119,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
     actNodes.push(seenBtn);
   }
   actNodes.push(svgIcon('i-chev', 'card-chev'));
+  entry.topActsEl.classList.toggle('has-btns', actNodes.length > 1);
   entry.topActsEl.replaceChildren(...actNodes);
 
   if (c.state === 'waiting' && c.reply_issue) {
@@ -2148,6 +2168,8 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
 
   if (isOpen) {
     populateCardBody(entry, c, { isYou, q });
+  } else if (entry.isOpen) {
+    entry.bodyWrap.replaceChildren();   // a new state closed it: the old state's buttons go
   }
   if (entry.isOpen !== isOpen) {
     setCardOpenState(entry, isOpen, { animate: false });
@@ -2183,22 +2205,50 @@ function ensureStandaloneQuestionNode(q, showProject) {
   return el;
 }
 
-function ensureSectionNode(secKey, titleText, count, { calm = false } = {}) {
+function ensureSectionNode(secKey, titleText, count) {
   let rec = sectionRegistry.get(secKey);
   if (!rec) {
     const titleSpan = h('span');
     const countSpan = h('span', { class: 'sec-count num' });
-    const listEl = h('div', { class: calm ? 'calm-list' : 'card-stack' });
+    const foldBtn = FOLDABLE.includes(secKey)
+      ? h('button', { type: 'button', class: 'fold-head', onclick: () => toggleSection(secKey) }, titleSpan, countSpan, svgIcon('i-chev'))
+      : null;
+    const listEl = h('div', { class: foldBtn ? 'calm-list' : 'card-stack' });
     const secEl = h('section', { class: 'sec', 'data-section': secKey },
-      h('div', { class: 'sec-head' }, h('h2', {}, titleSpan, countSpan)),
+      h('div', { class: 'sec-head' }, h('h2', {}, ...(foldBtn ? [foldBtn] : [titleSpan, countSpan]))),
       listEl);
-    rec = { secEl, titleSpan, countSpan, listEl };
+    rec = { secEl, titleSpan, countSpan, foldBtn, listEl };
     sectionRegistry.set(secKey, rec);
   }
   rec.titleSpan.textContent = titleText;
   setFlowCount(rec.countSpan, count);
-  rec.listEl.className = calm ? 'calm-list' : 'card-stack';
+  const open = !rec.foldBtn || sectionOpen(secKey);
+  rec.foldBtn?.setAttribute('aria-expanded', open ? 'true' : 'false');
+  rec.listEl.hidden = !open;
   return rec;
+}
+
+// What is below slides from where it was, and an opened list fades in.
+function toggleSection(section) {
+  ui.folds[section] = !sectionOpen(section);
+  remember('wb-folds', JSON.stringify(ui.folds));
+  const { secEl, listEl } = sectionRegistry.get(section);
+  const all = [...boardHost.children];
+  flip(all.slice(all.indexOf(secEl) + 1), () => render({ animateFlip: false }), { scale: false });
+  if (sectionOpen(section)) listEl.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease' });
+}
+
+// The section each card belongs in right now. Finished cards go by when they were last written, in the board's time zone.
+function sectionFinder(d, now = Date.now()) {
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: d.tz || 'UTC' });
+  const today = day.format(now);
+  return (c) => {
+    if (c.state !== 'done') return c.state;
+    if (c.look && !c.seen_at) return 'look';
+    const at = Date.parse(c.updated_at);
+    if (now - at < 3_600_000) return 'done-hour';
+    return day.format(at) === today ? 'done-today' : 'done-before';
+  };
 }
 
 function firstSteps(visible) {
@@ -2234,29 +2284,31 @@ function syncBoardView(d, main) {
   const standaloneQs = d.questions.filter((q) => q.source !== 'card_you' && match(q.project));
   const projTasks = ui.openTasks.filter((tk) => match(tk.project));
 
-  const secYou = cards.filter((c) => c.state === 'you');
-  const secLook = cards.filter((c) => c.state === 'done' && c.look && !c.seen_at);
-  const secStop = cards.filter((c) => c.state === 'stopped');
-  const secDoing = cards.filter((c) => c.state === 'doing');
-  const secQueued = cards.filter((c) => c.state === 'queued');
-  const secWaiting = cards.filter((c) => c.state === 'waiting');
-  const secTodo = cards.filter((c) => c.state === 'todo');
-  const secDone = cards.filter((c) => c.state === 'done' && (!c.look || c.seen_at));
+  const sectionOf = sectionFinder(d);
+  const inSection = new Map();
+  for (const c of cards) {
+    const section = sectionOf(c);
+    if (!inSection.has(section)) inSection.set(section, []);
+    inSection.get(section).push(c);
+  }
 
   const liveCardIds = new Set();
   const liveQIds = new Set();
   const liveSectionKeys = new Set();
   const nextSections = [];
 
-  const mountCardSection = (titleKey, list, { section, calm = false, extraQs = [] } = {}) => {
+  const mountCardSection = (titleKey, section, extraQs = []) => {
+    const list = inSection.get(section) ?? [];
     const total = list.length + extraQs.length;
     if (!total) return;
     liveSectionKeys.add(section);
-    const rec = ensureSectionNode(section, t(titleKey), total, { calm });
+    const rec = ensureSectionNode(section, t(titleKey), total);
     const childNodes = [];
-    for (const c of list) {
-      liveCardIds.add(cardId(c));
-      childNodes.push(ensureCardNode(c, { section, inCalm: calm, showProject: isAll, displayData: d }));
+    if (!rec.listEl.hidden) {
+      for (const c of list) {
+        liveCardIds.add(cardId(c));
+        childNodes.push(ensureCardNode(c, { section, inCalm: Boolean(rec.foldBtn), showProject: isAll, displayData: d }));
+      }
     }
     for (const q of extraQs) {
       liveQIds.add(qIdStr(q));
@@ -2266,13 +2318,13 @@ function syncBoardView(d, main) {
     nextSections.push(rec.secEl);
   };
 
-  mountCardSection('secYou', secYou, { section: 'you', extraQs: standaloneQs });
-  mountCardSection('secLook', secLook, { section: 'look' });
-  mountCardSection('secStopped', secStop, { section: 'stopped' });
-  mountCardSection('secDoing', secDoing, { section: 'doing', calm: true });
-  mountCardSection('secQueued', secQueued, { section: 'queued', calm: true });
-  mountCardSection('secWaiting', secWaiting, { section: 'waiting', calm: true });
-  mountCardSection('secTodo', secTodo, { section: 'todo', calm: true });
+  mountCardSection('secYou', 'you', standaloneQs);
+  mountCardSection('secLook', 'look');
+  mountCardSection('secStopped', 'stopped');
+  mountCardSection('secDoing', 'doing');
+  mountCardSection('secQueued', 'queued');
+  mountCardSection('secWaiting', 'waiting');
+  mountCardSection('secTodo', 'todo');
 
   if (projTasks.length || d.has_more_open_tasks) {
     liveSectionKeys.add('tasks');
@@ -2298,37 +2350,9 @@ function syncBoardView(d, main) {
     nextSections.push(tasksRec.secEl);
   }
 
-  if (secDone.length) {
-    liveSectionKeys.add('done');
-    let doneRec = sectionRegistry.get('done');
-    if (!doneRec) {
-      const labelSpan = h('span');
-      const countSpan = h('span', { class: 'sec-count num' });
-      const foldBtn = h('button', {
-        type: 'button',
-        class: 'fold-head',
-        onclick: () => { ui.doneOpen = !ui.doneOpen; render({ animateFlip: false }); },
-      }, svgIcon('i-chev'), labelSpan, countSpan);
-      const listEl = h('div', { class: 'calm-list' });
-      const secEl = h('section', { class: 'sec', 'data-section': 'done' }, foldBtn, listEl);
-      doneRec = { secEl, foldBtn, labelSpan, countSpan, listEl };
-      sectionRegistry.set('done', doneRec);
-    }
-    doneRec.foldBtn.setAttribute('aria-expanded', ui.doneOpen ? 'true' : 'false');
-    doneRec.labelSpan.textContent = t('secDone');
-    setFlowCount(doneRec.countSpan, secDone.length);
-    doneRec.listEl.hidden = !ui.doneOpen;
-    if (ui.doneOpen) {
-      const doneNodes = secDone.map((c) => {
-        liveCardIds.add(cardId(c));
-        return ensureCardNode(c, { section: 'done', inCalm: true, showProject: isAll, displayData: d });
-      });
-      syncChildList(doneRec.listEl, doneNodes);
-    } else {
-      doneRec.listEl.replaceChildren();
-    }
-    nextSections.push(doneRec.secEl);
-  }
+  mountCardSection('secDoneHour', 'done-hour');
+  mountCardSection('secDoneToday', 'done-today');
+  mountCardSection('secDoneBefore', 'done-before');
 
   if (!nextSections.length) {
     const gettingStarted = isAll && !d.cards.length && !d.questions.length && !ui.openTasks.length;
@@ -2928,7 +2952,7 @@ async function resetDemo() {
   ui.sideFolded = false;
   ui.taskPagesLoaded = 1;
   ui.dirtyWhileTyping = false;
-  ui.doneOpen = false;
+  ui.folds = {};
   ui.othersOpen = false;
   ui.error = null;
   closePreview({ restoreFocus: false });
@@ -3287,13 +3311,16 @@ function buildCmdkItems(query) {
         run: () => {
           ui.view = 'board';
           ui.project = visible.some((p) => p.name === c.project) ? c.project : ALL_PROJECT;
-          if (c.state === 'done' && (!c.look || c.seen_at)) ui.doneOpen = true;
-          ui.collapsedYou.delete(cardId(c));
-          ui.openCards.add(cardId(c));
+          const id = cardId(c), latest = getDisplayData();   // the card may have moved while the search was open
+          ui.folds[sectionFinder(latest)(latest.cards.find((x) => cardId(x) === id) ?? c)] = true;
+          ui.collapsedYou.delete(id);
+          ui.openCards.add(id);
           remember('wb-tab', 'board');
           remember('wb-project', ui.project);
           render({ animateFlip: false });
-          document.querySelector(`[data-card="${CSS.escape(cardId(c))}"]`)?.scrollIntoView?.({ block: 'nearest' });
+          const el = document.querySelector(`[data-card="${CSS.escape(id)}"]`);
+          el?.scrollIntoView({ block: 'nearest' });
+          el?.querySelector('.card-top').focus({ preventScroll: true });
         },
       });
     }
