@@ -1,3 +1,4 @@
+import { accessOf, effectivePermissions } from './access.js';
 import { audit, tx } from './db.js';
 import { AGENT_TOKEN, containsBoardSecret, newAgentToken, sha256 } from './secrets.js';
 
@@ -114,8 +115,13 @@ export async function updateAgentRoute(pool, id, body, actor, { adminKey = null 
       target: id,
       detail: { channel, route_version: upd.rows[0].route_version },
     });
-    return { ok: true, agent: upd.rows[0] };
+    return { ok: true, agent: withAccess(upd.rows[0]) };
   });
+}
+
+// A stored row as the rest of the board sees it: what the agent may do now, and how its two switches stand.
+function withAccess(row) {
+  return row && { ...row, permissions: effectivePermissions(row.permissions), access: accessOf(row.permissions) };
 }
 
 // The token check of contract section 3. Every failure is the same null.
@@ -125,7 +131,7 @@ export async function agentForToken(pool, token) {
     'select id, label, kind, channel, permissions from agents where token_sha256 = $1 and revoked_at is null',
     [sha256(token)],
   );
-  return rows[0] ?? null;
+  return withAccess(rows[0]) ?? null;
 }
 
 // greatest() skips null, so the first call sets it and later calls only move it forward.
@@ -137,7 +143,7 @@ export async function listAgents(pool) {
   const { rows } = await pool.query(
     'select id, label, kind, channel, route_version, route_bound_by, permissions, revoked_at, last_seen_at, created_at from agents order by created_at, id',
   );
-  return rows;
+  return rows.map(withAccess);
 }
 
 export async function getAgent(pool, id) {
@@ -154,7 +160,7 @@ export async function getAgent(pool, id) {
      from agents a where a.id = $1`,
     [id],
   );
-  return rows[0] ?? null;
+  return withAccess(rows[0]) ?? null;
 }
 
 const ENTRY_TYPES = new Set(['site_agent_row', 'file_created', 'marker_block', 'secret_ref', 'relay_binding', 'hook_file', 'hook_config_entry']);
@@ -280,7 +286,7 @@ export const revokeAndReleaseAgent = (pool, id, actor = 'owner') => tx(pool, asy
     counts.replies_returned === 0 &&
     counts.tasks_returned === 0;
   return {
-    agent: rows[0],
+    agent: withAccess(rows[0]),
     revoked_at: revoked.revoked_at,
     already,
     ...counts,

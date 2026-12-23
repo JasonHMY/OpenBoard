@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 import { describe, test } from 'node:test';
 import { createDemoStore } from '../public/demo-data.js';
-import { freePort, startBoard, tempDir } from './helpers.js';
+import { startBoard, tempDir } from './helpers.js';
 
 const CHROME_PATHS = [
   process.env.CHROME_BIN,
@@ -18,14 +19,16 @@ function findChrome() {
 }
 
 async function openCdp(chromeBin, userDataDir) {
-  const port = await freePort();
+  // Chrome picks the debugging port itself and writes it here, so nothing else can take it first.
+  const portFile = path.join(userDataDir, 'DevToolsActivePort');
+  fs.rmSync(portFile, { force: true });
   const proc = spawn(chromeBin, [
     '--headless=new',
     ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-gpu',
-    `--remote-debugging-port=${port}`,
+    '--remote-debugging-port=0',
     `--user-data-dir=${userDataDir}`,
     'about:blank',
   ], { stdio: 'ignore' });
@@ -33,6 +36,7 @@ async function openCdp(chromeBin, userDataDir) {
   let wsUrl = null;
   for (let i = 0; i < 200; i += 1) {
     try {
+      const [port] = fs.readFileSync(portFile, 'utf8').split('\n');
       const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
       const page = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
       if (page) {

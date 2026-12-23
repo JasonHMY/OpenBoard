@@ -5,7 +5,7 @@ import path from 'node:path';
 import { describe, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { loadConfig } from '../src/config.js';
-import { REPO, freePort, startBoard, tempDir } from './helpers.js';
+import { REPO, reservePort, startBoard, tempDir } from './helpers.js';
 
 describe('Batch 2C: POST /owner/task dispatch, recipient checks & rollback drill', () => {
   test('validates permissions, unique recipient selection, credentials, card reference, and agent revocation', async (t) => {
@@ -99,9 +99,10 @@ describe('Batch 2C: POST /owner/task dispatch, recipient checks & rollback drill
     fs.symlinkSync(path.join(REPO, 'node_modules'), path.join(rbDir, 'node_modules'));
 
     const { createApp: createBaselineApp } = await import(pathToFileURL(path.join(rbDir, 'src/server.js')).href);
-    const port = await freePort();
+    const holder = await reservePort();
+    const { port } = holder.address();
     const rbApp = await createBaselineApp(loadConfig({ DATABASE_URL: dbUrl, BOARD_ADMIN_KEY: adminKey, BOARD_PORT: String(port) }), { log: () => {} });
-    await new Promise((r) => rbApp.server.listen(port, '127.0.0.1', r));
+    await new Promise((r) => rbApp.server.listen(holder, r));
     let rbClosed = false;
     t.after(async () => { if (!rbClosed) await rbApp.close(); });
     const rbBase = `http://127.0.0.1:${port}`;
@@ -144,9 +145,10 @@ describe('Batch 2C: POST /owner/task dispatch, recipient checks & rollback drill
     rbClosed = true;
     await rbApp.close();
     const { createApp: create2cApp } = await import('../src/server.js');
-    const port2 = await freePort();
+    const holder2 = await reservePort();
+    const { port: port2 } = holder2.address();
     const upApp = await create2cApp(loadConfig({ DATABASE_URL: dbUrl, BOARD_ADMIN_KEY: adminKey, BOARD_PORT: String(port2) }), { log: () => {} });
-    await new Promise((r) => upApp.server.listen(port2, '127.0.0.1', r));
+    await new Promise((r) => upApp.server.listen(holder2, r));
     t.after(async () => { await upApp.close(); });
     const upBase = `http://127.0.0.1:${port2}`;
     const upOwner = async (method, p, body) => {

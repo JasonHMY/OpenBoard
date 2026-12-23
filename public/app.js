@@ -1844,11 +1844,12 @@ async function ownerWrite(target, controls, path, payload) {
       }
       showStatusDone(t('questionUpdated'));
     } else {
-      const known = ['pending_undo', 'stale_version', 'card_done'];
+      const known = ['pending_undo', 'stale_version', 'card_done', 'access_changed', 'nothing_to_undo', 'agent_revoked'];
       showStatusError(t(known.includes(data?.error) ? data.error : 'ownerWriteFailed'));
       if (status !== 409) return;
     }
-    await load({ reportFailure: true });
+    // A switch keeps the focus after a click, which otherwise holds back the redraw that shows its new state.
+    await load({ reportFailure: true, forceRender: path.startsWith('/owner/agents/access') });
   } catch {
     if (epoch === sessionEpoch) showStatusError(t('ownerWriteFailed'));
   } finally {
@@ -2586,6 +2587,67 @@ function formatPermissions(p) {
   return `${projs} \u00b7 ${acts}`;
 }
 
+// The read and write switches an agent has after joining. The server decides what each covers; this shows and sets them.
+function accessControls(a) {
+  const controls = [];
+  const change = (path, payload) => ownerWrite('agent:' + a.id, controls, path, payload);
+  const rows = ['read', 'write'].map((name) => {
+    const state = a.access[name];
+    const label = t(name === 'read' ? 'accessRead' : 'accessWrite');
+    const box = h('input', { type: 'checkbox', role: 'switch', class: 'ds-switch', 'data-access': name, 'aria-label': `${label} ${a.id}` });
+    box.checked = state.on;
+    let until = null;
+    const set = async (body) => {
+      await change('/owner/agents/access', { id: a.id, switch: name, ...body });
+      // A change that took effect redrew this row; otherwise these go back to what still holds.
+      box.checked = state.on;
+      if (until) until.value = state.until ? 'keep' : '';
+    };
+    box.addEventListener('change', () => set({ on: box.checked }));
+    if (state.on) {
+      until = h('select', { class: 'task-select', 'data-until': name, 'aria-label': `${t('accessEnds')} ${label} ${a.id}` },
+        state.until ? h('option', { value: 'keep', text: fill('accessUntil', { time: when(state.until) }) }) : null,
+        [['', 'accessNoEnd'], ['1', 'accessHour'], ['24', 'accessDay'], ['168', 'accessWeek']]
+          .map(([value, key]) => h('option', { value, text: t(key) })));
+      until.value = state.until ? 'keep' : '';
+      until.addEventListener('change', () => {
+        if (until.value !== 'keep') set(until.value ? { on: true, hours: Number(until.value) } : { on: true });
+      });
+    }
+    controls.push(...[box, until].filter(Boolean));
+    const note = state.partial ? t('accessPartial') : state.expired_at ? fill('accessEnded', { time: when(state.expired_at) }) : null;
+    return h('div', { class: 'access-row' },
+      h('label', { class: 'access-switch' }, box, h('span', { text: label })),
+      until, note ? h('span', { class: 'muted', text: note }) : null);
+  });
+  const states = Object.values(a.access);
+  let off = null;
+  if (states.some((state) => state.on || state.partial)) {
+    off = h('button', { type: 'button', class: 'ghost-btn', 'data-access-off': a.id, text: t('accessAllOff') });
+    off.addEventListener('click', () => change('/owner/agents/access/off', { id: a.id }));
+    controls.push(off);
+  }
+  const { projects, actions } = a.permissions;
+  return h('div', { class: 'access' },
+    h('div', { text: projects === '*' ? t('allProjectsAccess') : projects.join(', ') }),
+    rows,
+    states.some((state) => state.partial) ? h('div', { class: 'muted', text: actions.join(', ') }) : null,
+    off);
+}
+
+function accessChangeRow(c) {
+  const read = (state) => `${t(state.on ? 'accessOn' : state.partial ? 'accessPartial' : 'accessOff')}${state.until ? ` ${fill('accessUntil', { time: when(state.until) })}` : ''}`;
+  let undo = null;
+  if (c.undo) {
+    undo = h('button', { type: 'button', class: 'ghost-btn', 'data-access-undo': c.id, text: t('undo') });
+    undo.addEventListener('click', () => ownerWrite('change:' + c.id, [undo], '/owner/agents/access/undo', { change_id: c.id }));
+  }
+  return h('div', { class: 'access-change' },
+    h('span', { class: 'muted', text: when(c.at) }),
+    h('span', { text: `${agentName(c.agent)} \u00b7 ${t(c.switch === 'read' ? 'accessRead' : 'accessWrite')}: ${read(c.before)} \u2192 ${read(c.after)}` }),
+    undo);
+}
+
 function agentRow(a) {
   const revoke = h('button', {
     type: 'button', class: 'danger-btn', text: t('revokeAgent'), 'data-revoke': a.id,
@@ -2600,7 +2662,7 @@ function agentRow(a) {
     h('td', { class: 'agent-name', text: a.label || a.id }),
     h('td', { 'data-label': t('agentKind'), text: a.kind }),
     h('td', { 'data-label': t('agentChannel'), text: a.channel === 'pull' ? t('channelPull') : a.channel }),
-    h('td', { class: 'detail', 'data-label': t('agentPermissions'), text: formatPermissions(a.permissions) }),
+    h('td', { class: 'detail', 'data-label': t('agentPermissions') }, a.revoked_at || !a.access ? formatPermissions(a.permissions) : accessControls(a)),
     h('td', { class: 'agent-status' }, h('span', { class: a.revoked_at ? 'badge warn' : 'badge ok', text: a.revoked_at ? `${t('revoked')} ${when(a.revoked_at)}` : t('active') })),
     h('td', { 'data-label': t('agentLastSeen'), text: when(a.last_seen_at) }),
     h('td', { class: 'agent-action' }, a.revoked_at ? null : revoke));
@@ -2633,17 +2695,26 @@ function tableView(activity) {
   const create = activity ? null : h('button', {
     type: 'button', class: 'pri-btn', id: 'create-invite', text: t('createInvite'), onclick: openInvite,
   });
-  const root = h('div', { class: 'panel table-wrap' }, create, table, empty);
+  const panel = h('div', { class: 'panel table-wrap' }, create, table, empty);
+  // The agents view also lists the latest access changes, each of which can be put back.
+  const changes = h('div', { class: 'access-changes' });
+  const changesPanel = h('div', { class: 'panel' }, h('h2', { text: t('accessChanges') }), changes);
   return {
-    root,
+    root: activity ? panel : h('div', {}, panel, changesPanel),
     update(d) {
       if (create) create.textContent = visibleProjectSet(d).size ? t('createInvite') : t('manageProjects');
       const rows = activity ? ui.audit : d.agents;
       if (table.hidden !== !rows.length) table.hidden = !rows.length;
       if (empty.hidden !== Boolean(rows.length)) empty.hidden = Boolean(rows.length);
-      if (more) syncMoreButton(this.root, more, rows.length && !ui.auditDone);
-      if (activity) syncRows(body, rows, activityRow, e => [actorName(e.actor), projectLabel(e.project)]);
-      else syncRows(body, rows, agentRow);
+      if (more) syncMoreButton(panel, more, rows.length && !ui.auditDone);
+      if (activity) {
+        syncRows(body, rows, activityRow, e => [actorName(e.actor), projectLabel(e.project)]);
+        return;
+      }
+      syncRows(body, rows, agentRow);
+      const recent = (d.access_changes ?? []).slice(0, 10);
+      changesPanel.hidden = !recent.length;
+      syncRows(changes, recent, accessChangeRow, (c) => agentName(c.agent));
     },
   };
 }

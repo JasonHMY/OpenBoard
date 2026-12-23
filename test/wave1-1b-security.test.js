@@ -11,7 +11,7 @@ import { localUp, readLocalEnv, stopLocalServer } from '../src/local-server.js';
 import { containsBoardSecret, createRedactor, newAdminKey, redact } from '../src/secrets.js';
 import { createApp } from '../src/server.js';
 import { SECRETS as PRIVACY_SECRETS } from '../scripts/privacy-scan.js';
-import { startBoard } from './helpers.js';
+import { freePort, startBoard } from './helpers.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -220,11 +220,8 @@ describe('Wave 1 Batch 1B: admin key prefix, secret blocking, reverse proxy & do
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-1b-local-'));
     const home = path.join(tmp, 'home');
     try {
-      const freePort = await new Promise((resolve) => {
-        const s = http.createServer();
-        s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); });
-      });
-      const up = await localUp({ root: ROOT, home, port: freePort });
+      const port = await freePort();
+      const up = await localUp({ root: ROOT, home, port });
       try {
         const env1 = readLocalEnv(home);
         assert.match(env1.BOARD_ADMIN_KEY, /^wbm_[A-Za-z0-9_-]{43}$/);
@@ -238,7 +235,7 @@ describe('Wave 1 Batch 1B: admin key prefix, secret blocking, reverse proxy & do
         const env2 = readLocalEnv(home);
         assert.equal(env2.BOARD_TZ, 'Australia/Brisbane');
         assert.equal(env2.BOARD_TRUST_PROXY, '1');
-        assert.equal(up2.port, freePort);
+        assert.equal(up2.port, port);
       } finally {
         await stopLocalServer({ home });
       }

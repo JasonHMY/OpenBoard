@@ -118,10 +118,11 @@ export async function tx(pool, fn) {
   }
 }
 
-// One audit row per recorded action. Call inside the same transaction as the change.
+// One audit row per recorded action. Call inside the same transaction as the change. Returns the row's id.
 export async function audit(c, { actor, action, project = null, target = null, detail = {} }) {
-  await c.query(
-    'insert into audit (actor, action, project, target, detail) values ($1, $2, $3, $4, $5)',
+  const { rows } = await c.query(
+    'insert into audit (actor, action, project, target, detail) values ($1, $2, $3, $4, $5) returning id',
     [actor, action, project, target, detail],
   );
+  return String(rows[0].id);
 }

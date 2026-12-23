@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { closeAccess, listAccessChanges, setAccess, undoAccess } from './access-changes.js';
+import { effectivePermissions } from './access.js';
 import { ACTIONS, Rejection, Revoked, allows, hasAction, runAction } from './actions.js';
 import {
   AgentError, agentForToken, checkPermissions, createAgent, getAgent, leaveAgent, listAgents, releaseAgent, revokeAgent,
@@ -289,6 +291,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
           route_version: row.route_version,
           route_bound_by: row.route_bound_by,
           permissions: row.permissions,
+          access: row.access,
         },
         manifest: row.manifest,
       });
@@ -353,7 +356,8 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       );
       const ag = agRes.rows[0];
       if (!ag || ag.revoked_at) throw new Revoked('agent revoked');
-      if (!allows(ag.permissions?.actions, 'fetch_replies') || !allows(ag.permissions?.actions, 'ack_replies')) {
+      const actions = effectivePermissions(ag.permissions)?.actions;
+      if (!allows(actions, 'fetch_replies') || !allows(actions, 'ack_replies')) {
         throw new HttpError(403, { error: 'permission_denied', message: 'Agent lacks fetch_replies/ack_replies permission' });
       }
       if (!ag.channel.startsWith('push-') || ag.route === null) {
@@ -473,6 +477,9 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     if (rest === 'card/close' && req.method === 'POST') return send(res, 200, await ownerCardClose(await readJson(req)));
     if (rest === 'card/snooze' && req.method === 'POST') return send(res, 200, await ownerCardSnooze(await readJson(req)));
     if (rest === 'agents/revoke' && req.method === 'POST') return send(res, 200, await ownerAgentRevoke(await readJson(req)));
+    if (rest === 'agents/access' && req.method === 'POST') return send(res, 200, await setAccess(pool, await readJson(req), 'owner'));
+    if (rest === 'agents/access/off' && req.method === 'POST') return send(res, 200, await closeAccess(pool, await readJson(req), 'owner'));
+    if (rest === 'agents/access/undo' && req.method === 'POST') return send(res, 200, await undoAccess(pool, await readJson(req), 'owner'));
     if (rest === 'invites' && req.method === 'POST') return send(res, 201, await ownerCreateInvite(await readJson(req)));
     if (rest === 'task' && req.method === 'POST') return send(res, 200, await ownerTask(await readJson(req)));
     if (rest === 'task/withdraw' && req.method === 'POST') return send(res, 200, await ownerTaskWithdraw(await readJson(req)));
@@ -493,7 +500,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     const rawLimit = url?.searchParams?.get('tasks_limit');
     const tasksLimit = rawLimit ? Math.min(Math.max(Number(rawLimit) || 200, 1), 200) : 200;
 
-    const [projects, cards, questions, answered, cardYouReplies, openTasksRes, openTasksCount, recentTasksRes, agents, boardInstanceId] = await Promise.all([
+    const [projects, cards, questions, answered, cardYouReplies, openTasksRes, openTasksCount, recentTasksRes, agents, boardInstanceId, accessChanges] = await Promise.all([
       pool.query('select name, display_name, sort_order, in_others, hidden, icon, created_at from projects order by sort_order, name'),
       pool.query(`select c.id as _card_id, p.name as project, c.key, c.title, c.state, c.body, c.holder, c.version,
                          c.ask, c.suggest, c.options, c.steps, c.due_at, c.look, c.seen_at, c.answered_at, c.last_answer, c.preview_url,
@@ -540,6 +547,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
                   order by coalesce(t.cancelled_at, t.acked_at, t.withdrawn_at, t.created_at) desc limit 50`),
       listAgents(pool),
       getBoardInstanceId(pool),
+      listAccessChanges(pool),
     ]);
     const nowMs = Date.now();
     const STALE_AGENT_MS = 2 * 60 * 60 * 1000;
@@ -637,6 +645,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       open_tasks_next_after: openTasks.length ? openTasks[openTasks.length - 1].id_str : tasksAfter,
       recent_tasks: recentTasksRes.rows.map(mapTask),
       agents,
+      access_changes: accessChanges,
     };
   }
 
@@ -1263,19 +1272,21 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
         const ag = agRes.rows[0];
         if (!ag) throw new HttpError(404, { error: 'no_agent', message: `No agent ${explicitAgent}` });
         if (ag.revoked_at) throw new HttpError(409, { error: 'agent_revoked', message: `Agent ${explicitAgent} is revoked` });
+        const actions = effectivePermissions(ag.permissions)?.actions;
         if (!allows(ag.permissions?.projects, proj.name) ||
-            !allows(ag.permissions?.actions, 'fetch_replies') ||
-            !allows(ag.permissions?.actions, 'ack_replies')) {
+            !allows(actions, 'fetch_replies') ||
+            !allows(actions, 'ack_replies')) {
           throw new HttpError(403, { error: 'permission_denied', message: `Agent ${explicitAgent} cannot receive tasks for ${proj.name}` });
         }
         chosenAgentId = ag.id;
       } else {
         const agRes = await c.query('select id, permissions from agents where revoked_at is null order by id for share');
-        const eligible = agRes.rows.filter((ag) => (
-          allows(ag.permissions?.projects, proj.name) &&
-          allows(ag.permissions?.actions, 'fetch_replies') &&
-          allows(ag.permissions?.actions, 'ack_replies')
-        ));
+        const eligible = agRes.rows.filter((ag) => {
+          const actions = effectivePermissions(ag.permissions)?.actions;
+          return allows(ag.permissions?.projects, proj.name) &&
+            allows(actions, 'fetch_replies') &&
+            allows(actions, 'ack_replies');
+        });
         if (eligible.length === 0) {
           throw new HttpError(400, { error: 'no_eligible_agent', message: `No active agent can receive tasks for ${proj.name}` });
         }
@@ -1375,9 +1386,10 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       if (!explicitAgent && old.agent_id !== targetAgentId) {
         throw new HttpError(409, { error: 'conflict', message: 'Task recipient changed; retry again' });
       }
+      const actions = effectivePermissions(ag.permissions)?.actions;
       if (!allows(ag.permissions?.projects, old.project) ||
-          !allows(ag.permissions?.actions, 'fetch_replies') ||
-          !allows(ag.permissions?.actions, 'ack_replies')) {
+          !allows(actions, 'fetch_replies') ||
+          !allows(actions, 'ack_replies')) {
         throw new HttpError(403, { error: 'permission_denied', message: `Agent ${targetAgentId} cannot receive tasks for ${old.project}` });
       }
       if (old.cancelled_at) throw new HttpError(409, { error: 'already_cancelled', message: 'This task was cancelled by the owner' });
@@ -1574,6 +1586,10 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       if (wait) return send(res, 429, { error: 'rate_limited' }, { 'retry-after': String(wait) });
       return send(res, 401, { error: 'bad_admin_key' }, { 'www-authenticate': 'Bearer' });
     }
+    // The switch routes come first: their fixed paths would otherwise read as agent ids.
+    if (req.method === 'POST' && rest === 'agents/access') return send(res, 200, await setAccess(pool, await readJson(req), 'admin'));
+    if (req.method === 'POST' && rest === 'agents/access/off') return send(res, 200, await closeAccess(pool, await readJson(req), 'admin'));
+    if (req.method === 'POST' && rest === 'agents/access/undo') return send(res, 200, await undoAccess(pool, await readJson(req), 'admin'));
     const m = /^agents\/([^/]+)(?:\/(manifest|revoke|release|route))?$/.exec(rest);
     const key = `${req.method} ${m ? `agents/:id${m[2] ? `/${m[2]}` : ''}` : rest}`;
     switch (key) {
@@ -1639,8 +1655,10 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
         return send(res, 201, { agent: publicAgent(out.agent), token: out.token });
       }
       case 'GET agents/:id': {
-        const row = await getAgent(pool, decodeURIComponent(m[1]));
-        return row ? send(res, 200, { agent: row }) : send(res, 404, { error: 'no_agent' });
+        const id = decodeURIComponent(m[1]);
+        const row = await getAgent(pool, id);
+        if (!row) return send(res, 404, { error: 'no_agent' });
+        return send(res, 200, { agent: { ...row, access_changes: await listAccessChanges(pool, { agent: id }) } });
       }
       case 'PUT agents/:id/manifest': {
         const body = await readJson(req);

@@ -1,6 +1,6 @@
 # Agent API
 
-Agents use seven actions. The HTTP API and the MCP server expose the same actions through the same code
+Agents use eight actions. The HTTP API and the MCP server expose the same actions through the same code
 (`src/actions.js`), so the same input gets the same answer, including the same refusals.
 
 ## Authentication
@@ -22,7 +22,30 @@ Agents use seven actions. The HTTP API and the MCP server expose the same action
   `{"error":"rate_limited"}`. Repeated bad tokens from one address are also slowed down.
 - Request bodies are limited to 256 KB (`413`). Bodies must be JSON (`415` otherwise).
 - Permissions (`agents.permissions`) are checked on every call, in this order: action, then project. The default is
-  full access: `{"v":1,"projects":"*","actions":"*"}`.
+  full access: `{"v":1,"projects":"*","actions":"*"}`. The owner can switch reading and writing off and on again
+  (see "Read and write switches").
+
+## Read and write switches
+
+The board owner can narrow an agent after it joined, on the Agents page or with `board agent access <id>`. Every action
+belongs to one of two switches:
+
+| switch | actions |
+|---|---|
+| `read` | `list_projects`, `list_cards`, `search_cards`, `read_card` |
+| `write` | `write_card`, `ask_owner`, `fetch_replies`, `ack_replies` |
+
+- A switch is on (for good, or until a set time), off, or partial when the agent was given a hand-picked action list.
+- At its end time a switch stops allowing. Nothing has to run for that, and no audit entry is written at that moment.
+- Turning a switch off takes effect on the next request; a write already in flight either finishes first or is refused.
+- Each change by the owner or administrator is one `agent.access.read` or `agent.access.write` audit entry with the
+  state before and after. A change can be undone while it is still the latest one of its switch. Undo never reopens
+  access whose end time has passed.
+- A refused action answers `403` with `why: "permission_denied"` and `permission` (`read` or `write`), plus
+  `expired_at` when that switch ran out. The switches do not change which projects an agent may use.
+- Switching everything off keeps the token, so `/me` still answers and shows the state; `board agent remove` revokes.
+- With `write` off an agent cannot be sent tasks or get a delivery permit, because both need `fetch_replies` and
+  `ack_replies`. Cards it already holds stay with it.
 
 ## HTTP
 
@@ -36,7 +59,7 @@ A refusal has a fixed shape and an HTTP status that matches `why`:
 | why | HTTP | meaning |
 |---|---|---|
 | `invalid-input` | 400 | a field is missing, malformed or unknown |
-| `permission_denied` | 403 | the agent may not use this action or project |
+| `permission_denied` | 403 | the agent may not use this action or project (`permission`, `expired_at`: see switches) |
 | `not-found` | 404 | no such project (or card, where the action needs one) |
 | `stale-base` | 409 | the card changed since you read it; `card` holds the current version |
 | `conflict` | 409 | temporary conflict (for example, a card is inside the owner's 5-second undo window); retry shortly |
@@ -84,6 +107,16 @@ Input `{}`. Output `{"projects": [{"name", "created_at"}], "snapshot_at"}`, filt
 Input `{"project"?, "state"?}`. Without `project`, cards of every project the agent may use. Output `{"cards": [card]}`,
 newest change first, without `body`, at most 500. Cards whose owner reply is still inside its server-side undo window
 (`hold_until > now`) appear as `state: "you"` (and are excluded from `state: "waiting"` queries) until the window ends.
+
+### search_cards
+
+Input `{"query", "project"?, "limit"?, "cursor"?}`. `query` (up to 200 characters) is split into words, and each word
+must appear, in any case, in the card's title, key, body, question or suggestion (only title and key for an agent that
+may not `read_card`). Finished cards are included. Output `{"cards": [{"project", "key", "title", "state",
+"updated_at", "snippet"?}], "next_cursor"}`, newest card first; `limit` is 1 to 50, default 20. `snippet` is a short
+piece of the matching text. Pass `next_cursor` back as `cursor` for the next page; it is `null` on the last one.
+Results follow the agent's project permission (an unknown `project` is `404`, one it may not use `403`). A card whose
+owner reply can still be undone shows `state: "you"`, as in `list_cards`.
 
 ### read_card
 
@@ -179,10 +212,11 @@ unacknowledged reply or task was undone, superseded by a retry, or withdrawn, `a
 
 ## Agent self-service
 
-These use the agent's own token (except `/join`, which uses an invite token) and are not part of the seven actions:
+These use the agent's own token (except `/join`, which uses an invite token) and are not part of the eight actions:
 
-- `GET /api/v1/me`: the agent's id, label, kind, channel, permissions, route metadata (`route_version`,
-  `route_bound_by`), and stored manifest.
+- `GET /api/v1/me`: the agent's id, label, kind, channel, permissions (what it may do right now), `access` (each
+  switch with `on`, `partial`, `until`, `expired_at`), route metadata (`route_version`, `route_bound_by`), and stored
+  manifest.
 - `PUT /api/v1/me/manifest`: store the install manifest (no secrets allowed).
 - `PUT /api/v1/me/model_speed`: hourly reply-speed sums from this agent's computer, as `board speed` sends them:
   `{"days": [{"day": "YYYY-MM-DD", "rows": [[epochHour, model, replies, samples, tokens, ms], ...]}]}`. Each day sent
@@ -207,7 +241,15 @@ The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`)
 - `GET /owner/state`: full board snapshot including `projects`, `cards` (with computed `reply_issue`, `pending_undo`, and
   `agent_stale`: the holder was removed, or has been silent for two hours while the card is `doing` or while it has not
   fetched an owner reply on a `waiting` card), open `questions`, recent `answered` (with `superseded_by` and
-  `hold_until`), paginated `open_tasks` (`tasks_after` / `tasks_limit`), `recent_tasks`, and `agents`.
+  `hold_until`), paginated `open_tasks` (`tasks_after` / `tasks_limit`), `recent_tasks`, `agents` (each with `access`)
+  and `access_changes` (the latest 30 switch changes, each with what `undo` would restore, or `null`).
+- `POST /owner/agents/access` (`{"id", "switch": "read"|"write", "on", "hours"?, "until"?}`), `POST
+  /owner/agents/access/off` (`{"id"}`, both switches at once) and `POST /owner/agents/access/undo` (`{"change_id"}`).
+  `hours` (1 to 8784) is counted by the server; `until` is an ISO-8601 time with a time zone; neither goes with
+  switching off. Success: `{"ok": true, "changed", "agent": {"id", "permissions", "access"}}`, where `changed` says
+  whether anything was different; `/off` also lists its `change_ids`. Errors: `404` `no_agent` or `change_not_found`; `409` `agent_revoked`, `access_changed` or
+  `nothing_to_undo`. The same three paths exist under `/admin/`, and `GET /admin/agents/:id` returns `access` and
+  `access_changes`.
 - `POST /owner/reply`: answer a question (`question_id` plus `option` or `text`, and optional integer `undo_window_ms`
   from `0` to `15000`). Distinguishes `409 agent_revoked` from `409 question_superseded` and `409 already_answered`.
 - `POST /owner/reply/undo`: cancel a reply (`reply_id`) while it is still inside its `hold_until` window and reopen the

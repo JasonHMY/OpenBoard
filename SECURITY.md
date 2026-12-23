@@ -14,8 +14,9 @@ Report a vulnerability privately to the maintainers of the repository you got th
 ## Who it trusts
 
 - **The machine's user** who can read `.env` or run Docker is the administrator. Keep `.env` at mode 600.
-- **Each agent** may use the seven actions its permissions allow, on the projects they allow. Agents never get the
-  admin key or owner sessions.
+- **Each agent** may use the eight actions its permissions allow, on the projects they allow. Agents never get the
+  admin key or owner sessions. The owner can switch an agent's reading or writing off, or on until a set time; each
+  change is in the audit log.
 - **The owner** signs in with a one-time link and may read everything and answer questions.
 
 ## Threat model
