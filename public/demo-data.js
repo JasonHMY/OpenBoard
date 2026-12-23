@@ -789,6 +789,7 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
           preview_origins: [],
           projects: structuredClone(sortedProjects()),
           cards: structuredClone(mappedCards),
+          has_older_cards: false,
           questions: structuredClone(sortedQuestions),
           answered: structuredClone(answered.slice(0, 50)),
           open_tasks: structuredClone(openTasks),

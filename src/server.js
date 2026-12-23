@@ -33,6 +33,13 @@ const PROJECT_ICONS = new Set([
 ]);
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+// The page's snapshot carries the newest cards; GET /owner/search looks through the older ones.
+const STATE_CARDS = 1000;
+const STATE_CARD_COLS = `p.name as project, c.key, c.title, c.state, c.body, c.holder, c.version,
+  c.ask, c.suggest, c.options, c.steps, c.due_at, c.look, c.seen_at, c.answered_at, c.last_answer, c.preview_url,
+  c.updated_at, c.updated_by`;
+
 export const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 const BAD_TOKEN = { error: 'bad_token' };
 const BAD_TOKEN_HEADERS = { 'www-authenticate': 'Bearer error="invalid_token"' };
@@ -468,6 +475,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     }
     if (!(await sessionValid(pool, session))) return send(res, 401, { error: 'login_required' });
     if (rest === 'state' && req.method === 'GET') return send(res, 200, await ownerState(url));
+    if (rest === 'search' && req.method === 'GET') return send(res, 200, await ownerSearch(url));
     if (rest === 'audit' && req.method === 'GET') return send(res, 200, await auditPage(url));
     if (rest === 'speed' && req.method === 'GET') return send(res, 200, await readModelSpeed(pool));
     if (rest === 'reply' && req.method === 'POST') return send(res, 200, await ownerReply(await readJson(req)));
@@ -502,10 +510,9 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
 
     const [projects, cards, questions, answered, cardYouReplies, openTasksRes, openTasksCount, recentTasksRes, agents, boardInstanceId, accessChanges] = await Promise.all([
       pool.query('select name, display_name, sort_order, in_others, hidden, icon, created_at from projects order by sort_order, name'),
-      pool.query(`select c.id as _card_id, p.name as project, c.key, c.title, c.state, c.body, c.holder, c.version,
-                         c.ask, c.suggest, c.options, c.steps, c.due_at, c.look, c.seen_at, c.answered_at, c.last_answer, c.preview_url,
-                         c.updated_at, c.updated_by
-                  from cards c join projects p on p.id = c.project_id order by c.updated_at desc limit 1000`),
+      pool.query(`select c.id as _card_id, ${STATE_CARD_COLS}
+                  from cards c join projects p on p.id = c.project_id
+                  order by c.updated_at desc, c.id desc limit ${STATE_CARDS}`),
       pool.query(`select q.id, q.source, q.card_id, q.agent_id, a.label as agent_label, p.name as project, q.card_key as key,
                          q.body, q.suggest, q.options, q.created_at
                   from messages q join agents a on a.id = q.agent_id join projects p on p.id = q.project_id
@@ -622,6 +629,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       preview_origins: config.previewOrigins ?? [],
       projects: projects.rows,
       cards: mappedCards,
+      has_older_cards: cards.rows.length === STATE_CARDS,
       questions: questions.rows.map((q) => ({
         ...q,
         id: formatWireId(q.id),
@@ -647,6 +655,28 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       agents,
       access_changes: accessChanges,
     };
+  }
+
+  // Matches what the page's quick jump matches (title, key, project and state), on cards the snapshot left out.
+  async function ownerSearch(url) {
+    const query = (url.searchParams.get('query') ?? '').trim().toLowerCase();
+    if (!query || query.length > 200) {
+      throw new HttpError(400, { error: 'invalid_input', message: 'query must be 1 to 200 characters' });
+    }
+    const older = await pool.query(`select c.id, p.name as project, p.display_name, c.key, c.title, c.state
+      from cards c join projects p on p.id = c.project_id
+      where not p.hidden and c.id not in (select id from cards order by updated_at desc, id desc limit ${STATE_CARDS})
+      order by c.updated_at desc, c.id desc`);
+    const ids = older.rows
+      .filter((r) => [r.title, r.key, r.project, r.display_name, r.state].some((v) => String(v ?? '').toLowerCase().includes(query)))
+      .slice(0, 20)
+      .map((r) => String(r.id));
+    if (!ids.length) return { cards: [] };
+    const { rows } = await pool.query(`select ${STATE_CARD_COLS}
+      from cards c join projects p on p.id = c.project_id
+      where c.id in (${ids.map((_, i) => `cast($${i + 1} as bigint)`).join(', ')})
+      order by c.updated_at desc, c.id desc`, ids);
+    return { cards: rows.map((c) => ({ ...c, agent_stale: false, reply_issue: null, pending_undo: null })) };
   }
 
   function tsParam(c, index) {

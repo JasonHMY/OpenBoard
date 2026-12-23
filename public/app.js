@@ -292,6 +292,50 @@ function renderRichBody(text, updatedAt, cardKey, canReply) {
   return el;
 }
 
+// A long card keeps its history as entries that start with a time, oldest first. The newest one shows and the rest
+// fold under it. Cards with charts, timelines, tables or other visual blocks stay whole.
+const STAMP = /(?:(?:\d{4}-)?(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\d|3[01])[ \t]+)?(?:[01]?\d|2[0-3]):[0-5]\d/.source;
+const ENTRY_START = new RegExp(String.raw`^\s*(?:\[${STAMP}\]|${STAMP}(?:[ \t]+|[:\uff1a]|$))`);
+const VISUAL_LINE = /^\s*(?:(?:Chart|Timeline|Metrics|Diff|Options|Tabs)\s*:|(?:\u5c0f\u56fe|\u65f6\u95f4\u7ebf)\s*[:\uff1a])/i;
+const TABLE_ROW = /^\s*\|.*\|\s*$/;
+
+// {older, latest, count}, or null when the card reads fine as it is.
+function splitHistory(body) {
+  if ([...body.replaceAll('**', '')].length < 260) return null;
+  const lines = body.split(/\r\n|[\n\r\v\f\u001c-\u001e\u0085\u2028\u2029]/);
+  if (lines.some((line, i) => VISUAL_LINE.test(line) || (TABLE_ROW.test(line) && TABLE_ROW.test(lines[i + 1] ?? '')))) return null;
+  const starts = [];
+  let fence = '';
+  let seen = false;
+  for (const [i, line] of lines.entries()) {
+    const text = line.trim();
+    if (fence) {
+      if (text.startsWith(fence) && [...text].every((ch) => ch === fence[0])) fence = '';
+      continue;
+    }
+    fence = /^(?:`{3,}|~{3,})/.exec(text)?.[0] ?? '';
+    const head = /^\*\*([^*]+)\*\*/.exec(text)?.[1] ?? text;
+    if (!fence && seen && ENTRY_START.test(head)) starts.push(i);
+    seen ||= Boolean(text);
+  }
+  if (!starts.length) return null;
+  const at = starts.at(-1);
+  return { older: lines.slice(0, at).join('\n').trim(), latest: lines.slice(at).join('\n').trim(), count: starts.length + 1 };
+}
+
+// The body of an opened card. A card that waits on the owner is never folded: the whole context is the question.
+function cardBodyNodes(c, isYou, canReply) {
+  const id = cardId(c);
+  const history = isYou ? null : splitHistory(c.body);
+  if (!history) return [renderRichBody(c.body, c.updated_at, id, canReply)];
+  const fold = h('details', { class: 'card-history' },
+    h('summary', { text: fill('cardHistory', { n: history.count }) }),
+    renderRichBody(history.older, c.updated_at, `${id}::older`, false));
+  fold.open = cardUiState.get(`${id}::history`) === true;
+  fold.addEventListener('toggle', () => cardUiState.set(`${id}::history`, fold.open));
+  return [renderRichBody(history.latest, c.updated_at, id, canReply), fold];
+}
+
 // Owner session lives strictly in origin-bound localStorage (never in cookies).
 // In /demo mode, real owner storage is NEVER read, written, or cleared.
 let session = null;
@@ -770,9 +814,7 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
 
     if (!loggingOut) {
       render({ animateFlip: true });
-      const toastMsg = payload.option
-        ? `${t('repliedChoice')}: ${payload.option}`
-        : t('repliedText');
+      const toastMsg = payload.option ? fill('repliedChoice', { choice: payload.option }) : t('repliedText');
       const holdMs = entry.holdUntil ? Math.max(1500, Math.min(UNDO_WINDOW_MS, Date.parse(entry.holdUntil) - Date.now())) : UNDO_WINDOW_MS;
       entry.toastId = undoStack.push(toastMsg, {
         duration: Number.isFinite(holdMs) ? holdMs : UNDO_WINDOW_MS,
@@ -882,6 +924,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   if (!preserveUncommittedDrafts) ui.drafts.clear();
   persistDrafts();
   cardUiState.clear();
+  keptCards.clear();
   ui.dirtyWhileSelecting = false;
   pendingReplies.clear();
   optimisticUndos.clear();
@@ -968,6 +1011,7 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
   data.open_tasks_next_after = nextAfter;
   ui.taskPagesLoaded = pagesFetched;
   ui.openTasks = allTasks;
+  keepOpenedCards(data);
   notifyNewAttention(ui.data, data);
   ui.data = data;
   pruneSyncedReplies(data, seq);
@@ -1255,6 +1299,7 @@ function renderChrome() {
   $('side-settings-label').textContent = t('settings');
   $('top-more').setAttribute('aria-label', t('moreMenu'));
   $('shortcuts-top').textContent = t('shortcutsTitle');
+  $('find-top').textContent = t('findCards');
   $('update-message').textContent = t('newVersionAvailable');
   $('refresh-now').textContent = t('refreshNow');
   $('update-banner').hidden = !APP_VERSION || !ui.data?.asset_version || APP_VERSION === ui.data.asset_version;
@@ -1279,6 +1324,7 @@ function renderChrome() {
   $('logout-top').hidden = !signedIn;
   $('cmdk-top').hidden = !signedIn;
   $('shortcuts-top').hidden = !signedIn || !compactTop.matches;
+  $('find-top').hidden = !signedIn || !compactTop.matches;
   $('mobile-nav').hidden = !signedIn;
   const hasVisibleProjects = signedIn && (d?.projects ?? []).some((p) => !p.hidden);
   $('compose-dock').hidden = !hasVisibleProjects;
@@ -1914,7 +1960,7 @@ function populateCardBody(entry, c, { isYou, q }) {
     const why = t(holder?.channel?.startsWith('push-') ? 'awayRelay' : 'awaySession');
     nodes.push(h('p', { class: 'agent-away', text: fill(c.state === 'waiting' ? 'awayReply' : 'awayWork', { agent: agentName(c.holder), why }) }));
   }
-  if (c.body) nodes.push(renderRichBody(c.body, c.updated_at, cardId(c), isYou && Boolean(q)));
+  if (c.body) nodes.push(...cardBodyNodes(c, isYou, isYou && Boolean(q)));
   if (c.steps?.length) nodes.push(renderStepsBox(c.steps));
   if (c.last_answer && !isYou) {
     nodes.push(h('div', { class: 'last-ans', text: `${t('lastAnswerLabel')}: ${c.last_answer}` }));
@@ -3035,12 +3081,18 @@ function syncMenuMode() {
   menu.setAttribute('role', compactTop.matches ? 'menu' : 'group');
   for (const item of menu.children) item.setAttribute('role', compactTop.matches ? 'menuitem' : 'button');
   $('shortcuts-top').hidden = !ui.data || !compactTop.matches;
+  $('find-top').hidden = !ui.data || !compactTop.matches;
   syncNotificationControls();
 }
 syncMenuMode();
 compactTop.addEventListener('change', syncMenuMode);
 more.addEventListener('click', () => showMenu(menu.hidden));
 $('shortcuts-top').addEventListener('click', openShortcuts);
+$('find-top').addEventListener('click', () => {
+  showMenu(false);
+  more.focus();   // closing the search goes back here
+  openCmdk();
+});
 document.addEventListener('click', ev => {
   if (compactTop.matches && !menu.hidden && !more.contains(ev.target)) showMenu(false);
 });
@@ -3075,6 +3127,7 @@ async function resetDemo() {
     entry.state = 'aborted';
   }
   cardUiState.clear();
+  keptCards.clear();
   ui.dirtyWhileSelecting = false;
   pendingReplies.clear();
   optimisticUndos.clear();
@@ -3419,6 +3472,35 @@ let cmdkItems = [];
 let cmdkActive = 0;
 let cmdkTriggerEl = null;
 
+// The page holds only the newest cards. Older ones are asked for while the owner types, and stay once opened.
+let olderCards = [];
+let olderTimer;
+const keptCards = new Map();
+
+function keepOpenedCards(data) {
+  const ids = new Set(data.cards.map(cardId));
+  data.cards.push(...[...keptCards.values()].filter((c) => !ids.has(cardId(c))));
+}
+
+function findOlderCards() {
+  clearTimeout(olderTimer);
+  olderCards = [];
+  const query = $('cmdk-input').value.trim();
+  if (!query || !ui.data?.has_older_cards) return;
+  olderTimer = setTimeout(async () => {
+    const epoch = sessionEpoch;
+    const res = await api(`/owner/search?query=${encodeURIComponent(query)}`).catch(() => null);
+    if (epoch !== sessionEpoch || res?.status !== 200 || query !== $('cmdk-input').value.trim() || !$('cmdk-dialog').open) return;
+    olderCards = res.data.cards;
+    // Keep the highlighted row: the older cards are listed above the actions.
+    const chosen = cmdkItems[cmdkActive];
+    const again = buildCmdkItems($('cmdk-input').value)
+      .findIndex((item) => item.group === chosen?.group && item.title === chosen?.title && item.sub === chosen?.sub);
+    if (again >= 0) cmdkActive = again;
+    renderCmdkList();
+  }, 250);
+}
+
 function buildCmdkItems(query) {
   const q = query.trim().toLowerCase();
   const matches = (...parts) => !q || parts.some((s) => String(s ?? '').toLowerCase().includes(q));
@@ -3441,7 +3523,8 @@ function buildCmdkItems(query) {
       });
     }
   }
-  for (const c of d.cards) {
+  const loaded = new Set(d.cards.map(cardId));
+  for (const c of [...d.cards, ...olderCards.filter((older) => !loaded.has(cardId(older)))]) {
     if (!visibleSet.has(c.project)) continue;
     if (matches(c.title, c.key, c.project, projectLabel(c.project), c.state)) {
       items.push({
@@ -3449,6 +3532,10 @@ function buildCmdkItems(query) {
         title: c.title,
         sub: `${projectLabel(c.project)} \u00b7 ${t(`state_${c.state}`)}`,
         run: () => {
+          if (ui.data && !ui.data.cards.some((x) => cardId(x) === cardId(c))) {
+            keptCards.set(cardId(c), c);
+            ui.data.cards.push(c);
+          }
           ui.view = 'board';
           ui.project = visible.some((p) => p.name === c.project) ? c.project : ALL_PROJECT;
           const id = cardId(c), latest = getDisplayData();   // the card may have moved while the search was open
@@ -3521,6 +3608,7 @@ function openCmdk() {
   const dlg = $('cmdk-dialog');
   $('cmdk-input').value = '';
   cmdkActive = 0;
+  findOlderCards();
   renderCmdkList();
   if (typeof dlg.showModal === 'function') {
     if (!dlg.open) dlg.showModal();
@@ -3549,6 +3637,7 @@ $('cmdk-top').addEventListener('click', openCmdk);
 $('cmdk-close').addEventListener('click', () => closeCmdk({ restoreFocus: true }));
 $('cmdk-input').addEventListener('input', () => {
   cmdkActive = 0;
+  findOlderCards();
   renderCmdkList();
 });
 $('cmdk-input').addEventListener('keydown', (ev) => {

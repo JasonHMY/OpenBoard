@@ -238,9 +238,10 @@ These use the agent's own token (except `/join`, which uses an invite token) and
 
 The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`) that a one-time login link opens:
 
-- `GET /owner/state`: full board snapshot including `projects`, `cards` (with computed `reply_issue`, `pending_undo`, and
-  `agent_stale`: the holder was removed, or has been silent for two hours while the card is `doing` or while it has not
-  fetched an owner reply on a `waiting` card), open `questions`, recent `answered` (with `superseded_by` and
+- `GET /owner/state`: board snapshot including `projects`, `cards` (the newest 1000, and `has_older_cards` says there
+  may be older ones; each with computed `reply_issue`, `pending_undo`, and `agent_stale`: the holder was removed, or
+  has been silent for two hours while the card is `doing` or while it has not fetched an owner reply on a `waiting`
+  card), open `questions`, recent `answered` (with `superseded_by` and
   `hold_until`), paginated `open_tasks` (`tasks_after` / `tasks_limit`), `recent_tasks`, `agents` (each with `access`)
   and `access_changes` (the latest 30 switch changes, each with what `undo` would restore, or `null`).
 - `POST /owner/agents/access` (`{"id", "switch": "read"|"write", "on", "hours"?, "until"?}`), `POST
@@ -250,6 +251,8 @@ The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`)
   whether anything was different; `/off` also lists its `change_ids`. Errors: `404` `no_agent` or `change_not_found`; `409` `agent_revoked`, `access_changed` or
   `nothing_to_undo`. The same three paths exist under `/admin/`, and `GET /admin/agents/:id` returns `access` and
   `access_changes`.
+- `GET /owner/search?query=`: up to 20 cards older than the snapshot whose title, key, project or state contains
+  `query`, hidden projects left out, in the same shape as the snapshot's `cards`.
 - `POST /owner/reply`: answer a question (`question_id` plus `option` or `text`, and optional integer `undo_window_ms`
   from `0` to `15000`). Distinguishes `409 agent_revoked` from `409 question_superseded` and `409 already_answered`.
 - `POST /owner/reply/undo`: cancel a reply (`reply_id`) while it is still inside its `hold_until` window and reopen the

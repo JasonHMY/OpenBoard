@@ -1291,11 +1291,12 @@ dialog.ds-drawer.pv-drawer[data-dragging] .pv-frame {
 .v-tabs [role="tablist"] { display: flex; gap: 4px; flex-wrap: wrap; }
 .v-tabs [aria-selected="true"], .v-diff [aria-pressed="true"] { background: var(--fill); color: var(--accent-ink); }
 .v-disc summary { cursor: pointer; font-weight: var(--w-strong); }
+.card-history > summary { cursor: pointer; color: var(--accent-text); font-size: 13px; padding: 4px 0; }
 .v-disc-body, .v-tabs [role="tabpanel"] { padding-top: 8px; }
 
 @media (pointer: coarse), (max-width: 959px) {
   input, textarea, select { font-size: 16px !important; }
-  button, .util-btn, .icon-btn, .mtab, .mview, #top-more, .v-disc summary {
+  button, .util-btn, .icon-btn, .mtab, .mview, #top-more, .v-disc summary, .card-history > summary {
     min-height: 44px !important;
     min-width: 44px !important;
   }
