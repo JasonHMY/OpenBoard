@@ -113,8 +113,9 @@ export async function undoAccess(pool, body, actor) {
     if (!row || !LOG_ACTIONS.includes(row.action)) throw new AgentError(404, 'change_not_found', 'No such access change');
     const name = row.action.slice('agent.access.'.length);
     const agent = await lockAgent(c, row.target);
-    const latest = await c.query('select max(id) as id from audit where action = $1 and target = $2', [row.action, row.target]);
-    if (String(latest.rows[0].id) !== changeId) {
+    // Cast in the query: SQLite only returns ids past 2^53 whole for a plain id column or text, not for max().
+    const latest = await c.query('select cast(max(id) as text) as id from audit where action = $1 and target = $2', [row.action, row.target]);
+    if (latest.rows[0].id !== changeId) {
       const { on } = describeSwitch(name, switchState(agent.permissions, name));
       throw new AgentError(409, 'access_changed', `This switch changed again since; it is ${on ? 'on' : 'off'} now`);
     }

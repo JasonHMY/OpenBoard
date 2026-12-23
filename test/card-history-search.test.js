@@ -22,12 +22,13 @@ async function writer(board) {
   return { token, write };
 }
 
-// One finished card, then 1000 newer ones, so the page's snapshot no longer carries the first.
-async function buryOneCard(board, write) {
-  await write('archive-target', { title: 'Quarterly archive target', state: 'done' });
+// Backdates the named cards and adds 1000 newer ones, so the page's snapshot no longer carries them.
+async function bury(board, ...keys) {
   await tx(board.pool, async (c) => {
     const { rows } = await c.query("select id from projects where name = 'alpha'");
-    await c.query("update cards set updated_at = $1 where key = 'archive-target'", [new Date(Date.now() - 400 * day).toISOString()]);
+    for (const key of keys) {
+      await c.query('update cards set updated_at = $1 where key = $2', [new Date(Date.now() - 400 * day).toISOString(), key]);
+    }
     for (let i = 0; i < 1000; i += 1) {
       await c.query(
         "insert into cards (project_id, key, title, state, version, updated_by, updated_at) values ($1, $2, $3, 'done', 1, 'owner', $4)",
@@ -35,6 +36,11 @@ async function buryOneCard(board, write) {
       );
     }
   });
+}
+
+async function buryOneCard(board, write) {
+  await write('archive-target', { title: 'Quarterly archive target', state: 'done' });
+  await bury(board, 'archive-target');
 }
 
 test('the search for older cards is for the owner and returns only cards the snapshot left out', async (t) => {
@@ -56,12 +62,49 @@ test('the search for older cards is for the owner and returns only cards the sna
     [['alpha', 'archive-target', 'Quarterly archive target', 'done', false, null, null]]);
   assert.deepEqual(Object.keys(found.data.cards[0]).sort(), Object.keys(snapshot.cards[0]).sort());
   assert.deepEqual((await search('filler')).data.cards, [], 'cards the page already has are not repeated');
+  // The snapshot adds the named older cards once each and ignores names that are not cards.
+  const named = await owner('GET', '/owner/state?keep=alpha/archive-target&keep=alpha/filler-1&keep=alpha/none&keep=nonsense&keep=alpha/a%00');
+  assert.equal(named.status, 200, JSON.stringify(named.data));
+  assert.equal(named.data.cards.length, snapshot.cards.length + 1);
+  assert.equal(named.data.cards.filter((c) => c.key === 'archive-target').length, 1);
   assert.deepEqual((await search('%')).data.cards, [], 'query characters are plain text');
   assert.equal((await search('  ')).status, 400);
   assert.equal((await search('x'.repeat(201))).status, 400);
   assert.equal((await fetch(`${board.base}/owner/search?query=archive`)).status, 401);
   await board.pool.query("update projects set hidden = true where name = 'alpha'");
   assert.deepEqual((await search('archive')).data.cards, [], 'the page does not list hidden projects');
+});
+
+test('an older card found by search still shows what became of the owner reply and its agent', async (t) => {
+  const board = await startBoard();
+  t.after(() => board.close());
+  const { token, write } = await writer(board);
+  const owner = await board.owner();
+  const state = async () => (await owner('GET', '/owner/state')).data;
+  const answer = async (key, extra) => {
+    await write(key, { state: 'you', ask: 'Ship it?', options: ['Ship it', 'Wait'] });
+    const question = (await state()).questions.find((q) => q.key === key);
+    const r = await owner('POST', '/owner/reply', { question_id: question.id_str, option: 'Ship it', ...extra });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    return r.data.reply_id_str;
+  };
+  const lost = await answer('lost-reply');
+  const acked = await board.act(token, 'ack_replies', { receipts: [{ reply_id: lost, status: 'failed', refusal: 'hook offline' }] });
+  assert.equal(acked.status, 200, JSON.stringify(acked.data));
+  await answer('held-reply', { undo_window_ms: 15000 });
+  await write('quiet-work', {});
+  await board.pool.query('update agents set last_seen_at = $1 where id = $2', [new Date(Date.now() - 3 * 3_600_000).toISOString(), 'bot-a']);
+
+  const keys = ['held-reply', 'lost-reply', 'quiet-work'];
+  const status = (cards) => cards.filter((c) => keys.includes(c.key)).sort((a, b) => a.key.localeCompare(b.key))
+    .map((c) => [c.key, c.agent_stale, c.reply_issue, c.pending_undo]);
+  const recent = status((await state()).cards);
+  assert.deepEqual(recent.map(([key, stale, issue, undo]) => [key, stale, issue?.status ?? null, Boolean(undo)]),
+    [['held-reply', true, null, true], ['lost-reply', false, 'failed', false], ['quiet-work', true, null, false]]);
+  await bury(board, ...keys);
+  assert.deepEqual(status((await state()).cards), []);
+  const found = await owner('GET', '/owner/search?query=card');
+  assert.deepEqual(status(found.data.cards), recent);
 });
 
 test('long cards open on their newest entry, replies are confirmed plainly, and older cards can be found', { timeout: 120000 }, async (t) => {
@@ -168,6 +211,15 @@ test('long cards open on their newest entry, replies are confirmed plainly, and 
   await evalJs('document.activeElement?.blur(); poll()');
   await new Promise((resolve) => setTimeout(resolve, 300));
   assert.equal(await evalJs("Boolean(el('[data-card=\"alpha/archive-target\"].open'))"), true);
+
+  // Every refresh brings the found card's current version, never the copy taken when it was found.
+  const titled = "el('[data-card=\"alpha/archive-target\"]')?.textContent.includes('Archive target, renamed')";
+  await board.pool.query("update cards set title = 'Archive target, renamed' where key = 'archive-target'");
+  await evalJs('document.activeElement?.blur(); poll()');
+  assert.equal(await evalJs(titled), true, 'a change to a card older than the snapshot reaches the page');
+  await board.pool.query("delete from cards where key = 'archive-target'");
+  await evalJs('document.activeElement?.blur(); poll()');
+  await ready("!el('[data-card=\"alpha/archive-target\"]')");
 
   // Phones: the first row of the menu finds cards, and the search closes once one is picked.
   assert.equal(await evalJs("Boolean(el('#find-top').offsetWidth)"), false, 'desktop has its own quick jump button');

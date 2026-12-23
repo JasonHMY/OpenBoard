@@ -6,7 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { runAction } from '../src/actions.js';
 import { writeToken } from '../src/install.js';
-import { REPO, startBoard, tempDir } from './helpers.js';
+import { REPO, setNextSeq, startBoard, tempDir } from './helpers.js';
 
 const execFileP = promisify(execFile);
 const READ = ['list_projects', 'list_cards', 'search_cards', 'read_card'];
@@ -158,6 +158,21 @@ describe('owner-managed read and write switches', () => {
     assert.equal((await owner('POST', '/owner/agents/access/undo', { change_id: redo.id })).status, 200);
     assert.equal((await card(token, 'off-again')).status, 403);
     assert.equal((await owner('POST', '/owner/agents/access/undo', { change_id: '999999' })).status, 404);
+  });
+
+  test('undo works on change ids past the safe integer range', async () => {
+    const { id, token } = await agent();
+    // Odd ids above 2^53: a number would round them to a neighbour.
+    await setNextSeq(board.pool, 'audit', '9007199254740993');
+    assert.equal((await set({ id, switch: 'write', on: false })).status, 200);
+    const [off] = await changes(id);
+    assert.equal(off.id, '9007199254740993');
+    const undone = await owner('POST', '/owner/agents/access/undo', { change_id: off.id });
+    assert.equal(undone.status, 200, JSON.stringify(undone.data));
+    assert.equal((await card(token, 'big-undo')).status, 200);
+    const stale = await owner('POST', '/owner/agents/access/undo', { change_id: off.id });
+    assert.equal(stale.status, 409, JSON.stringify(stale.data));
+    assert.equal(stale.data.error, 'access_changed');
   });
 
   test('undo never reopens access whose time has passed', async () => {

@@ -243,7 +243,8 @@ The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`)
   has been silent for two hours while the card is `doing` or while it has not fetched an owner reply on a `waiting`
   card), open `questions`, recent `answered` (with `superseded_by` and
   `hold_until`), paginated `open_tasks` (`tasks_after` / `tasks_limit`), `recent_tasks`, `agents` (each with `access`)
-  and `access_changes` (the latest 30 switch changes, each with what `undo` would restore, or `null`).
+  and `access_changes` (the latest 30 switch changes, each with what `undo` would restore, or `null`). Repeat
+  `keep=project/key` (up to 50) to have `cards` carry those cards as well, however old they are.
 - `POST /owner/agents/access` (`{"id", "switch": "read"|"write", "on", "hours"?, "until"?}`), `POST
   /owner/agents/access/off` (`{"id"}`, both switches at once) and `POST /owner/agents/access/undo` (`{"change_id"}`).
   `hours` (1 to 8784) is counted by the server; `until` is an ISO-8601 time with a time zone; neither goes with
@@ -252,7 +253,7 @@ The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`)
   `nothing_to_undo`. The same three paths exist under `/admin/`, and `GET /admin/agents/:id` returns `access` and
   `access_changes`.
 - `GET /owner/search?query=`: up to 20 cards older than the snapshot whose title, key, project or state contains
-  `query`, hidden projects left out, in the same shape as the snapshot's `cards`.
+  `query`, hidden projects left out, in the same shape as the snapshot's `cards`, computed fields included.
 - `POST /owner/reply`: answer a question (`question_id` plus `option` or `text`, and optional integer `undo_window_ms`
   from `0` to `15000`). Distinguishes `409 agent_revoked` from `409 question_superseded` and `409 already_answered`.
 - `POST /owner/reply/undo`: cancel a reply (`reply_id`) while it is still inside its `hold_until` window and reopen the

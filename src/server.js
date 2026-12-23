@@ -34,11 +34,76 @@ const PROJECT_ICONS = new Set([
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-// The page's snapshot carries the newest cards; GET /owner/search looks through the older ones.
+// The page's snapshot carries the newest cards; GET /owner/search looks through the older ones, and the page
+// names the ones it has opened (?keep=project/key) so each snapshot carries their current version too.
 const STATE_CARDS = 1000;
+const KEEP_CARDS = 50;
 const STATE_CARD_COLS = `p.name as project, c.key, c.title, c.state, c.body, c.holder, c.version,
   c.ask, c.suggest, c.options, c.steps, c.due_at, c.look, c.seen_at, c.answered_at, c.last_answer, c.preview_url,
   c.updated_at, c.updated_by`;
+const STALE_AGENT_MS = 2 * 60 * 60 * 1000;
+// The owner's replies to waiting cards, newest first; `only` narrows the cards.
+const cardReplySql = (only = '') => `select q.card_id, q.id as question_id, q.agent_id, a.revoked_at as agent_revoked_at,
+  r.id as reply_id, r.receipt, r.refusal, r.withdrawn_at, r.hold_until, r.fetched_at, r.acked_at
+  from messages q
+  join cards c on c.id = q.card_id
+  join messages r on r.question_id = q.id and r.cancelled_at is null and r.superseded_by is null
+  join agents a on a.id = q.agent_id
+  where c.state = 'waiting'
+    and q.kind = 'question' and q.source = 'card_you' and q.card_id is not null
+    and q.withdrawn_at is null ${only}
+  order by r.id desc`;
+
+// Adds what a card shows beyond its own row: a holder gone quiet, and what became of the owner's reply.
+// Each row is STATE_CARD_COLS plus _card_id.
+function withCardStatus(rows, agents, replies) {
+  const nowMs = Date.now();
+  const agentById = new Map(agents.map((a) => [a.id, a]));
+  const latestCardReply = new Map();
+  for (const r of replies) {
+    const cid = String(r.card_id);
+    if (!latestCardReply.has(cid)) latestCardReply.set(cid, r);
+  }
+  return rows.map(({ _card_id: cardId, ...c }) => {
+    const ag = c.holder ? agentById.get(c.holder) : null;
+    const lastSeenMs = ag?.last_seen_at ? new Date(ag.last_seen_at).getTime() : NaN;
+    const latestR = latestCardReply.get(String(cardId));
+    // Silence matters while the agent is working, or while the owner's reply to it still waits.
+    const replyUnread = c.state === 'waiting' && latestR && latestR.agent_id === c.holder
+      && !latestR.fetched_at && !latestR.acked_at && !latestR.withdrawn_at;
+    const agentStale = Boolean(
+      c.state !== 'done' && ag && (
+        ag.revoked_at ||
+        ((c.state === 'doing' || replyUnread) && (!Number.isFinite(lastSeenMs) || (nowMs - lastSeenMs) > STALE_AGENT_MS))
+      ),
+    );
+    let replyIssue = null;
+    let pendingUndo = null;
+    if (c.state === 'waiting' && latestR) {
+      const holdMs = latestR.hold_until ? new Date(latestR.hold_until).getTime() : NaN;
+      if (!latestR.acked_at && !latestR.withdrawn_at && Number.isFinite(holdMs) && holdMs > nowMs) {
+        pendingUndo = {
+          reply_id: formatWireId(latestR.reply_id),
+          reply_id_str: formatWireIdStr(latestR.reply_id),
+          question_id: formatWireId(latestR.question_id),
+          question_id_str: formatWireIdStr(latestR.question_id),
+          hold_until: latestR.hold_until,
+        };
+      } else if (latestR.receipt === 'failed' || latestR.receipt === 'checking' || latestR.withdrawn_at) {
+        replyIssue = {
+          reply_id: formatWireId(latestR.reply_id),
+          reply_id_str: formatWireIdStr(latestR.reply_id),
+          question_id: formatWireId(latestR.question_id),
+          question_id_str: formatWireIdStr(latestR.question_id),
+          status: latestR.receipt || 'returned',
+          refusal: latestR.refusal ?? null,
+          agent_revoked: Boolean(latestR.agent_revoked_at),
+        };
+      }
+    }
+    return { ...c, agent_stale: agentStale, reply_issue: replyIssue, pending_undo: pendingUndo };
+  });
+}
 
 export const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 const BAD_TOKEN = { error: 'bad_token' };
@@ -507,8 +572,11 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     if (tasksAfter === null) throw new HttpError(400, { error: 'invalid_input', message: 'tasks_after must be 0 or a positive integer id' });
     const rawLimit = url?.searchParams?.get('tasks_limit');
     const tasksLimit = rawLimit ? Math.min(Math.max(Number(rawLimit) || 200, 1), 200) : 200;
+    const keep = (url?.searchParams?.getAll('keep') ?? []).slice(0, KEEP_CARDS)
+      .filter((name) => /^[\w.-]{1,63}\/[\w.-]{1,80}$/.test(name))
+      .map((name) => name.split('/'));
 
-    const [projects, cards, questions, answered, cardYouReplies, openTasksRes, openTasksCount, recentTasksRes, agents, boardInstanceId, accessChanges] = await Promise.all([
+    const [projects, cards, questions, answered, cardYouReplies, openTasksRes, openTasksCount, recentTasksRes, agents, boardInstanceId, accessChanges, kept] = await Promise.all([
       pool.query('select name, display_name, sort_order, in_others, hidden, icon, created_at from projects order by sort_order, name'),
       pool.query(`select c.id as _card_id, ${STATE_CARD_COLS}
                   from cards c join projects p on p.id = c.project_id
@@ -525,16 +593,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
                   left join messages r on r.question_id = q.id and r.cancelled_at is null and r.superseded_by is null
                   where q.kind = 'question' and (q.answered_at is not null or q.withdrawn_at is not null)
                   order by coalesce(q.answered_at, q.withdrawn_at) desc limit 50`),
-      pool.query(`select q.card_id, q.id as question_id, q.agent_id, a.revoked_at as agent_revoked_at,
-                         r.id as reply_id, r.receipt, r.refusal, r.withdrawn_at, r.hold_until, r.fetched_at, r.acked_at
-                  from messages q
-                  join cards c on c.id = q.card_id
-                  join messages r on r.question_id = q.id and r.cancelled_at is null and r.superseded_by is null
-                  join agents a on a.id = q.agent_id
-                  where c.state = 'waiting'
-                    and q.kind = 'question' and q.source = 'card_you' and q.card_id is not null
-                    and q.withdrawn_at is null
-                  order by r.id desc`),
+      pool.query(cardReplySql()),
       pool.query(`select t.id, t.agent_id, a.label as agent_label, a.revoked_at as agent_revoked_at, p.name as project,
                          t.card_key as key, t.body, t.created_at, t.fetched_at, t.acked_at, t.receipt, t.refusal, t.withdrawn_at
                   from messages t join agents a on a.id = t.agent_id join projects p on p.id = t.project_id
@@ -555,54 +614,15 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       listAgents(pool),
       getBoardInstanceId(pool),
       listAccessChanges(pool),
+      keep.length
+        ? pool.query(`select c.id as _card_id, ${STATE_CARD_COLS}
+                      from cards c join projects p on p.id = c.project_id
+                      where ${keep.map((_, i) => `(p.name = $${2 * i + 1} and c.key = $${2 * i + 2})`).join(' or ')}`, keep.flat())
+        : { rows: [] },
     ]);
-    const nowMs = Date.now();
-    const STALE_AGENT_MS = 2 * 60 * 60 * 1000;
-    const agentById = new Map(agents.map((a) => [a.id, a]));
-    const latestCardReply = new Map();
-    for (const r of cardYouReplies.rows) {
-      const cid = String(r.card_id);
-      if (!latestCardReply.has(cid)) latestCardReply.set(cid, r);
-    }
-    const mappedCards = cards.rows.map(({ _card_id: cardId, ...c }) => {
-      const ag = c.holder ? agentById.get(c.holder) : null;
-      const lastSeenMs = ag?.last_seen_at ? new Date(ag.last_seen_at).getTime() : NaN;
-      const latestR = latestCardReply.get(String(cardId));
-      // Silence matters while the agent is working, or while the owner's reply to it still waits.
-      const replyUnread = c.state === 'waiting' && latestR && latestR.agent_id === c.holder
-        && !latestR.fetched_at && !latestR.acked_at && !latestR.withdrawn_at;
-      const agentStale = Boolean(
-        c.state !== 'done' && ag && (
-          ag.revoked_at ||
-          ((c.state === 'doing' || replyUnread) && (!Number.isFinite(lastSeenMs) || (nowMs - lastSeenMs) > STALE_AGENT_MS))
-        ),
-      );
-      let replyIssue = null;
-      let pendingUndo = null;
-      if (c.state === 'waiting' && latestR) {
-        const holdMs = latestR.hold_until ? new Date(latestR.hold_until).getTime() : NaN;
-        if (!latestR.acked_at && !latestR.withdrawn_at && Number.isFinite(holdMs) && holdMs > nowMs) {
-          pendingUndo = {
-            reply_id: formatWireId(latestR.reply_id),
-            reply_id_str: formatWireIdStr(latestR.reply_id),
-            question_id: formatWireId(latestR.question_id),
-            question_id_str: formatWireIdStr(latestR.question_id),
-            hold_until: latestR.hold_until,
-          };
-        } else if (latestR.receipt === 'failed' || latestR.receipt === 'checking' || latestR.withdrawn_at) {
-          replyIssue = {
-            reply_id: formatWireId(latestR.reply_id),
-            reply_id_str: formatWireIdStr(latestR.reply_id),
-            question_id: formatWireId(latestR.question_id),
-            question_id_str: formatWireIdStr(latestR.question_id),
-            status: latestR.receipt || 'returned',
-            refusal: latestR.refusal ?? null,
-            agent_revoked: Boolean(latestR.agent_revoked_at),
-          };
-        }
-      }
-      return { ...c, agent_stale: agentStale, reply_issue: replyIssue, pending_undo: pendingUndo };
-    });
+    const newest = new Set(cards.rows.map((c) => String(c._card_id)));
+    const older = kept.rows.filter((c) => !newest.has(String(c._card_id)));
+    const mappedCards = withCardStatus([...cards.rows, ...older], agents, cardYouReplies.rows);
     const hasMoreOpenTasks = openTasksRes.rows.length > tasksLimit;
     const openTaskRows = hasMoreOpenTasks ? openTasksRes.rows.slice(0, tasksLimit) : openTasksRes.rows;
     const mapTask = (t) => ({
@@ -672,11 +692,15 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       .slice(0, 20)
       .map((r) => String(r.id));
     if (!ids.length) return { cards: [] };
-    const { rows } = await pool.query(`select ${STATE_CARD_COLS}
-      from cards c join projects p on p.id = c.project_id
-      where c.id in (${ids.map((_, i) => `cast($${i + 1} as bigint)`).join(', ')})
-      order by c.updated_at desc, c.id desc`, ids);
-    return { cards: rows.map((c) => ({ ...c, agent_stale: false, reply_issue: null, pending_undo: null })) };
+    const picked = `c.id in (${ids.map((_, i) => `cast($${i + 1} as bigint)`).join(', ')})`;
+    const [cards, replies, agents] = await Promise.all([
+      pool.query(`select c.id as _card_id, ${STATE_CARD_COLS}
+        from cards c join projects p on p.id = c.project_id
+        where ${picked} order by c.updated_at desc, c.id desc`, ids),
+      pool.query(cardReplySql(`and ${picked}`), ids),
+      listAgents(pool),
+    ]);
+    return { cards: withCardStatus(cards.rows, agents, replies.rows) };
   }
 
   function tsParam(c, index) {

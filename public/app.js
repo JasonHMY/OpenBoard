@@ -959,9 +959,10 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
     return;
   }
   if (userTriggered) pillApi?.busy(t('syncing'));
+  const asked = new Set(keptCards.keys());
   let res;
   try {
-    res = await api('/owner/state');
+    res = await api(statePath());
   } catch {
     if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
     if (reportFailure) showStatusError(t('loadFailed'));
@@ -1011,7 +1012,7 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
   data.open_tasks_next_after = nextAfter;
   ui.taskPagesLoaded = pagesFetched;
   ui.openTasks = allTasks;
-  keepOpenedCards(data);
+  keepOpenedCards(data, asked);
   notifyNewAttention(ui.data, data);
   ui.data = data;
   pruneSyncedReplies(data, seq);
@@ -3472,14 +3473,24 @@ let cmdkItems = [];
 let cmdkActive = 0;
 let cmdkTriggerEl = null;
 
-// The page holds only the newest cards. Older ones are asked for while the owner types, and stay once opened.
+// The page holds only the newest cards. Older ones are asked for while the owner types; once opened, every
+// refresh asks for them by name, so they stay on the board and never go stale.
 let olderCards = [];
 let olderTimer;
 const keptCards = new Map();
 
-function keepOpenedCards(data) {
-  const ids = new Set(data.cards.map(cardId));
-  data.cards.push(...[...keptCards.values()].filter((c) => !ids.has(cardId(c))));
+function statePath() {
+  const names = [...keptCards.keys()].map((id) => ['keep', id]);
+  return names.length ? `/owner/state?${new URLSearchParams(names)}` : '/owner/state';
+}
+
+function keepOpenedCards(data, asked) {
+  const fresh = new Map(data.cards.map((c) => [cardId(c), c]));
+  for (const [id, card] of keptCards) {
+    if (fresh.has(id)) keptCards.set(id, fresh.get(id));
+    else if (asked.has(id)) keptCards.delete(id); // gone from the board
+    else data.cards.push(card); // opened while this refresh was on its way
+  }
 }
 
 function findOlderCards() {
@@ -3534,6 +3545,7 @@ function buildCmdkItems(query) {
         run: () => {
           if (ui.data && !ui.data.cards.some((x) => cardId(x) === cardId(c))) {
             keptCards.set(cardId(c), c);
+            if (keptCards.size > 50) keptCards.delete(keptCards.keys().next().value); // the server names at most 50
             ui.data.cards.push(c);
           }
           ui.view = 'board';

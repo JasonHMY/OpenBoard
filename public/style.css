@@ -937,8 +937,9 @@ table.data-tbl td.detail { font-size: 12px; color: var(--muted); word-break: bre
 .access { display: grid; gap: 4px; justify-items: start; min-width: 200px; color: var(--ink); font-size: 13px; }
 .access-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .access-switch { display: inline-flex; align-items: center; gap: 8px; min-width: 6.5em; min-height: 36px; cursor: pointer; }
-.access-change { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
-.access-change > button { margin-left: auto; }
+.access-change { display: flex; align-items: center; gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
+.access-change > span:last-of-type { flex: 1; min-width: 0; }
+.access-change > button { flex: none; }
 @media (pointer: coarse), (max-width: 959px) {
   .access-switch, .access select { min-height: 44px; }
 }

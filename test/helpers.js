@@ -39,6 +39,21 @@ export function reservePort(port = 0) {
   });
 }
 
+// Reserves a port, builds an app for it and hands the held listener over. A start that throws gives the port back,
+// so a failed test never leaves a listener holding its process open.
+export async function listenApp(build, port = 0) {
+  const holder = await reservePort(port);
+  try {
+    const held = holder.address().port;
+    const app = await build(held);
+    await new Promise((resolve) => app.server.listen(holder, resolve));
+    return { app, port: held };
+  } catch (error) {
+    holder.close();
+    throw error;
+  }
+}
+
 // A port number for a child process (`board up --port`), which cannot take a held one. It comes from below the ranges
 // the system hands out for port 0 and for outgoing connections, so neither can take it before the child binds it.
 export async function freePort() {
@@ -104,18 +119,18 @@ export async function startBoard(env = {}) {
       databaseUrl = `sqlite:${path.join(sqliteDir, 'board.db')}`;
     }
   }
-  const holder = await reservePort(Number(env.BOARD_PORT ?? 0));
-  const { port } = holder.address();
   const adminKey = env.BOARD_ADMIN_KEY ?? crypto.randomBytes(32).toString('base64url');
-  const config = loadConfig({
-    DATABASE_URL: databaseUrl,
-    ...(databaseUrl.startsWith('sqlite:') ? { BOARD_SQLITE_SYNC: 'normal' } : {}),
-    ...env,
-    BOARD_ADMIN_KEY: adminKey,
-    BOARD_PORT: String(port),
-  });
-  const app = await createApp(config, { log: () => {} });
-  await new Promise((resolve) => app.server.listen(holder, resolve));
+  let config;
+  const { app, port } = await listenApp((held) => {
+    config = loadConfig({
+      DATABASE_URL: databaseUrl,
+      ...(databaseUrl.startsWith('sqlite:') ? { BOARD_SQLITE_SYNC: 'normal' } : {}),
+      ...env,
+      BOARD_ADMIN_KEY: adminKey,
+      BOARD_PORT: String(held),
+    });
+    return createApp(config, { log: () => {} });
+  }, Number(env.BOARD_PORT ?? 0));
   const base = `http://127.0.0.1:${port}`;
   const board = {
     base,

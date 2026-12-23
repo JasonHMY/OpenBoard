@@ -5,7 +5,7 @@ import path from 'node:path';
 import { describe, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { loadConfig } from '../src/config.js';
-import { REPO, reservePort, startBoard, tempDir } from './helpers.js';
+import { REPO, listenApp, startBoard, tempDir } from './helpers.js';
 
 describe('Batch 2B: cards v2 fields, card_you lifecycle, permissions & anti-leak', () => {
   test('enforces ask_owner + fetch_replies + ack_replies + project permissions before creating or keeping a you card', async (t) => {
@@ -233,11 +233,8 @@ describe('Batch 2B: cards v2 fields, card_you lifecycle, permissions & anti-leak
     fs.symlinkSync(path.join(REPO, 'node_modules'), path.join(rbDir, 'node_modules'));
 
     const { createApp: createBaselineApp } = await import(pathToFileURL(path.join(rbDir, 'src/server.js')).href);
-    const holder = await reservePort();
-    const { port } = holder.address();
-    const rbCfg = loadConfig({ DATABASE_URL: dbUrl, BOARD_ADMIN_KEY: adminKey, BOARD_PORT: String(port) });
-    const rbApp = await createBaselineApp(rbCfg, { log: () => {} });
-    await new Promise((r) => rbApp.server.listen(holder, r));
+    const { app: rbApp, port } = await listenApp((held) => createBaselineApp(
+      loadConfig({ DATABASE_URL: dbUrl, BOARD_ADMIN_KEY: adminKey, BOARD_PORT: String(held) }), { log: () => {} }));
     t.after(async () => { await rbApp.close(); });
     const rbBase = `http://127.0.0.1:${port}`;
 
