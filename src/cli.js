@@ -306,6 +306,7 @@ function entryLines(s, id, publicUrl, channel = 'pull') {
     `- \`${cli} projects\` lists your projects.`,
     `- \`${cli} cards [<project>]\` lists cards with their write_base.`,
     `- \`${cli} card read <project> <key>\` reads one card.`,
+    `- \`${cli} search "<words>" [--project <project>]\` finds older cards by their words, finished ones included.`,
     `- \`${cli} card write <project> <key> --base <write_base|new> [--title ..] [--state todo|doing|queued|waiting|you|stopped|done] [--body ..] [--ask ..] [--suggest ..] [--option ..] [--step ..] [--due ..] [--look] [--preview-url ..]\` writes it. Pass the write_base you read; \`new\` creates. A "stale-base" refusal means: read again, merge, retry.`,
     `- \`${cli} ask <project> "<question>" [--card <key>] [--option <answer>]\` asks the owner.`,
     `- \`${cli} replies\` fetches owner replies; after handling one, \`${cli} ack <reply_id>\`.`,
@@ -314,7 +315,7 @@ function entryLines(s, id, publicUrl, channel = 'pull') {
       ? `Your channel is ${channel}. The host relay forwards owner replies and tasks to your configured target.`
       : 'Your channel is pull: nobody wakes you. Run `replies` when you start work and while you wait for an answer.',
     `Or connect via local stdio MCP (reads the token file automatically; never paste tokens): \`${cli} mcp\``,
-    `The same seven actions are at POST ${publicUrl}/api/v1/<action> and over HTTP MCP at ${publicUrl}/mcp (header Authorization: Bearer <token>).`,
+    `The same eight actions are at POST ${publicUrl}/api/v1/<action> and over HTTP MCP at ${publicUrl}/mcp (header Authorization: Bearer <token>).`,
   ];
 }
 
@@ -520,6 +521,57 @@ async function join(s, rawFlags) {
       saveManifest: async (m) => must(await call(s, 'PUT', '/api/v1/me/manifest', { token: data.token, body: { manifest: m } }), 'Saving the manifest'),
     };
   });
+}
+
+// `board agent access`: the read and write switches an agent has once it has joined.
+function switchText({ on, partial, until }) {
+  return `${on ? 'on' : partial ? 'partial' : 'off'}${until ? ` until ${until}` : ''}`;
+}
+
+function printAccess(id, access) {
+  out(`agent ${id}`);
+  for (const [name, state] of Object.entries(access)) {
+    out(`  ${name.padEnd(6)} ${switchText(state)}${state.expired_at ? ` (ended ${state.expired_at})` : ''}`);
+  }
+}
+
+async function agentAccess(s, args, flags) {
+  const usage = 'usage: board agent access <id> [--json] | <id> read|write on|off [--hours N] | <id> off | undo <change-id>';
+  const [first, second, third] = args;
+  if (args.length === 2 && first === 'undo' && /^\d+$/.test(second)) {
+    const r = must(await admin(s, 'POST', '/admin/agents/access/undo', { change_id: second }), 'Undoing the change');
+    printAccess(r.agent.id, r.agent.access);
+    return 0;
+  }
+  const id = checkId(first, usage);
+  if (args.length === 1) {
+    const { agent } = must(await admin(s, 'GET', `/admin/agents/${id}`), 'Reading the agent');
+    if (flags.json) {
+      json({ access: agent.access, access_changes: agent.access_changes });
+      return 0;
+    }
+    printAccess(id, agent.access);
+    for (const c of agent.access_changes) {
+      out(`#${c.id}  ${c.at}  ${c.actor}  ${c.switch}: ${switchText(c.before)} -> ${switchText(c.after)}${c.undo ? `  (undo: board agent access undo ${c.id})` : ''}`);
+    }
+    return 0;
+  }
+  let change = null;
+  if (args.length === 2 && second === 'off') {
+    change = ['/admin/agents/access/off', { id }];
+  } else if (args.length === 3 && ['read', 'write'].includes(second) && ['on', 'off'].includes(third)) {
+    const body = { id, switch: second, on: third === 'on' };
+    if (flags.hours !== undefined) {
+      const hours = Number(flags.hours);
+      if (!Number.isInteger(hours) || hours < 1) throw new CliError(2, '--hours must be a whole number of hours, 1 or more');
+      body.hours = hours;
+    }
+    change = ['/admin/agents/access', body];
+  }
+  if (!change) throw new CliError(2, usage);
+  const r = must(await admin(s, 'POST', ...change), 'Changing access');
+  printAccess(id, r.agent.access);
+  return 0;
 }
 
 // contract 5.2, in order. Every step can run again after an interruption.
@@ -1203,6 +1255,11 @@ Owner and setup:
   board agent remove <id> [--force] [--local]
   board agent route <id> --channel pull|push-<name> [--route JSON]
   board agent list [--json]
+  board agent access <id> [--json]      show an agent's read and write switches and the latest changes
+  board agent access <id> read|write on|off [--hours N]
+                                        turn a switch on or off (--hours: on only for that long)
+  board agent access <id> off           turn both switches off at once (the token stays)
+  board agent access undo <change-id>   put one change back
   board relay target add|list|remove ...
   board relay once|start|stop|status|install-service|uninstall-service
   board invite [--projects a,b] [--actions x,y] [--minutes 60]
@@ -1219,6 +1276,7 @@ Agents (--as <id>, or BOARD_AGENT):
              [--with-hook [--hook-config FILE] [--hook-format json|toml]]
   board mcp --as <id>                   run a local stdio MCP bridge (no plaintext token in MCP config)
   board whoami | projects | cards [PROJECT] [--state S]
+  board search "WORDS" [--project P] [--limit N] [--cursor C]
   board card read PROJECT KEY
   board card write PROJECT KEY --base <write_base|new> [--title T] [--state S] [--body B | --body-file F]
                    [--ask Q] [--suggest S] [--option CHOICE]... [--clear-options]
@@ -1410,6 +1468,7 @@ export async function main(argv, env = process.env) {
       if (sub === 'add') return agentAdd(s, rest[0], flags);
       if (sub === 'remove') return agentRemove(s, rest[0], flags);
       if (sub === 'route') return agentRoute(s, rest[0], flags);
+      if (sub === 'access') return agentAccess(s, rest, flags);
       if (sub === 'list') {
         const r = must(await admin(s, 'GET', '/admin/agents'), 'Listing agents');
         const rows = r.agents.map(({ id, label, kind, channel, revoked_at, last_seen_at }) => ({ id, label, kind, channel, revoked_at, last_seen_at }));
@@ -1417,7 +1476,7 @@ export async function main(argv, env = process.env) {
         else for (const a of rows) out(`${a.id}\t${a.kind}\t${a.channel}\t${a.revoked_at ? `revoked ${a.revoked_at}` : 'active'}\tlast seen ${a.last_seen_at ?? 'never'}`);
         return 0;
       }
-      throw new CliError(2, 'usage: board agent add|remove|route|list');
+      throw new CliError(2, 'usage: board agent add|remove|route|access|list');
     }
     case 'relay':
       return relayCmd(s, sub, rest, flags);
@@ -1509,6 +1568,19 @@ export async function main(argv, env = process.env) {
       return action(s, as, 'list_projects', {});
     case 'cards':
       return action(s, as, 'list_cards', { ...(sub ? { project: sub } : {}), ...(flags.state ? { state: flags.state } : {}) });
+    case 'search': {
+      const query = [sub, ...rest].filter((x) => x !== undefined).join(' ').trim();
+      if (!query) throw new CliError(2, 'usage: board search "WORDS" [--project P] [--limit N] [--cursor C]');
+      const input = { query };
+      if (flags.project !== undefined) input.project = String(flags.project);
+      if (flags.limit !== undefined) {
+        const limit = Number(flags.limit);
+        if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new CliError(2, '--limit must be an integer from 1 to 50');
+        input.limit = limit;
+      }
+      if (flags.cursor !== undefined) input.cursor = String(flags.cursor);
+      return action(s, as, 'search_cards', input);
+    }
     case 'card': {
       const [project, key] = rest;
       if (sub === 'read' && project && key) return action(s, as, 'read_card', { project, key });

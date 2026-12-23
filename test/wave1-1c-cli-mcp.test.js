@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { main as cliMain } from '../src/cli.js';
 import { moveDbToTrash } from '../src/local-server.js';
-import { startBoard } from './helpers.js';
+import { freePort, startBoard } from './helpers.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BOARD_BIN = path.join(ROOT, 'bin', 'board');
@@ -181,10 +180,7 @@ describe('Wave 1 Batch 1C: Quick Start guard, targeted uninstall + Linux XDG Tra
     const fakeTok = `wba_${'Z'.repeat(43)}`;
     fs.writeFileSync(path.join(home, 'Documents', 'notes.txt'), `example ${fakeTok}\n`);
 
-    const freePort = await new Promise((resolve) => {
-      const s = http.createServer();
-      s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); });
-    });
+    const port = await freePort();
     const env = {
       ...process.env,
       HOME: home,
@@ -194,7 +190,7 @@ describe('Wave 1 Batch 1C: Quick Start guard, targeted uninstall + Linux XDG Tra
     };
     delete env.BOARD_SCAN_DIRS;
 
-    const up = spawnSync(BOARD_BIN, ['up', '--port', String(freePort)], { env, encoding: 'utf8' });
+    const up = spawnSync(BOARD_BIN, ['up', '--port', String(port)], { env, encoding: 'utf8' });
     assert.equal(up.status, 0, `${up.stdout}\n${up.stderr}`);
 
     // Add an agent with an entry file outside ~/Documents, then also verify manifest path export works on clean uninstall
@@ -213,7 +209,7 @@ describe('Wave 1 Batch 1C: Quick Start guard, targeted uninstall + Linux XDG Tra
     assert.match(deepCheck.stdout, /notes\.txt/);
 
     // Verify a token leaked inside an installed agent's custom entry path IS caught by default non-deep uninstall!
-    const up2 = spawnSync(BOARD_BIN, ['up', '--port', String(freePort)], { env, encoding: 'utf8' });
+    const up2 = spawnSync(BOARD_BIN, ['up', '--port', String(port)], { env, encoding: 'utf8' });
     assert.equal(up2.status, 0, `${up2.stdout}\n${up2.stderr}`);
     const leakedEntry = path.join(tmp, 'proj2', 'CLAUDE.md');
     fs.mkdirSync(path.dirname(leakedEntry), { recursive: true });

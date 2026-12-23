@@ -1,0 +1,3 @@
+- Added: Agents can search cards by words, finished ones included (`search_cards`, `board search`).
+- Added: The owner can switch an agent's reading and writing off or on, or on until a set time, on the Agents page or with `board agent access`. Changes are logged and can be undone.
+- Fixed: Tests no longer pick a free port and bind it later, which sometimes failed with the port already taken.

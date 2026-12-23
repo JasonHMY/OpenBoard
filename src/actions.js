@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
+import { accessOf, effectivePermissions, switchOf } from './access.js';
 import { audit, isSqlite, tx } from './db.js';
 import { formatWireId, formatWireIdStr, parsePgBigInt } from './ids.js';
 import { containsBoardSecret } from './secrets.js';
 
-// The seven agent actions. HTTP (src/agent-http.js) and MCP (src/mcp.js) both go through runAction().
+// The eight agent actions. HTTP (src/server.js) and MCP (src/mcp.js) both go through runAction().
 
 // A refused action. The body has the same shape on HTTP and in an MCP tool result.
 export class Rejection extends Error {
@@ -23,11 +24,30 @@ export class Rejection extends Error {
 // Thrown when the agent was revoked while its request was in flight. Answered exactly like any bad token.
 export class Revoked extends Error {}
 
-// Every write first takes a shared lock on the agent's row. Revocation takes an exclusive lock on the same row,
-// so a write either finishes before the revocation (and the release step then sees it) or fails here.
-async function lockLiveAgent(c, id) {
-  const { rows } = await c.query('select 1 from agents where id = $1 and revoked_at is null for share', [id]);
+// Every write first takes a shared lock on the agent's row. Revocation and switch changes take an exclusive lock on the
+// same row, so a write either finishes before them (and a release then sees it) or fails here.
+async function lockLiveAgent(c, id, action) {
+  const { rows } = await c.query('select permissions from agents where id = $1 and revoked_at is null for share', [id]);
   if (!rows.length) throw new Revoked('agent revoked');
+  return stillAllowed(rows[0].permissions, action);
+}
+
+// The agent's permissions as they are now, or a refusal when the action is no longer among them.
+function stillAllowed(stored, action) {
+  const permissions = effectivePermissions(stored);
+  if (!allows(permissions?.actions, action)) throw denied(action, accessOf(stored));
+  return permissions;
+}
+
+// Says which switch is missing, and when it ended if it had an end time.
+function denied(action, access) {
+  const permission = switchOf(action);
+  const expiredAt = access?.[permission]?.expired_at;
+  const why = expiredAt ? `its ${permission} access expired at ${expiredAt}`
+    : access?.[permission]?.partial ? 'it is not in its action list'
+      : `its ${permission} access is off`;
+  return new Rejection('permission_denied', `This agent may not use ${action}: ${why}. The board owner can change this on the Agents page.`,
+    { permission, ...(expiredAt ? { expired_at: expiredAt } : {}) });
 }
 
 const HTTP_STATUS = Object.freeze({
@@ -58,6 +78,7 @@ const LIMITS = Object.freeze({
   stepWhy: 240,
   previewUrl: 1024,
   refusal: 500,
+  query: 200,
 });
 
 const projectArg = { type: 'string', description: 'Project name.' };
@@ -78,6 +99,18 @@ export const ACTIONS = Object.freeze([
     description: 'List cards, newest change first, without bodies. Each card carries write_base for write_card.',
     inputSchema: object({ project: projectArg, state: { type: 'string', enum: READ_CARD_STATES } }),
     run: listCards,
+  },
+  {
+    name: 'search_cards',
+    title: 'Search cards',
+    description: 'Search cards by words, finished ones included, newest card first. Every word must appear in the title, key, body, question or suggestion (title and key only without read_card). Pass next_cursor back as cursor for more.',
+    inputSchema: object({
+      query: { type: 'string', maxLength: LIMITS.query, description: 'Words to find, separated by spaces.' },
+      project: projectArg,
+      limit: { type: 'integer', minimum: 1, maximum: 50 },
+      cursor: { type: 'string', description: 'next_cursor of the previous page.' },
+    }, ['query']),
+    run: searchCards,
   },
   {
     name: 'read_card',
@@ -166,9 +199,7 @@ export const hasAction = (name) => BY_NAME.has(name);
 export async function runAction(ctx, name, input) {
   const action = BY_NAME.get(name);
   if (!action) throw new Rejection('not-found', `Unknown action: ${name}`);
-  if (!allows(ctx.agent.permissions?.actions, name)) {
-    throw new Rejection('permission_denied', `This agent may not use ${name}`);
-  }
+  if (!allows(ctx.agent.permissions?.actions, name)) throw denied(name, ctx.agent.access);
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
     throw new Rejection('invalid-input', 'Input must be a JSON object');
   }
@@ -299,6 +330,81 @@ async function listCards({ pool, agent, baseKey }, input) {
   const masked = rows.map((r) => maskHeldCardRow(r, heldCardIds));
   const filtered = state ? masked.filter((r) => r.state === state) : masked;
   return { cards: filtered.slice(0, 500).map((r) => cardOut(baseKey, names.get(String(r.project_id)), r)) };
+}
+
+const SEARCH_BATCH = 500;
+
+// Matching happens here rather than in SQL, so both databases fold case the same way (also beyond ASCII) and %, _ and
+// other pattern characters stay ordinary text.
+async function searchCards({ pool, agent }, input) {
+  const words = requireString(input, 'query', { max: LIMITS.query }).toLowerCase().split(/\s+/).filter(Boolean);
+  const limit = optionalInt(input, 'limit', 1, 50) ?? 20;
+  let before = null;
+  if (input.cursor !== undefined) {
+    before = typeof input.cursor === 'string' ? parsePgBigInt(input.cursor) : null;
+    if (!before) throw new Rejection('invalid-input', 'cursor must be the next_cursor of an earlier page');
+  }
+  let projects;
+  if (input.project !== undefined) {
+    projects = [await existingProject(pool, input.project)];
+  } else {
+    const { rows } = await pool.query('select id, name from projects');
+    projects = rows.filter((p) => allows(agent.permissions?.projects, p.name));
+  }
+  if (!projects.length) return { cards: [], next_cursor: null };
+  const names = new Map(projects.map((p) => [String(p.id), p.name]));
+  const ids = projects.map((p) => p.id);
+  const inPlaceholders = ids.map((_, i) => `cast($${i + 1} as bigint)`).join(', ');
+  const beforeParam = `cast($${ids.length + 1} as bigint)`;
+  // Without read_card only what list_cards shows may match, or a search could probe the text of a card.
+  const readable = allows(agent.permissions?.actions, 'read_card');
+
+  const found = [];
+  while (found.length <= limit) {
+    const { rows } = await pool.query(
+      `select id, project_id, key, title, state, body, ask, suggest, updated_at from cards
+       where project_id in (${inPlaceholders}) and (${beforeParam} is null or id < ${beforeParam})
+       order by id desc limit ${SEARCH_BATCH}`,
+      [...ids, before],
+    );
+    for (const row of rows) {
+      const texts = readable ? [row.body, row.ask, row.suggest].filter(Boolean) : [];
+      const all = [row.key, row.title, ...texts].join('\n').toLowerCase();
+      if (!words.every((w) => all.includes(w))) continue;
+      found.push({ row, snippet: snippetOf(texts, words) });
+      if (found.length > limit) break;
+    }
+    if (rows.length < SEARCH_BATCH) break;
+    before = String(rows[rows.length - 1].id);
+  }
+
+  const page = found.slice(0, limit);
+  const waiting = page.filter((f) => f.row.state === 'waiting').map((f) => f.row.id);
+  const held = await getHeldCardIds(pool, waiting, new Date().toISOString());
+  return {
+    cards: page.map(({ row, snippet }) => ({
+      project: names.get(String(row.project_id)),
+      key: row.key,
+      title: row.title,
+      state: maskHeldCardRow(row, held).state,
+      updated_at: row.updated_at,
+      ...(snippet ? { snippet } : {}),
+    })),
+    next_cursor: found.length > limit ? String(page[page.length - 1].row.id) : null,
+  };
+}
+
+// About 120 characters around the first word found in the text of a card.
+function snippetOf(texts, words) {
+  for (const text of texts) {
+    const lower = text.toLowerCase();
+    const hits = words.map((w) => lower.indexOf(w)).filter((i) => i >= 0);
+    if (!hits.length) continue;
+    const start = Math.max(0, Math.min(...hits) - 40);
+    const piece = text.slice(start, start + 120).replace(/\s+/g, ' ').trim();
+    return `${start > 0 ? '...' : ''}${piece}${start + 120 < text.length ? '...' : ''}`;
+  }
+  return null;
 }
 
 const CARD_COLS = `id, key, title, state, body, holder, version,
@@ -449,15 +555,15 @@ async function writeCard({ pool, agent, baseKey, adminKey }, input) {
   );
 
   const actor = `agent:${agent.id}`;
-  // An agent allowed to write but not to read gets cards back without readable bodies/v2 text fields.
-  const shown = { body: allows(agent.permissions?.actions, 'read_card') };
-  const canHoldYou = allows(agent.permissions?.projects, project.name) &&
-    allows(agent.permissions?.actions, 'ask_owner') &&
-    allows(agent.permissions?.actions, 'fetch_replies') &&
-    allows(agent.permissions?.actions, 'ack_replies');
 
   return tx(pool, async (c) => {
-    await lockLiveAgent(c, agent.id);
+    const permissions = await lockLiveAgent(c, agent.id, 'write_card');
+    // An agent allowed to write but not to read gets cards back without readable bodies/v2 text fields.
+    const shown = { body: allows(permissions.actions, 'read_card') };
+    const canHoldYou = allows(permissions.projects, project.name) &&
+      allows(permissions.actions, 'ask_owner') &&
+      allows(permissions.actions, 'fetch_replies') &&
+      allows(permissions.actions, 'ack_replies');
     const current = await c.query(`select ${CARD_COLS} from cards where project_id = $1 and key = $2 for update`, [project.id, key]);
     const now = current.rows[0];
     const nowIso = new Date().toISOString();
@@ -636,7 +742,7 @@ async function askOwner({ pool, agent, adminKey }, input) {
   }
   blockCredentials(adminKey, question, ...(options ?? []));
   return tx(pool, async (c) => {
-    await lockLiveAgent(c, agent.id);
+    await lockLiveAgent(c, agent.id, 'ask_owner');
     if (key) {
       const found = await c.query('select 1 from cards where project_id = $1 and key = $2', [project.id, key]);
       if (!found.rows.length) throw new Rejection('not-found', `No card ${key} in ${project.name}`);
@@ -666,10 +772,11 @@ async function fetchReplies({ pool, agent }, input) {
   const nowIso = new Date().toISOString();
   const { rows, hasMore, instanceId, routeVersion, routeBoundBy } = await tx(pool, async (c) => {
     const agRes = await c.query(
-      'select route_version, route_bound_by from agents where id = $1 and revoked_at is null for share',
+      'select route_version, route_bound_by, permissions from agents where id = $1 and revoked_at is null for share',
       [agent.id],
     );
     if (!agRes.rows.length) throw new Revoked('agent revoked');
+    stillAllowed(agRes.rows[0].permissions, 'fetch_replies');
     const meta = await c.query('select instance_id from board_meta where id = 1');
     // Monotonic visibility barrier: do not return messages with id > earliest active hold_until reply
     // for this agent so persistent next_after cursors never skip a reply once its 5s undo window closes.
@@ -818,7 +925,7 @@ async function ackReplies({ pool, agent, adminKey }, input) {
   // Lock message rows in ascending ID order to prevent lock-inversion deadlocks across concurrent batches.
   const ordered = [...normalized].sort((a, b) => (BigInt(a.idStr) < BigInt(b.idStr) ? -1 : BigInt(a.idStr) > BigInt(b.idStr) ? 1 : a.idx - b.idx));
   return tx(pool, async (c) => {
-    await lockLiveAgent(c, agent.id);
+    await lockLiveAgent(c, agent.id, 'ack_replies');
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const out = new Array(normalized.length);

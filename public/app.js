@@ -292,6 +292,50 @@ function renderRichBody(text, updatedAt, cardKey, canReply) {
   return el;
 }
 
+// A long card keeps its history as entries that start with a time, oldest first. The newest one shows and the rest
+// fold under it. Cards with charts, timelines, tables or other visual blocks stay whole.
+const STAMP = /(?:(?:\d{4}-)?(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\d|3[01])[ \t]+)?(?:[01]?\d|2[0-3]):[0-5]\d/.source;
+const ENTRY_START = new RegExp(String.raw`^\s*(?:\[${STAMP}\]|${STAMP}(?:[ \t]+|[:\uff1a]|$))`);
+const VISUAL_LINE = /^\s*(?:(?:Chart|Timeline|Metrics|Diff|Options|Tabs)\s*:|(?:\u5c0f\u56fe|\u65f6\u95f4\u7ebf)\s*[:\uff1a])/i;
+const TABLE_ROW = /^\s*\|.*\|\s*$/;
+
+// {older, latest, count}, or null when the card reads fine as it is.
+function splitHistory(body) {
+  if ([...body.replaceAll('**', '')].length < 260) return null;
+  const lines = body.split(/\r\n|[\n\r\v\f\u001c-\u001e\u0085\u2028\u2029]/);
+  if (lines.some((line, i) => VISUAL_LINE.test(line) || (TABLE_ROW.test(line) && TABLE_ROW.test(lines[i + 1] ?? '')))) return null;
+  const starts = [];
+  let fence = '';
+  let seen = false;
+  for (const [i, line] of lines.entries()) {
+    const text = line.trim();
+    if (fence) {
+      if (text.startsWith(fence) && [...text].every((ch) => ch === fence[0])) fence = '';
+      continue;
+    }
+    fence = /^(?:`{3,}|~{3,})/.exec(text)?.[0] ?? '';
+    const head = /^\*\*([^*]+)\*\*/.exec(text)?.[1] ?? text;
+    if (!fence && seen && ENTRY_START.test(head)) starts.push(i);
+    seen ||= Boolean(text);
+  }
+  if (!starts.length) return null;
+  const at = starts.at(-1);
+  return { older: lines.slice(0, at).join('\n').trim(), latest: lines.slice(at).join('\n').trim(), count: starts.length + 1 };
+}
+
+// The body of an opened card. A card that waits on the owner is never folded: the whole context is the question.
+function cardBodyNodes(c, isYou, canReply) {
+  const id = cardId(c);
+  const history = isYou ? null : splitHistory(c.body);
+  if (!history) return [renderRichBody(c.body, c.updated_at, id, canReply)];
+  const fold = h('details', { class: 'card-history' },
+    h('summary', { text: fill('cardHistory', { n: history.count }) }),
+    renderRichBody(history.older, c.updated_at, `${id}::older`, false));
+  fold.open = cardUiState.get(`${id}::history`) === true;
+  fold.addEventListener('toggle', () => cardUiState.set(`${id}::history`, fold.open));
+  return [renderRichBody(history.latest, c.updated_at, id, canReply), fold];
+}
+
 // Owner session lives strictly in origin-bound localStorage (never in cookies).
 // In /demo mode, real owner storage is NEVER read, written, or cleared.
 let session = null;
@@ -770,9 +814,7 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
 
     if (!loggingOut) {
       render({ animateFlip: true });
-      const toastMsg = payload.option
-        ? `${t('repliedChoice')}: ${payload.option}`
-        : t('repliedText');
+      const toastMsg = payload.option ? fill('repliedChoice', { choice: payload.option }) : t('repliedText');
       const holdMs = entry.holdUntil ? Math.max(1500, Math.min(UNDO_WINDOW_MS, Date.parse(entry.holdUntil) - Date.now())) : UNDO_WINDOW_MS;
       entry.toastId = undoStack.push(toastMsg, {
         duration: Number.isFinite(holdMs) ? holdMs : UNDO_WINDOW_MS,
@@ -882,6 +924,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   if (!preserveUncommittedDrafts) ui.drafts.clear();
   persistDrafts();
   cardUiState.clear();
+  keptCards.clear();
   ui.dirtyWhileSelecting = false;
   pendingReplies.clear();
   optimisticUndos.clear();
@@ -916,9 +959,10 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
     return;
   }
   if (userTriggered) pillApi?.busy(t('syncing'));
+  const asked = new Set(keptCards.keys());
   let res;
   try {
-    res = await api('/owner/state');
+    res = await api(statePath());
   } catch {
     if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
     if (reportFailure) showStatusError(t('loadFailed'));
@@ -968,6 +1012,7 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
   data.open_tasks_next_after = nextAfter;
   ui.taskPagesLoaded = pagesFetched;
   ui.openTasks = allTasks;
+  keepOpenedCards(data, asked);
   notifyNewAttention(ui.data, data);
   ui.data = data;
   pruneSyncedReplies(data, seq);
@@ -1255,6 +1300,7 @@ function renderChrome() {
   $('side-settings-label').textContent = t('settings');
   $('top-more').setAttribute('aria-label', t('moreMenu'));
   $('shortcuts-top').textContent = t('shortcutsTitle');
+  $('find-top').textContent = t('findCards');
   $('update-message').textContent = t('newVersionAvailable');
   $('refresh-now').textContent = t('refreshNow');
   $('update-banner').hidden = !APP_VERSION || !ui.data?.asset_version || APP_VERSION === ui.data.asset_version;
@@ -1279,6 +1325,7 @@ function renderChrome() {
   $('logout-top').hidden = !signedIn;
   $('cmdk-top').hidden = !signedIn;
   $('shortcuts-top').hidden = !signedIn || !compactTop.matches;
+  $('find-top').hidden = !signedIn || !compactTop.matches;
   $('mobile-nav').hidden = !signedIn;
   const hasVisibleProjects = signedIn && (d?.projects ?? []).some((p) => !p.hidden);
   $('compose-dock').hidden = !hasVisibleProjects;
@@ -1844,11 +1891,12 @@ async function ownerWrite(target, controls, path, payload) {
       }
       showStatusDone(t('questionUpdated'));
     } else {
-      const known = ['pending_undo', 'stale_version', 'card_done'];
+      const known = ['pending_undo', 'stale_version', 'card_done', 'access_changed', 'nothing_to_undo', 'agent_revoked'];
       showStatusError(t(known.includes(data?.error) ? data.error : 'ownerWriteFailed'));
       if (status !== 409) return;
     }
-    await load({ reportFailure: true });
+    // A switch keeps the focus after a click, which otherwise holds back the redraw that shows its new state.
+    await load({ reportFailure: true, forceRender: path.startsWith('/owner/agents/access') });
   } catch {
     if (epoch === sessionEpoch) showStatusError(t('ownerWriteFailed'));
   } finally {
@@ -1913,7 +1961,7 @@ function populateCardBody(entry, c, { isYou, q }) {
     const why = t(holder?.channel?.startsWith('push-') ? 'awayRelay' : 'awaySession');
     nodes.push(h('p', { class: 'agent-away', text: fill(c.state === 'waiting' ? 'awayReply' : 'awayWork', { agent: agentName(c.holder), why }) }));
   }
-  if (c.body) nodes.push(renderRichBody(c.body, c.updated_at, cardId(c), isYou && Boolean(q)));
+  if (c.body) nodes.push(...cardBodyNodes(c, isYou, isYou && Boolean(q)));
   if (c.steps?.length) nodes.push(renderStepsBox(c.steps));
   if (c.last_answer && !isYou) {
     nodes.push(h('div', { class: 'last-ans', text: `${t('lastAnswerLabel')}: ${c.last_answer}` }));
@@ -2586,6 +2634,67 @@ function formatPermissions(p) {
   return `${projs} \u00b7 ${acts}`;
 }
 
+// The read and write switches an agent has after joining. The server decides what each covers; this shows and sets them.
+function accessControls(a) {
+  const controls = [];
+  const change = (path, payload) => ownerWrite('agent:' + a.id, controls, path, payload);
+  const rows = ['read', 'write'].map((name) => {
+    const state = a.access[name];
+    const label = t(name === 'read' ? 'accessRead' : 'accessWrite');
+    const box = h('input', { type: 'checkbox', role: 'switch', class: 'ds-switch', 'data-access': name, 'aria-label': `${label} ${a.id}` });
+    box.checked = state.on;
+    let until = null;
+    const set = async (body) => {
+      await change('/owner/agents/access', { id: a.id, switch: name, ...body });
+      // A change that took effect redrew this row; otherwise these go back to what still holds.
+      box.checked = state.on;
+      if (until) until.value = state.until ? 'keep' : '';
+    };
+    box.addEventListener('change', () => set({ on: box.checked }));
+    if (state.on) {
+      until = h('select', { class: 'task-select', 'data-until': name, 'aria-label': `${t('accessEnds')} ${label} ${a.id}` },
+        state.until ? h('option', { value: 'keep', text: fill('accessUntil', { time: when(state.until) }) }) : null,
+        [['', 'accessNoEnd'], ['1', 'accessHour'], ['24', 'accessDay'], ['168', 'accessWeek']]
+          .map(([value, key]) => h('option', { value, text: t(key) })));
+      until.value = state.until ? 'keep' : '';
+      until.addEventListener('change', () => {
+        if (until.value !== 'keep') set(until.value ? { on: true, hours: Number(until.value) } : { on: true });
+      });
+    }
+    controls.push(...[box, until].filter(Boolean));
+    const note = state.partial ? t('accessPartial') : state.expired_at ? fill('accessEnded', { time: when(state.expired_at) }) : null;
+    return h('div', { class: 'access-row' },
+      h('label', { class: 'access-switch' }, box, h('span', { text: label })),
+      until, note ? h('span', { class: 'muted', text: note }) : null);
+  });
+  const states = Object.values(a.access);
+  let off = null;
+  if (states.some((state) => state.on || state.partial)) {
+    off = h('button', { type: 'button', class: 'ghost-btn', 'data-access-off': a.id, text: t('accessAllOff') });
+    off.addEventListener('click', () => change('/owner/agents/access/off', { id: a.id }));
+    controls.push(off);
+  }
+  const { projects, actions } = a.permissions;
+  return h('div', { class: 'access' },
+    h('div', { text: projects === '*' ? t('allProjectsAccess') : projects.join(', ') }),
+    rows,
+    states.some((state) => state.partial) ? h('div', { class: 'muted', text: actions.join(', ') }) : null,
+    off);
+}
+
+function accessChangeRow(c) {
+  const read = (state) => `${t(state.on ? 'accessOn' : state.partial ? 'accessPartial' : 'accessOff')}${state.until ? ` ${fill('accessUntil', { time: when(state.until) })}` : ''}`;
+  let undo = null;
+  if (c.undo) {
+    undo = h('button', { type: 'button', class: 'ghost-btn', 'data-access-undo': c.id, text: t('undo') });
+    undo.addEventListener('click', () => ownerWrite('change:' + c.id, [undo], '/owner/agents/access/undo', { change_id: c.id }));
+  }
+  return h('div', { class: 'access-change' },
+    h('span', { class: 'muted', text: when(c.at) }),
+    h('span', { text: `${agentName(c.agent)} \u00b7 ${t(c.switch === 'read' ? 'accessRead' : 'accessWrite')}: ${read(c.before)} \u2192 ${read(c.after)}` }),
+    undo);
+}
+
 function agentRow(a) {
   const revoke = h('button', {
     type: 'button', class: 'danger-btn', text: t('revokeAgent'), 'data-revoke': a.id,
@@ -2600,7 +2709,7 @@ function agentRow(a) {
     h('td', { class: 'agent-name', text: a.label || a.id }),
     h('td', { 'data-label': t('agentKind'), text: a.kind }),
     h('td', { 'data-label': t('agentChannel'), text: a.channel === 'pull' ? t('channelPull') : a.channel }),
-    h('td', { class: 'detail', 'data-label': t('agentPermissions'), text: formatPermissions(a.permissions) }),
+    h('td', { class: 'detail', 'data-label': t('agentPermissions') }, a.revoked_at || !a.access ? formatPermissions(a.permissions) : accessControls(a)),
     h('td', { class: 'agent-status' }, h('span', { class: a.revoked_at ? 'badge warn' : 'badge ok', text: a.revoked_at ? `${t('revoked')} ${when(a.revoked_at)}` : t('active') })),
     h('td', { 'data-label': t('agentLastSeen'), text: when(a.last_seen_at) }),
     h('td', { class: 'agent-action' }, a.revoked_at ? null : revoke));
@@ -2633,17 +2742,26 @@ function tableView(activity) {
   const create = activity ? null : h('button', {
     type: 'button', class: 'pri-btn', id: 'create-invite', text: t('createInvite'), onclick: openInvite,
   });
-  const root = h('div', { class: 'panel table-wrap' }, create, table, empty);
+  const panel = h('div', { class: 'panel table-wrap' }, create, table, empty);
+  // The agents view also lists the latest access changes, each of which can be put back.
+  const changes = h('div', { class: 'access-changes' });
+  const changesPanel = h('div', { class: 'panel' }, h('h2', { text: t('accessChanges') }), changes);
   return {
-    root,
+    root: activity ? panel : h('div', {}, panel, changesPanel),
     update(d) {
       if (create) create.textContent = visibleProjectSet(d).size ? t('createInvite') : t('manageProjects');
       const rows = activity ? ui.audit : d.agents;
       if (table.hidden !== !rows.length) table.hidden = !rows.length;
       if (empty.hidden !== Boolean(rows.length)) empty.hidden = Boolean(rows.length);
-      if (more) syncMoreButton(this.root, more, rows.length && !ui.auditDone);
-      if (activity) syncRows(body, rows, activityRow, e => [actorName(e.actor), projectLabel(e.project)]);
-      else syncRows(body, rows, agentRow);
+      if (more) syncMoreButton(panel, more, rows.length && !ui.auditDone);
+      if (activity) {
+        syncRows(body, rows, activityRow, e => [actorName(e.actor), projectLabel(e.project)]);
+        return;
+      }
+      syncRows(body, rows, agentRow);
+      const recent = (d.access_changes ?? []).slice(0, 10);
+      changesPanel.hidden = !recent.length;
+      syncRows(changes, recent, accessChangeRow, (c) => agentName(c.agent));
     },
   };
 }
@@ -2964,12 +3082,18 @@ function syncMenuMode() {
   menu.setAttribute('role', compactTop.matches ? 'menu' : 'group');
   for (const item of menu.children) item.setAttribute('role', compactTop.matches ? 'menuitem' : 'button');
   $('shortcuts-top').hidden = !ui.data || !compactTop.matches;
+  $('find-top').hidden = !ui.data || !compactTop.matches;
   syncNotificationControls();
 }
 syncMenuMode();
 compactTop.addEventListener('change', syncMenuMode);
 more.addEventListener('click', () => showMenu(menu.hidden));
 $('shortcuts-top').addEventListener('click', openShortcuts);
+$('find-top').addEventListener('click', () => {
+  showMenu(false);
+  more.focus();   // closing the search goes back here
+  openCmdk();
+});
 document.addEventListener('click', ev => {
   if (compactTop.matches && !menu.hidden && !more.contains(ev.target)) showMenu(false);
 });
@@ -3004,6 +3128,7 @@ async function resetDemo() {
     entry.state = 'aborted';
   }
   cardUiState.clear();
+  keptCards.clear();
   ui.dirtyWhileSelecting = false;
   pendingReplies.clear();
   optimisticUndos.clear();
@@ -3348,6 +3473,45 @@ let cmdkItems = [];
 let cmdkActive = 0;
 let cmdkTriggerEl = null;
 
+// The page holds only the newest cards. Older ones are asked for while the owner types; once opened, every
+// refresh asks for them by name, so they stay on the board and never go stale.
+let olderCards = [];
+let olderTimer;
+const keptCards = new Map();
+
+function statePath() {
+  const names = [...keptCards.keys()].map((id) => ['keep', id]);
+  return names.length ? `/owner/state?${new URLSearchParams(names)}` : '/owner/state';
+}
+
+function keepOpenedCards(data, asked) {
+  const fresh = new Map(data.cards.map((c) => [cardId(c), c]));
+  for (const [id, card] of keptCards) {
+    if (fresh.has(id)) keptCards.set(id, fresh.get(id));
+    else if (asked.has(id)) keptCards.delete(id); // gone from the board
+    else data.cards.push(card); // opened while this refresh was on its way
+  }
+}
+
+function findOlderCards() {
+  clearTimeout(olderTimer);
+  olderCards = [];
+  const query = $('cmdk-input').value.trim();
+  if (!query || !ui.data?.has_older_cards) return;
+  olderTimer = setTimeout(async () => {
+    const epoch = sessionEpoch;
+    const res = await api(`/owner/search?query=${encodeURIComponent(query)}`).catch(() => null);
+    if (epoch !== sessionEpoch || res?.status !== 200 || query !== $('cmdk-input').value.trim() || !$('cmdk-dialog').open) return;
+    olderCards = res.data.cards;
+    // Keep the highlighted row: the older cards are listed above the actions.
+    const chosen = cmdkItems[cmdkActive];
+    const again = buildCmdkItems($('cmdk-input').value)
+      .findIndex((item) => item.group === chosen?.group && item.title === chosen?.title && item.sub === chosen?.sub);
+    if (again >= 0) cmdkActive = again;
+    renderCmdkList();
+  }, 250);
+}
+
 function buildCmdkItems(query) {
   const q = query.trim().toLowerCase();
   const matches = (...parts) => !q || parts.some((s) => String(s ?? '').toLowerCase().includes(q));
@@ -3370,7 +3534,8 @@ function buildCmdkItems(query) {
       });
     }
   }
-  for (const c of d.cards) {
+  const loaded = new Set(d.cards.map(cardId));
+  for (const c of [...d.cards, ...olderCards.filter((older) => !loaded.has(cardId(older)))]) {
     if (!visibleSet.has(c.project)) continue;
     if (matches(c.title, c.key, c.project, projectLabel(c.project), c.state)) {
       items.push({
@@ -3378,6 +3543,11 @@ function buildCmdkItems(query) {
         title: c.title,
         sub: `${projectLabel(c.project)} \u00b7 ${t(`state_${c.state}`)}`,
         run: () => {
+          if (ui.data && !ui.data.cards.some((x) => cardId(x) === cardId(c))) {
+            keptCards.set(cardId(c), c);
+            if (keptCards.size > 50) keptCards.delete(keptCards.keys().next().value); // the server names at most 50
+            ui.data.cards.push(c);
+          }
           ui.view = 'board';
           ui.project = visible.some((p) => p.name === c.project) ? c.project : ALL_PROJECT;
           const id = cardId(c), latest = getDisplayData();   // the card may have moved while the search was open
@@ -3450,6 +3620,7 @@ function openCmdk() {
   const dlg = $('cmdk-dialog');
   $('cmdk-input').value = '';
   cmdkActive = 0;
+  findOlderCards();
   renderCmdkList();
   if (typeof dlg.showModal === 'function') {
     if (!dlg.open) dlg.showModal();
@@ -3478,6 +3649,7 @@ $('cmdk-top').addEventListener('click', openCmdk);
 $('cmdk-close').addEventListener('click', () => closeCmdk({ restoreFocus: true }));
 $('cmdk-input').addEventListener('input', () => {
   cmdkActive = 0;
+  findOlderCards();
   renderCmdkList();
 });
 $('cmdk-input').addEventListener('keydown', (ev) => {

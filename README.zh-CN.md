@@ -63,10 +63,11 @@
 - **零服务器本地模式，也支持 Docker + PostgreSQL** —— 本机只需 Node 24 即可直接用内置 `node:sqlite` 运行（无需 Docker、无需 PostgreSQL、无需 `npm ci`）；服务器与团队场景可使用 Docker Compose + PostgreSQL 17。全仓库仅 1 个生产依赖（`pg`），零前端构建步骤。
 - **单列优先级焦点流界面** —— 需要你拍板的决策（`等你定` / `Needs you`）与等待验收的成果（`做完待看` / `Done - look`）自动置顶，支持卡片内一键回复与 5 秒撤销栈、展开式底部新任务面板、流畅卡片重排、内置免登录交互演示（`/demo`）、分段步骤进度条与圆环、`Cmd+K` 全局速跳、`?` 快捷键、深浅主题以及中英文界面切换。
 - **并发安全的乐观锁写入** —— 每张卡片携带签名后的 `write_base` 版本令牌（`<version>.<signature>`），多个并行 Agent 写入同一张卡时绝不会静默互相覆盖。
-- **三种接入方式，同一套契约** —— 命令行（`./bin/board`）、纯 JSON HTTP（`/api/v1/*`）与无状态 Streamable HTTP MCP（`/mcp`）共享同一套 7 个核心动作与校验逻辑。
+- **三种接入方式，同一套契约** —— 命令行（`./bin/board`）、纯 JSON HTTP（`/api/v1/*`）与无状态 Streamable HTTP MCP（`/mcp`）共享同一套 8 个核心动作与校验逻辑。
 - **按需开启的沙箱预览抽屉** —— 默认禁用内嵌（`frame-src 'none'`），管理员可通过 `BOARD_PREVIEW_ORIGINS` 精确白名单 HTTPS 来源，在隔离的 `sandbox="allow-scripts"` 侧边抽屉中安全查看 HTML 报告与可视化预览。
 - **可逆的单 Agent 接入与零残留卸载（`Residue: 0`）** —— 每个 Agent 拥有独立的 `0600` 权限令牌和可逆本地清单；移除 Agent 时立即吊销令牌、交还进行中的卡片、还原所有修改过的文件，并用 `board doctor <id>` 验证零残留。
 - **默认拉取，可选宿主机推送唤醒** —— 任何环境（含纯 Docker 宿主机）默认可直接拉取回复；如需实时唤醒，可启用内置宿主机中继（Webhook 或自定义脚本），具备严格目标白名单、双层 SSRF 防护与快照绑定的投递许可。
+- **权限可以随时改** —— 在 Agents 页面或用 `board agent access` 关闭、开启某个 Agent 的读写，或只开到某个时间点。每次改动都有记录，可撤销。
 - **完整审计日志** —— 每一次卡片写入、提问、回复、派单、路由变更、确收、Agent 增删与令牌吊销都有据可查。
 
 ## 平台支持
@@ -173,6 +174,7 @@ T3 Code 用 `--preset t3` 写入 `./AGENTS.md`，OpenBot 用 `--preset openbot` 
   --title "Fix login" --state doing --step "Reproduce:done" --step "Patch:doing"
 
 ./bin/board --as my-agent card read general fix-login       # 读取当前 write_base
+./bin/board --as my-agent search "login"                    # 按关键词找卡片，含已完成的
 
 ./bin/board --as my-agent card write general fix-login --base <write_base> \
   --state you --ask "Ship on Friday?" --option "Yes, ship" --option "Wait"
@@ -183,7 +185,7 @@ T3 Code 用 `--preset t3` 写入 `./AGENTS.md`，OpenBot 用 `--preset openbot` 
 ./bin/board --as my-agent card write general fix-login --base <write_base> --state done --look
 ```
 
-同一套 7 个动作（`list_projects`、`list_cards`、`read_card`、`write_card`、`ask_owner`、`fetch_replies`、`ack_replies`）也可直接通过 JSON HTTP（`POST /api/v1/<action>`，带 `Authorization: Bearer <token>`）与 Streamable HTTP MCP（`POST /mcp`）调用。接口字段与错误码详见 [docs/api.md](docs/api.md)。
+同一套 8 个动作（`list_projects`、`list_cards`、`search_cards`、`read_card`、`write_card`、`ask_owner`、`fetch_replies`、`ack_replies`）也可直接通过 JSON HTTP（`POST /api/v1/<action>`，带 `Authorization: Bearer <token>`）与 Streamable HTTP MCP（`POST /mcp`）调用。接口字段与错误码详见 [docs/api.md](docs/api.md)。
 
 ## 模型速度
 

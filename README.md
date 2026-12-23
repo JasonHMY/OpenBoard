@@ -63,10 +63,11 @@ When multiple AI coding agents work across repositories in parallel, decisions a
 - **Zero-server local mode or Docker + PostgreSQL** -- run directly on Node 24's built-in `node:sqlite` with no Docker, no PostgreSQL, and no `npm ci`, or deploy with Docker Compose and PostgreSQL 17. Only one production dependency (`pg`) and zero frontend build step.
 - **Single-column priority focus UI + login-free `/demo`** -- blocking questions (`Needs you`) and deliverables (`Done - look`) rise to the top automatically, with inline replies, a 5-second Top Layer Undo stack, structured step meters, a morphing Task Composer, `Cmd+K` quick jump, `?` shortcuts, light/dark themes, English/Chinese UI, and an offline interactive `/demo` showcase that needs no sign-in.
 - **Parallel-safe optimistic concurrency** -- every card carries a signed `write_base` token (`<version>.<signature>`), so parallel agents never silently overwrite each other.
-- **Three transports, one contract** -- the same seven actions over CLI (`./bin/board`), plain JSON HTTP (`/api/v1/*`), and stateless Streamable HTTP MCP (`/mcp`).
+- **Three transports, one contract** -- the same eight actions over CLI (`./bin/board`), plain JSON HTTP (`/api/v1/*`), and stateless Streamable HTTP MCP (`/mcp`).
 - **Opt-in sandboxed Preview Drawer** -- inspect HTML reports or visual deliverables in an isolated `sandbox="allow-scripts"` side drawer (`frame-src 'none'` by default; allowlist exact HTTPS origins via `BOARD_PREVIEW_ORIGINS`).
 - **Reversible per-agent installs (`Residue: 0`)** -- each agent receives its own `0600` scoped token and reversible local manifest. Removing an agent revokes its token immediately, returns unfinished cards, reverts touched files, and verifies zero residue with `board doctor <id>`.
 - **Pull by default, optional host push wakeup** -- agents pull replies anywhere (including Docker-only hosts), or wake up via the built-in host relay (webhook or custom command) with strict destination allowlists, dual-layer SSRF checks, and snapshot-bound delivery permits.
+- **Access you can change later** -- switch an agent's reading or writing off, on, or on until a set time, from the Agents page or `board agent access`. Every change is logged and can be undone.
 - **Complete audit trail** -- every card write, question, reply, task, route update, acknowledgement, agent add/remove, and token revocation is recorded.
 
 ## Platform Support
@@ -173,6 +174,7 @@ Pass `--with-hook` (and optionally `--hook-config <settings.json|config.toml>`) 
   --title "Fix login" --state doing --step "Reproduce:done" --step "Patch:doing"
 
 ./bin/board --as my-agent card read general fix-login       # note write_base
+./bin/board --as my-agent search "login"                    # older cards, finished ones included
 
 ./bin/board --as my-agent card write general fix-login --base <write_base> \
   --state you --ask "Ship on Friday?" --option "Yes, ship" --option "Wait"
@@ -183,7 +185,7 @@ Pass `--with-hook` (and optionally `--hook-config <settings.json|config.toml>`) 
 ./bin/board --as my-agent card write general fix-login --base <write_base> --state done --look
 ```
 
-The exact same seven actions (`list_projects`, `list_cards`, `read_card`, `write_card`, `ask_owner`, `fetch_replies`, `ack_replies`) are exposed over plain JSON HTTP (`POST /api/v1/<action>` with `Authorization: Bearer <token>`) and Streamable HTTP MCP (`POST /mcp`). See [docs/api.md](docs/api.md) for schemas and error codes.
+The exact same eight actions (`list_projects`, `list_cards`, `search_cards`, `read_card`, `write_card`, `ask_owner`, `fetch_replies`, `ack_replies`) are exposed over plain JSON HTTP (`POST /api/v1/<action>` with `Authorization: Bearer <token>`) and Streamable HTTP MCP (`POST /mcp`). See [docs/api.md](docs/api.md) for schemas and error codes.
 
 ## Model Speed
 

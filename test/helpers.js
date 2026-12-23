@@ -29,15 +29,42 @@ export function requireCluster() {
   if (!CLUSTER) throw new Error('Run PostgreSQL-only tests with scripts/test-local');
 }
 
-export function freePort() {
+// Binds a port and keeps it: hand the returned server to listen(). Looking up a free port and binding it later
+// leaves time for another test to take it.
+export function reservePort(port = 0) {
   return new Promise((resolve, reject) => {
     const s = net.createServer();
-    s.on('error', reject);
-    s.listen(0, '127.0.0.1', () => {
-      const { port } = s.address();
-      s.close(() => resolve(port));
-    });
+    s.once('error', reject);
+    s.listen(port, '127.0.0.1', () => resolve(s));
   });
+}
+
+// Reserves a port, builds an app for it and hands the held listener over. A start that throws gives the port back,
+// so a failed test never leaves a listener holding its process open.
+export async function listenApp(build, port = 0) {
+  const holder = await reservePort(port);
+  try {
+    const held = holder.address().port;
+    const app = await build(held);
+    await new Promise((resolve) => app.server.listen(holder, resolve));
+    return { app, port: held };
+  } catch (error) {
+    holder.close();
+    throw error;
+  }
+}
+
+// A port number for a child process (`board up --port`), which cannot take a held one. It comes from below the ranges
+// the system hands out for port 0 and for outgoing connections, so neither can take it before the child binds it.
+export async function freePort() {
+  for (let i = 0; i < 100; i += 1) {
+    const s = await reservePort(20000 + crypto.randomInt(10000)).catch(() => null);
+    if (!s) continue;
+    const { port } = s.address();
+    await new Promise((resolve) => s.close(resolve));
+    return port;
+  }
+  throw new Error('No free port from 20000 to 29999');
 }
 
 export function tempDir(name) {
@@ -92,17 +119,18 @@ export async function startBoard(env = {}) {
       databaseUrl = `sqlite:${path.join(sqliteDir, 'board.db')}`;
     }
   }
-  const port = Number(env.BOARD_PORT ?? await freePort());
   const adminKey = env.BOARD_ADMIN_KEY ?? crypto.randomBytes(32).toString('base64url');
-  const config = loadConfig({
-    DATABASE_URL: databaseUrl,
-    ...(databaseUrl.startsWith('sqlite:') ? { BOARD_SQLITE_SYNC: 'normal' } : {}),
-    ...env,
-    BOARD_ADMIN_KEY: adminKey,
-    BOARD_PORT: String(port),
-  });
-  const app = await createApp(config, { log: () => {} });
-  await new Promise((resolve) => app.server.listen(port, '127.0.0.1', resolve));
+  let config;
+  const { app, port } = await listenApp((held) => {
+    config = loadConfig({
+      DATABASE_URL: databaseUrl,
+      ...(databaseUrl.startsWith('sqlite:') ? { BOARD_SQLITE_SYNC: 'normal' } : {}),
+      ...env,
+      BOARD_ADMIN_KEY: adminKey,
+      BOARD_PORT: String(held),
+    });
+    return createApp(config, { log: () => {} });
+  }, Number(env.BOARD_PORT ?? 0));
   const base = `http://127.0.0.1:${port}`;
   const board = {
     base,

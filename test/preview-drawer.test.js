@@ -5,7 +5,7 @@ import https from 'node:https';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { loadConfig } from '../src/config.js';
-import { freePort, startBoard, tempDir } from './helpers.js';
+import { startBoard, tempDir } from './helpers.js';
 
 const CHROME_PATHS = [
   process.env.CHROME_BIN,
@@ -32,7 +32,9 @@ function makeSelfSignedCert(dir) {
 }
 
 async function openCdp(chromeBin, userDataDir) {
-  const port = await freePort();
+  // Chrome picks the debugging port itself and writes it here, so nothing else can take it first.
+  const portFile = path.join(userDataDir, 'DevToolsActivePort');
+  fs.rmSync(portFile, { force: true });
   const proc = spawn(chromeBin, [
     '--headless=new',
     ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
@@ -40,7 +42,7 @@ async function openCdp(chromeBin, userDataDir) {
     '--no-default-browser-check',
     '--disable-gpu',
     '--ignore-certificate-errors',
-    `--remote-debugging-port=${port}`,
+    '--remote-debugging-port=0',
     `--user-data-dir=${userDataDir}`,
     'about:blank',
   ], { stdio: 'ignore' });
@@ -48,6 +50,7 @@ async function openCdp(chromeBin, userDataDir) {
   let wsUrl = null;
   for (let i = 0; i < 200; i += 1) {
     try {
+      const [port] = fs.readFileSync(portFile, 'utf8').split('\n');
       const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
       const page = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
       if (page) {
@@ -178,7 +181,6 @@ describe('Batch 3C-1: Preview Drawer allowlist, dynamic frame-src CSP & sandbox 
 
     const certDir = tempDir('pv-cert');
     const creds = makeSelfSignedCert(certDir);
-    const pvPort = await freePort();
     let pvRequests = 0;
     const pvServer = https.createServer(creds, (req, res) => {
       pvRequests += 1;
@@ -191,7 +193,8 @@ describe('Batch 3C-1: Preview Drawer allowlist, dynamic frame-src CSP & sandbox 
         window.parent.postMessage({ type: 'pv-probe', origin: String(window.origin), storageBlocked, parentBlocked }, '*');
       </script></body></html>`);
     });
-    await new Promise((r) => pvServer.listen(pvPort, '127.0.0.1', r));
+    await new Promise((r) => pvServer.listen(0, '127.0.0.1', r));
+    const pvPort = pvServer.address().port;
     t.after(() => new Promise((r) => pvServer.close(r)));
 
     const pvOrigin = `https://127.0.0.1:${pvPort}`;

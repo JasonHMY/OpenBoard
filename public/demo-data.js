@@ -41,14 +41,45 @@ function allows(rule, item) {
   return rule === '*' || (Array.isArray(rule) && rule.includes(item));
 }
 
+// The server's two switches (read and write), kept in memory for the demo: `actions` are the ones allowed for good,
+// `until` holds a switch that is on for a limited time.
+const SWITCHES = {
+  read: ['list_projects', 'list_cards', 'search_cards', 'read_card'],
+  write: ['write_card', 'ask_owner', 'fetch_replies', 'ack_replies'],
+};
+
+function switchState(agent, name) {
+  const until = agent.until?.[name];
+  return {
+    actions: SWITCHES[name].filter((a) => allows(agent.permissions.actions, a)),
+    until: until && Date.parse(until) > Date.now() ? until : null,
+  };
+}
+
+function describeSwitch(name, { actions, until }) {
+  const on = Boolean(until) || actions.length === SWITCHES[name].length;
+  return { on, partial: !on && actions.length > 0, until: until ?? null };
+}
+
+// One agent as the page gets it: what it may do now, and its two switches.
+function agentView(agent) {
+  const { until, ...rest } = agent;
+  const access = {};
+  const live = [];
+  for (const [name, list] of Object.entries(SWITCHES)) {
+    const state = switchState(agent, name);
+    const shown = describeSwitch(name, state);
+    access[name] = { ...shown, expired_at: !shown.on && until?.[name] ? until[name] : null };
+    live.push(...(state.until ? list : state.actions));
+  }
+  const all = live.length === Object.values(SWITCHES).flat().length;
+  return { ...rest, permissions: { v: 1, projects: agent.permissions.projects, actions: all ? '*' : live }, access };
+}
+
 function agentCanReceiveTask(agent, projectName) {
-  return Boolean(
-    agent &&
-    !agent.revoked_at &&
-    allows(agent.permissions?.projects, projectName) &&
-    allows(agent.permissions?.actions, 'fetch_replies') &&
-    allows(agent.permissions?.actions, 'ack_replies'),
-  );
+  if (!agent || agent.revoked_at) return false;
+  const { projects, actions } = agentView(agent).permissions;
+  return allows(projects, projectName) && allows(actions, 'fetch_replies') && allows(actions, 'ack_replies');
 }
 
 function mapTask(t, agentsById) {
@@ -143,7 +174,7 @@ function buildInitialState() {
         label: 'Cursor',
         kind: 'cursor',
         channel: 'pull',
-        permissions: { v: 1, projects: ['infra-ops', 'api-server'], actions: ['read_card', 'write_card', 'ask_owner', 'fetch_replies', 'ack_replies'] },
+        permissions: { v: 1, projects: ['infra-ops', 'api-server'], actions: '*' },
         last_seen_at: isoOffset(4),
         revoked_at: null,
       },
@@ -152,7 +183,7 @@ function buildInitialState() {
         label: 'Gemini CLI',
         kind: 'gemini-cli',
         channel: 'pull',
-        permissions: { v: 1, projects: ['cli-tools', 'infra-ops'], actions: ['read_card', 'write_card', 'ask_owner', 'fetch_replies', 'ack_replies'] },
+        permissions: { v: 1, projects: ['cli-tools', 'infra-ops'], actions: ['list_projects', 'list_cards', 'search_cards', 'read_card'] },
         last_seen_at: isoOffset(200),
         revoked_at: null,
       },
@@ -595,6 +626,7 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
   const sortedProjects = () => [...db.projects].sort((a, b) => (a.sort_order - b.sort_order) || a.name.localeCompare(b.name));
 
   const agentsMap = () => new Map(db.agents.map((a) => [a.id, a]));
+  const accessLog = [];
 
   const recordAudit = (actor, action, project, target, detail) => {
     const id = ++db.nextId;
@@ -609,6 +641,66 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
       detail: detail || {},
     });
   };
+
+  const sameState = (a, b) => a.until === b.until && String(a.actions) === String(b.actions);
+
+  function setSwitch(agent, name, next) {
+    const before = switchState(agent, name);
+    if (sameState(before, next)) return false;
+    const held = agent.permissions.actions === '*' ? Object.values(SWITCHES).flat() : agent.permissions.actions;
+    const actions = [...held.filter((a) => !SWITCHES[name].includes(a)), ...next.actions];
+    agent.permissions = { ...agent.permissions, actions };
+    agent.until = { ...agent.until, [name]: next.until };
+    accessLog.unshift({ id: String(++db.nextId), at: new Date().toISOString(), actor: 'owner', agent: agent.id, switch: name, before, after: next });
+    recordAudit('owner', `agent.access.${name}`, null, agent.id, { before, after: next });
+    return true;
+  }
+
+  // What the page lists: the newest changes, each with what undoing it would restore.
+  function accessChanges() {
+    const seen = new Set();
+    return accessLog.slice(0, 30).map((c) => {
+      const key = `${c.agent} ${c.switch}`;
+      const latest = !seen.has(key);
+      seen.add(key);
+      const agent = db.agents.find((a) => a.id === c.agent);
+      const undo = latest && agent && !agent.revoked_at && !sameState(switchState(agent, c.switch), c.before)
+        ? { on: describeSwitch(c.switch, c.before).on, until: c.before.until }
+        : null;
+      return { ...c, before: describeSwitch(c.switch, c.before), after: describeSwitch(c.switch, c.after), undo };
+    });
+  }
+
+  function handleAccess(p, body) {
+    const bad = (status, error, message) => ({ status, data: { error, message } });
+    if (p === '/owner/agents/access/undo') {
+      const change = accessLog.find((c) => c.id === String(body?.change_id));
+      if (!change) return bad(404, 'change_not_found', 'No such access change');
+      if (accessLog.find((c) => c.agent === change.agent && c.switch === change.switch) !== change) {
+        return bad(409, 'access_changed', 'This switch changed again since');
+      }
+      const agent = db.agents.find((a) => a.id === change.agent);
+      if (agent.revoked_at) return bad(409, 'agent_revoked', `Agent ${agent.id} is revoked`);
+      const until = change.before.until && Date.parse(change.before.until) > Date.now() ? change.before.until : null;
+      if (!setSwitch(agent, change.switch, { actions: change.before.actions, until })) {
+        return bad(409, 'nothing_to_undo', 'The access this change replaced has ended');
+      }
+      return { status: 200, data: { ok: true, agent: structuredClone(agentView(agent)) } };
+    }
+    const agent = db.agents.find((a) => a.id === body?.id);
+    if (!agent) return bad(404, 'no_agent', `No agent ${body?.id}`);
+    if (agent.revoked_at) return bad(409, 'agent_revoked', `Agent ${agent.id} is revoked`);
+    if (p === '/owner/agents/access/off') {
+      for (const name of Object.keys(SWITCHES)) setSwitch(agent, name, { actions: [], until: null });
+    } else {
+      if (!Object.hasOwn(SWITCHES, body.switch) || typeof body.on !== 'boolean') {
+        return bad(400, 'invalid_input', 'switch and on are required');
+      }
+      const until = body.on && body.hours ? new Date(Date.now() + Number(body.hours) * 3_600_000).toISOString() : null;
+      setSwitch(agent, body.switch, { actions: body.on && !until ? [...SWITCHES[body.switch]] : [], until });
+    }
+    return { status: 200, data: { ok: true, agent: structuredClone(agentView(agent)) } };
+  }
 
   async function handle(pathname, body) {
     const url = new URL(pathname, 'http://demo.invalid');
@@ -697,6 +789,7 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
           preview_origins: [],
           projects: structuredClone(sortedProjects()),
           cards: structuredClone(mappedCards),
+          has_older_cards: false,
           questions: structuredClone(sortedQuestions),
           answered: structuredClone(answered.slice(0, 50)),
           open_tasks: structuredClone(openTasks),
@@ -704,7 +797,8 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
           has_more_open_tasks: hasMoreOpenTasks,
           open_tasks_next_after: openTasks.length ? openTasks[openTasks.length - 1].id_str : String(tasksAfter),
           recent_tasks: structuredClone(db.recent_tasks.slice(0, 50).map((tk) => mapTask(tk, agById))),
-          agents: structuredClone(db.agents),
+          agents: structuredClone(db.agents.map(agentView)),
+          access_changes: structuredClone(accessChanges()),
         },
       };
     }
@@ -1126,6 +1220,8 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
       recordAudit('owner', 'card.snooze', project, key, { due_at: parsedDue.value, park, version: card.version });
       return { status: 200, data: { ok: true, card: structuredClone(card) } };
     }
+
+    if (p.startsWith('/owner/agents/access')) return handleAccess(p, body);
 
     if (p === '/owner/agents/revoke') {
       if (!body || typeof body !== 'object' || Array.isArray(body)) {

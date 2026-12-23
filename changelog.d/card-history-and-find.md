@@ -1,0 +1,4 @@
+- Changed: A long card now opens on its newest entry, with the earlier ones folded behind "Full history".
+- Changed: After you pick an option the page says what was selected, without mentioning delivery queues.
+- Added: The quick jump (Cmd+K) also finds cards older than the newest 1000, finished ones included.
+- Added: A "Find cards" row at the top of the phone menu.
