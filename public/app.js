@@ -45,6 +45,7 @@ const ui = {
   error: null,
   dirtyWhileTyping: false,
   dirtyWhileSelecting: false,
+  dirtyWhileAiming: false,
 };
 
 try {
@@ -874,6 +875,55 @@ function flushSelection() {
 document.addEventListener('selectionchange', flushSelection);
 document.addEventListener('pointerup', flushSelection);
 
+// News never takes a card's button from under the pointer or the keyboard: the draw waits for a press to end, and for a
+// button only pointed at or focused, three seconds at most. A question that is no longer open cannot be answered meanwhile.
+const AIM_HOLD_MS = 3000;
+let pressedBtn = null;
+let aimTimer = null;
+const cardButtonAt = (target) => target?.closest?.('#main .card button') ?? null;
+
+function deferForAim(d) {
+  if (!pressedBtn?.isConnected && !document.querySelector('#main .card button:is(:hover, :focus-visible)')) return false;
+  const open = new Set(d.questions.map(qIdStr));
+  for (const box of $('main').querySelectorAll('.decision-box[data-qkey]')) {
+    if (!open.has(box.dataset.qkey)) for (const el of box.querySelectorAll('button')) el.disabled = true;
+  }
+  ui.dirtyWhileAiming = true;
+  aimTimer ??= setTimeout(() => {
+    aimTimer = null;
+    if (!pressedBtn?.isConnected || pressedBtn.disabled) flushAim();
+  }, AIM_HOLD_MS);
+  return true;
+}
+
+function flushAim() {
+  if (!ui.dirtyWhileAiming) return;
+  clearAim();
+  if (deferForSelection()) return;
+  if (focusedReplyQuestionKey(getDisplayData()).typing) ui.dirtyWhileTyping = true;
+  else render({ animateFlip: true });
+}
+
+function clearAim() {
+  ui.dirtyWhileAiming = false;
+  clearTimeout(aimTimer);
+  aimTimer = null;
+}
+
+document.addEventListener('pointerdown', (ev) => { pressedBtn = cardButtonAt(ev.target); }, true);
+for (const type of ['pointerup', 'pointercancel']) {
+  // the click comes after the release, on a touch screen a moment later
+  document.addEventListener(type, () => setTimeout(() => {
+    pressedBtn = null;
+    if (!document.querySelector('#main .card button:is(:hover, :focus-visible)')) flushAim();
+  }, 60), true);
+}
+for (const type of ['pointerout', 'focusout']) {
+  document.addEventListener(type, (ev) => {
+    if (cardButtonAt(ev.target) && !pressedBtn && !cardButtonAt(ev.relatedTarget)) flushAim();
+  });
+}
+
 function focusedReplyQuestionKey(newData) {
   const active = document.activeElement;
   if (!active || !$('main')?.contains(active)) return { typing: false, questionGone: false };
@@ -1034,6 +1084,10 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
     return;
   }
   ui.dirtyWhileTyping = false;
+  if (!forceRender && deferForAim(getDisplayData())) {
+    renderChrome();
+    return;
+  }
   render({ animateFlip: true });
 }
 
@@ -1536,6 +1590,7 @@ function teardownBoardRegistry() {
 }
 
 function render({ animateFlip = false } = {}) {
+  clearAim();
   applyTheme();
   renderChrome();
   const main = $('main');
@@ -1672,7 +1727,7 @@ function renderDecisionBox(c, q, cardEl) {
       else ui.drafts.delete(qKey);
       persistDrafts();
     },
-    onblur: () => { if (ui.dirtyWhileTyping) load({ forceRender: true }); },
+    onblur: () => { if (ui.dirtyWhileTyping) load(); },
   });
   textarea.value = ui.drafts.get(qKey) ?? '';
   const previous = cardEl?.querySelector('textarea[data-qkey]');
@@ -1970,11 +2025,15 @@ function populateCardBody(entry, c, { isYou, q }) {
     nodes.push(renderDecisionBox(c, q, entry.el));
   }
   const focusedAction = bodyWrap.contains(active) ? active?.dataset.action : null;
+  const choices = () => [...bodyWrap.querySelectorAll('.decision-box button')];
+  const focusedChoice = entry.questionId === qIdStr(q) ? choices().indexOf(active) : -1;
   if (c.state !== 'done' || c.look) nodes.push(cardActions(c));
   bodyWrap.replaceChildren(...nodes);
   if (focusedAction) {
     const next = [...bodyWrap.querySelectorAll('.card-actions button')].find(button => button.dataset.action === focusedAction);
     next?.focus({ preventScroll: true });
+  } else if (focusedChoice >= 0 && choices()[focusedChoice]?.textContent === active.textContent) {
+    choices()[focusedChoice].focus({ preventScroll: true });
   }
   entry.questionId = isYou ? qIdStr(q) : null;
 }

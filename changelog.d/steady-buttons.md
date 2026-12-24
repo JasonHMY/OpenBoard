@@ -1,0 +1,1 @@
+- Fixed: A decision button stays under the pointer and keeps keyboard focus when new cards arrive, and a press is never lost to a redraw.
