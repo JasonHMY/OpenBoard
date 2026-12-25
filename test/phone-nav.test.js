@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { findChrome, openBoardPage } from './chrome.js';
+import { startBoard } from './helpers.js';
+
+const skip = findChrome() ? false : 'Chrome not found';
+const HOUR = 3600_000;
+const soon = (hours) => new Date(Date.now() + hours * HOUR).toISOString();
+const PHONE = { width: 390, height: 844, mobile: true };
+
+async function board(t, names = ['web']) {
+  const b = await startBoard({ BOARD_TZ: 'UTC' });
+  t.after(() => b.close());
+  for (const name of names) await b.project(name);
+  const token = await b.addAgent('bot', { label: 'Build Bot' });
+  const write = async (project, key, state, fields = {}) => {
+    const { status, data } = await b.act(token, 'write_card', { project, key, base: null, title: `Card ${key}`, state, ...fields });
+    assert.equal(status, 200, JSON.stringify(data));
+  };
+  return { b, write };
+}
+
+describe('Finding the way on a phone', () => {
+  test('a tab has one number, as in the sidebar, and a sheet lists every project', { skip }, async (t) => {
+    const names = Array.from({ length: 14 }, (_, i) => `project-${String(i + 1).padStart(2, '0')}`);
+    const { b, write } = await board(t, names);
+    await write('project-01', 'ask', 'you', { ask: 'Ship it?' });
+    await write('project-01', 'look', 'done', { look: true });
+    await write('project-01', 'halt', 'stopped');
+    await write('project-02', 'busy', 'doing');
+    const { evalJs, send, until, press, clean } = await openBoardPage(t, b, PHONE);
+    const pills = `(root) => [...root.querySelectorAll('.pill')].map((x) => [x.className, x.textContent])`;
+    assert.deepEqual(await evalJs(`all('.mtab').slice(0, 3).map(${pills})`), [[['pill pill-you', '3']], [['pill pill-you', '3']], []]);
+
+    const sheet = `el('#projects-sheet')`;
+    const open = async () => {
+      await evalJs(`el('#all-projects').click()`);
+      await until(`${sheet}.open && ${sheet}.getAnimations().length === 0`);
+    };
+    const closed = async (how) => {
+      await until(`!${sheet}.open`);
+      assert.equal(await evalJs(`document.activeElement.id`), 'all-projects', `${how}: the focus is back on the button`);
+    };
+    await open();
+    assert.deepEqual(await evalJs(`(() => {
+      const box = ${sheet}.getBoundingClientRect(), rows = all('#projects-sheet .nav-row');
+      return [rows.length, rows.every((r) => r.querySelector('.nav-i') && r.offsetHeight >= 44), rows.map((r) => r.querySelector('.nav-l').textContent)[1],
+        (${pills})(rows[1]), rows[0].getAttribute('aria-current'), Math.round(box.bottom), box.right <= innerWidth, el('#projects-sheet-close').offsetHeight >= 44];
+    })()`), [15, true, 'project-01', [['pill pill-you', '3']], 'page', 844, true, true]);
+
+    await evalJs(`el('#projects-sheet-close').click()`);
+    await closed('the close button');
+    await open();
+    await press('Escape', 'Escape', 27);
+    await closed('Escape');
+    await open();
+    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 195, y: 20 }] });
+    await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await closed('the page behind');
+    await open();
+    const y = await evalJs(`el('#projects-sheet .ds-sheet__bar').getBoundingClientRect().top + 10`);
+    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 195, y }] });
+    for (let i = 1; i <= 8; i += 1) await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 195, y: y + i * 25 }] });
+    await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await closed('a drag down');
+
+    // Picking the last one goes there and brings its tab into view.
+    await open();
+    await evalJs(`all('#projects-sheet .nav-row').at(-1).click()`);
+    await closed('a pick');
+    await until(`localStorage.getItem('wb-project') === 'project-14'`);
+    await until(`(() => { const r = el('.mtab[aria-selected="true"]').getBoundingClientRect(), box = el('#mobile-projects').getBoundingClientRect();
+      return r.left >= box.left && r.right <= box.right; })()`);
+    assert.equal(await evalJs(`document.documentElement.scrollWidth`), 390);
+    await clean();
+  });
+
+  test('the magnifier and the first row of Settings open the search', { skip }, async (t) => {
+    const { b, write } = await board(t);
+    await write('web', 'busy', 'doing');
+    const { evalJs, until, press, resize, clean } = await openBoardPage(t, b, PHONE);
+    const [size, label, icon] = await evalJs(`(() => { const x = el('#cmdk-top'), r = x.getBoundingClientRect();
+      return [Math.min(r.width, r.height), x.getAttribute('aria-label'), x.querySelector('use').getAttribute('href')]; })()`);
+    assert.ok(size >= 44, `large enough to press (${size})`);
+    assert.deepEqual([label, icon], ['Find a card', '#i-search']);
+    await evalJs(`el('#cmdk-top').click()`);
+    await until(`el('#cmdk-dialog').open && document.activeElement === el('#cmdk-input')`);
+    await press('Escape', 'Escape', 27);
+    await until(`!el('#cmdk-dialog').open && document.activeElement === el('#cmdk-top')`);
+
+    await resize(1280, 900);
+    await until(`el('#side').offsetWidth`);
+    await evalJs(`el('#side-settings').click()`);
+    const row = await evalJs(`(() => { const x = el('#side-menu > button'); return [x.id, x.children[0].textContent, x.children[1].textContent]; })()`);
+    assert.deepEqual([row[0], row[1], /^(\u2318|Ctrl )K$/.test(row[2])], ['find-side', 'Find a card', true]);
+    await evalJs(`el('#find-side').click()`);
+    await until(`el('#cmdk-dialog').open && !el('#side-menu').matches(':popover-open')`);
+    await press('Escape', 'Escape', 27);
+    await until(`!el('#cmdk-dialog').open && document.activeElement === el('#side-settings')`);
+    await clean();
+  });
+
+  test('a card takes no gray flash, still shows a press and a keyboard focus, and its details fit two lines', { skip }, async (t) => {
+    const { b, write } = await board(t);
+    const steps = [{ name: 'Draft', status: 'done' }, { name: 'Check', status: 'doing' }];
+    await write('web', 'late', 'doing', { due_at: soon(-24 * 9), steps });
+    await write('web', 'next', 'waiting', { due_at: soon(24 * 9) });
+    await write('web', 'plain', 'doing');
+    const { evalJs, send, until, press, clean } = await openBoardPage(t, b, PHONE);
+    assert.equal(await evalJs(`getComputedStyle(el('.card-top')).webkitTapHighlightColor`), 'rgba(0, 0, 0, 0)');
+    const at = await evalJs(`(() => { const r = el('[data-card="web/plain"] .card-top').getBoundingClientRect(); return [r.left + 40, r.top + 20]; })()`);
+    const opacity = `Number(getComputedStyle(el('[data-card="web/plain"] .card-title')).opacity)`;
+    assert.equal(await evalJs(opacity), 1);
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: at[0], y: at[1], button: 'left', clickCount: 1 });
+    await until(`${opacity} < 1`);
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: at[0], y: at[1], button: 'left', clickCount: 1 });
+    await press('Tab', 'Tab', 9);
+    await evalJs(`el('[data-card="web/plain"] .card-top').focus()`);
+    assert.notEqual(await evalJs(`getComputedStyle(el('[data-card="web/plain"] .card-top')).outlineStyle`), 'none');
+
+    for (const lang of ['en', 'zh']) {
+      if (lang === 'zh') await evalJs(`el('#lang-top').click()`);
+      const tall = await evalJs(`all('.card-sub-row').map((x) => new Set([...x.children].filter((c) => c.offsetHeight).map((c) => c.offsetTop + Math.round(c.offsetHeight / 2)).map((y) => Math.round(y / 12))).size)`);
+      assert.ok(tall.length === 3 && Math.max(...tall) <= 2, `${lang}: ${tall}`);
+      assert.ok(await evalJs(`all('.card-sub-row').every((x) => x.offsetHeight <= 48)`), lang);
+    }
+    await clean();
+  });
+});

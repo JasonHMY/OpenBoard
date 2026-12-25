@@ -38,6 +38,7 @@ html, body {
   background: var(--bg);
   color: var(--ink);
   min-height: 100%;
+  -webkit-tap-highlight-color: transparent; /* a press shows on the control itself */
 }
 
 body {
@@ -159,6 +160,9 @@ button:disabled { opacity: var(--disabled-opacity); cursor: default; }
   mask-image: linear-gradient(to right, var(--ink) calc(100% - 22px), transparent);
 }
 .mtabs::-webkit-scrollbar, .mviews::-webkit-scrollbar { display: none; }
+.mtabs-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.mtabs-row > .mtabs { flex: 1; min-width: 0; }
+#all-projects { flex: none; }
 .mtab {
   flex: none;
   display: inline-flex;
@@ -196,6 +200,12 @@ button:disabled { opacity: var(--disabled-opacity); cursor: default; }
   color: var(--ink);
   font-weight: var(--w-strong);
 }
+
+/* Phones: every project on one sheet */
+#projects-sheet { color: var(--ink); font: inherit; }
+#projects-sheet .ds-sheet__bar { margin-bottom: 4px; touch-action: none; }
+#projects-sheet .ds-sheet__grabber { touch-action: none; }
+#projects-sheet .nav-row[aria-current="page"] { background: var(--sunk); }
 
 /* Main focus column */
 .main {
@@ -367,8 +377,6 @@ button:disabled { opacity: var(--disabled-opacity); cursor: default; }
 }
 .side-folded .nav-row .pill > * { display: none; }
 
-.pj-badges { display: inline-flex; align-items: center; gap: 4px; flex: none; }
-
 /* Pill counts */
 .pill {
   display: inline-flex;
@@ -386,8 +394,6 @@ button:disabled { opacity: var(--disabled-opacity); cursor: default; }
 .pill-you { background: var(--you); color: var(--card); }
 .pill-look { background: var(--done); color: var(--card); }
 .pill-stop { background: var(--stop); color: var(--card); }
-.pill-doing { background: var(--doing); color: var(--card); }
-.pill-muted { background: var(--sunk); color: var(--muted); }
 
 /* Focus sections */
 .sec { margin-top: 20px; }
@@ -608,7 +614,10 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
   padding: 12px 14px;
   cursor: pointer;
 }
-.card-top:hover { background: color-mix(in srgb, var(--ink) 3%, transparent); }
+.card-top[role="button"]:active :is(.card-title, .card-chev) { opacity: .6; }
+@media (hover: hover) and (pointer: fine) {
+  .card-top:hover { background: color-mix(in srgb, var(--ink) 3%, transparent); }
+}
 
 .dot {
   width: 8px;
@@ -1402,6 +1411,7 @@ dialog.ds-drawer.pv-drawer[data-dragging] .pv-frame {
 
 @media (pointer: coarse), (max-width: 959px) {
   input, textarea, select { font-size: 16px !important; }
+  .nav-row { height: auto; }
   button, .util-btn, .icon-btn, .mtab, .mview, #top-more, .v-disc summary, .card-history > summary {
     min-height: 44px !important;
     min-width: 44px !important;
@@ -1410,7 +1420,6 @@ dialog.ds-drawer.pv-drawer[data-dragging] .pv-frame {
 @media (max-width: 959px) {
   .top-actions { position: relative; }
   .shell.signed-in .top-actions { display: flex; }
-  #cmdk-top { display: none; }
   #top-more { display: inline-grid; }
   #top-more-menu {
     position: absolute;

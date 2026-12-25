@@ -230,7 +230,7 @@ test('long cards open on their newest entry, replies are confirmed plainly, and 
     const first = [...document.querySelectorAll('#top-more-menu button')].find((b) => !b.hidden);
     return [first.id, first.textContent, first.offsetHeight >= 44];
   })()`);
-  assert.deepEqual(row, ['find-top', 'Find cards', true]);
+  assert.deepEqual(row, ['find-top', 'Find a card', true]);
   await evalJs("el('#find-top').click()");
   await ready("el('#cmdk-dialog').open && document.activeElement === el('#cmdk-input')");
   assert.deepEqual(await evalJs(`[el('#cmdk-close').offsetHeight >= 44, el('#top-more-menu').hidden,

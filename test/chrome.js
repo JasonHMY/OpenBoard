@@ -93,3 +93,44 @@ export async function openCdp(chromeBin, userDataDir) {
   };
   return { send, on, evalJs, close };
 }
+
+// The owner's page of a test board, signed in, or its demo. Waits for the first section.
+export async function openBoardPage(t, b, { width = 1280, height = 900, mobile = false, demo = false, before = '' } = {}) {
+  const { tempDir } = await import('./helpers.js');
+  const cdp = await openCdp(findChrome(), tempDir('page-chrome'));
+  t.after(() => cdp.close());
+  const errors = [];
+  await cdp.send('Runtime.enable');
+  cdp.on('Runtime.exceptionThrown', (p) => errors.push(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text));
+  await cdp.send('Page.enable');
+  const resize = (w, h, phone = w < 960) => cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: phone ? 2 : 1, mobile: phone });
+  await resize(width, height, mobile);
+  if (mobile) await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+  // The ten-second refresh only runs when a test calls poll().
+  await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    window.__csp = [];
+    document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(e.violatedDirective));
+    window.setInterval = (run) => { window.poll = run; return 1; };
+    window.el = (s) => document.querySelector(s);
+    window.all = (s) => [...document.querySelectorAll(s)];
+    ${before}` });
+  const url = demo ? `${b.base}/demo` : (await b.admin('POST', '/admin/login-links', {})).data.url;
+  await cdp.send('Page.navigate', { url });
+  const until = async (expr) => {
+    for (let i = 0; i < 200; i += 1) {
+      if (await cdp.evalJs(`Boolean(${expr})`)) return;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    throw new Error(`Timed out: ${expr}\n${errors.join('\n')}`);
+  };
+  const press = async (key, code = key, windowsVirtualKeyCode = 0) => {
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode });
+  };
+  const clean = async () => {
+    const csp = await cdp.evalJs('window.__csp');
+    if (errors.length || csp.length) throw new Error([...errors, ...csp].join('\n'));
+  };
+  if (!before.includes('/owner/state')) await until(`el('.focus-col .sec')`);
+  return { ...cdp, until, press, resize, clean, errors };
+}

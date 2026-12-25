@@ -1,5 +1,5 @@
 import {
-  asyncPill, autoHeight, drawer, flip, glide, morphTray, numberFlow, toastStack,
+  asyncPill, autoHeight, closeSheet, drawer, flip, glide, morphTray, numberFlow, openSheet, toastStack,
 } from './design-system/ds.js';
 import { createDemoStore } from './demo-data.js';
 import { BODY_PATTERNS, BODY_TAG_CLASS, dayIn, formatWhen, STRINGS } from './i18n.js';
@@ -996,6 +996,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   if ($('cmdk-dialog')?.open) $('cmdk-dialog').close();
   if ($('shortcuts-dialog')?.open) $('shortcuts-dialog').close();
   if ($('projects-dialog')?.open) $('projects-dialog').close();
+  $('projects-sheet').close();
   render();
 }
 
@@ -1218,12 +1219,6 @@ function projectCounts(projectName, d = getDisplayData(), attention = null) {
   return { you, look, stop, doing, queued, waiting, todo };
 }
 
-function renderBadges(counts) {
-  const pills = [['you', counts.you], ['look', counts.look], ['stop', counts.stop]].filter(([, n]) => n);
-  if (!pills.length && counts.doing) pills.push(['doing', counts.doing]);
-  return h('span', { class: 'pj-badges' }, ...pills.map(([key, n]) => h('span', { class: `pill pill-${key}`, text: String(n) })));
-}
-
 // A project's icon: a picture, one of the "p-*" symbols in index.html, or another Lucide icon the server draws, with an
 // optional colour ("rocket:blue"). A project without one gets the folder.
 const PROJECT_ICONS = [...document.querySelectorAll('symbol[id^="p-"]')].map((el) => el.id.slice(2));
@@ -1248,6 +1243,7 @@ function selectProject(proj) {
   remember('wb-tab', 'board');
   remember('wb-project', proj);
   render({ animateFlip: !changed });
+  if (changed) $('mobile-projects').querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
 }
 
 function selectView(view) {
@@ -1295,6 +1291,11 @@ function attentionBadge(counts) {
     count: counts.you + counts.stop + counts.look,
     tone: counts.you ? 'you' : counts.stop ? 'stop' : 'look',
   };
+}
+
+function attentionPill(counts) {
+  const { count, tone } = attentionBadge(counts);
+  return count ? h('span', { class: `pill pill-${tone}`, text: String(count) }) : null;
 }
 
 function syncSideGlide() {
@@ -1358,7 +1359,13 @@ function renderChrome() {
   $('update-message').textContent = t('newVersionAvailable');
   $('refresh-now').textContent = t('refreshNow');
   $('update-banner').hidden = !APP_VERSION || !ui.data?.asset_version || APP_VERSION === ui.data.asset_version;
-  $('cmdk-top').textContent = '\u2318K';
+  for (const [id, label] of [['cmdk-top', 'findCards'], ['all-projects', 'allProjects'], ['projects-sheet-close', 'close']]) {
+    $(id).setAttribute('aria-label', t(label));
+  }
+  $('projects-sheet-title').textContent = t('allProjects');
+  const [findName, findKeys] = $('find-side').children;
+  findName.textContent = t('findCards');
+  findKeys.textContent = /Mac|iP(?:hone|ad)/.test(navigator.platform) ? '\u2318K' : 'Ctrl K';
   $('pv-ext').textContent = t('openInNewTab');
   $('pv-close').textContent = t('close');
   $('compose-toggle').textContent = t('newTaskBtn');
@@ -1505,14 +1512,14 @@ function renderChrome() {
       'data-ds-instant': true,
       'aria-selected': ui.view === 'board' && ui.project === ALL_PROJECT ? 'true' : 'false',
       onclick: () => selectProject(ALL_PROJECT),
-    }, t('allFocus'), renderBadges(allCounts)),
+    }, t('allFocus'), attentionPill(allCounts)),
     ...visibleProjects.map((p) => h('button', {
       type: 'button',
       class: 'mtab',
       'data-ds-instant': true,
       'aria-selected': ui.view === 'board' && ui.project === p.name ? 'true' : 'false',
       onclick: () => selectProject(p.name),
-    }, p.display_name || p.name, renderBadges(projectCounts(p.name, d)))),
+    }, p.display_name || p.name, attentionPill(projectCounts(p.name, d)))),
   );
   $('mobile-views').replaceChildren(
     ...views.map(([id, label, count]) => h('button', {
@@ -1527,6 +1534,25 @@ function renderChrome() {
 
   syncSideGlide();
 }
+
+// Phones: every project on one sheet, so the last of a long row of tabs is one press away.
+function openProjectsSheet() {
+  const d = getDisplayData();
+  if (!d) return;
+  const sheet = $('projects-sheet');
+  const row = (name, label, icon) => h('button', {
+    type: 'button',
+    class: 'nav-row',
+    'aria-current': ui.view === 'board' && ui.project === name ? 'page' : 'false',
+    onclick: () => { closeSheet(sheet); selectProject(name); },
+  }, icon, h('span', { class: 'nav-l', text: label }), attentionPill(projectCounts(name, d)));
+  $('projects-sheet-list').replaceChildren(
+    row(ALL_PROJECT, t('allFocus'), svgIcon('i-focus', 'nav-i')),
+    ...d.projects.filter((p) => !p.hidden).map((p) => row(p.name, p.display_name || p.name, projectIcon(p.icon))));
+  openSheet(sheet, $('all-projects'));
+}
+$('all-projects').addEventListener('click', openProjectsSheet);
+$('projects-sheet-close').addEventListener('click', () => closeSheet($('projects-sheet')));
 
 // Preserve DOM identity and NEVER move an element containing document.activeElement (prevents focus/IME loss).
 function syncChildList(parent, nextNodes) {
@@ -2935,6 +2961,9 @@ function syncBoardView(d, main) {
     nextSections.push(rec.secEl);
   };
 
+  // What waits for a day is read by its day, the nearest first; what waits for no day comes after.
+  inSection.get('waiting')?.sort((a, b) => (Date.parse(a.due_at) || Infinity) - (Date.parse(b.due_at) || Infinity) || 0);
+
   mountCardSection('secYou', 'you', standaloneQs);
   mountCardSection('secLook', 'look');
   mountCardSection('secStopped', 'stopped');
@@ -3638,8 +3667,7 @@ more.addEventListener('click', () => showMenu(menu.hidden));
 $('shortcuts-top').addEventListener('click', openShortcuts);
 $('find-top').addEventListener('click', () => {
   showMenu(false);
-  more.focus();   // closing the search goes back here
-  openCmdk();
+  openCmdk(more);
 });
 document.addEventListener('click', ev => {
   if (compactTop.matches && !menu.hidden && !more.contains(ev.target)) showMenu(false);
@@ -3772,9 +3800,10 @@ $('manage-projects').addEventListener('click', openProjectsDialog);
 $('agents-side').addEventListener('click', () => selectView('agents'));
 $('activity-side').addEventListener('click', () => selectView('activity'));
 $('speed-side').addEventListener('click', () => selectView('speed'));
-for (const id of ['agents-side', 'activity-side', 'speed-side', 'shortcuts-side', 'logout-side']) {
+for (const id of ['find-side', 'agents-side', 'activity-side', 'speed-side', 'shortcuts-side', 'logout-side']) {
   $(id).addEventListener('click', () => $('side-menu').hidePopover());
 }
+$('find-side').addEventListener('click', () => openCmdk($('side-settings')));
 
 // Task Composer ("New task" / POST /owner/task) powered by single-surface ds.morphTray.
 // Explicit recipient state machine so background refreshes never silently substitute a disappeared agent.
@@ -4161,9 +4190,10 @@ function renderCmdkList() {
   list.querySelector('.ds-cmd__item[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' });
 }
 
-function openCmdk() {
+function openCmdk(trigger = document.activeElement) {
   if (!ui.data) return;
-  cmdkTriggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  cmdkTriggerEl = trigger instanceof HTMLElement ? trigger : null;
+  cmdkTriggerEl?.focus({ preventScroll: true }); // a tap does not focus a button everywhere, and Escape goes back to what had it
   const dlg = $('cmdk-dialog');
   $('cmdk-input').value = '';
   cmdkActive = 0;
@@ -4192,7 +4222,7 @@ wireModalDialog($('cmdk-dialog'), () => {
   if (cmdkTriggerEl?.isConnected) cmdkTriggerEl.focus({ preventScroll: true });
   cmdkTriggerEl = null;
 });
-$('cmdk-top').addEventListener('click', openCmdk);
+$('cmdk-top').addEventListener('click', () => openCmdk($('cmdk-top')));
 $('cmdk-close').addEventListener('click', () => closeCmdk({ restoreFocus: true }));
 $('cmdk-input').addEventListener('input', () => {
   cmdkActive = 0;
@@ -4275,7 +4305,7 @@ document.addEventListener('keydown', (ev) => {
       more.focus();
       return;
     }
-    if ($('cmdk-dialog')?.open || $('projects-dialog')?.open || $('shortcuts-dialog')?.open) return;
+    if (document.querySelector('dialog[open]:not(#pv-drawer)')) return;
     if ($('pv-drawer')?.open) { closePreview({ restoreFocus: true }); return; }
     if (composerOpen && !$('compose-dock').contains(document.activeElement)) {
       requestCloseComposer();
@@ -4285,7 +4315,7 @@ document.addEventListener('keydown', (ev) => {
   }
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable) return;
-  if ($('projects-dialog').open || $('cmdk-dialog').open || $('shortcuts-dialog').open || $('pv-drawer').open) return;
+  if (document.querySelector('dialog[open]')) return;
   if (!ui.data || ev.metaKey || ev.ctrlKey || ev.altKey) return;
   if (ev.key === '?') {
     ev.preventDefault();
