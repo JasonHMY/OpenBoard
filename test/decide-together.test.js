@@ -126,7 +126,13 @@ describe('Decide together', () => {
       const { evalJs, until, clean } = await openBoardPage(t, b, { before: `
         const send = window.fetch;
         let index = 0;
+        window.undos = [];
         window.fetch = async (url, init) => {
+          if (String(url).endsWith('/owner/reply/undo')) {
+            const response = await send(url, init);
+            window.undos.push(response.status);
+            return response;
+          }
           if (String(url).endsWith('/owner/reply') && index++ === ${slow}) {
             const response = await send(url, init);
             await new Promise((resolve) => { window.release = resolve; });
@@ -145,7 +151,9 @@ describe('Decide together', () => {
       await until(undo);
       assert.deepEqual(await evalJs(toasts), ['1 answered as suggested']);
       await evalJs(`${undo}.click()`);
-      await until(`all('[data-section="you"] .card').length === 2 && el('#async-pill .ds-async-pill__text').textContent === '${STRINGS.en.undone}'`);
+      // The first Undo's success message may still be visible while the second request is in flight.
+      await until(`window.undos.length === 2 && all('[data-section="you"] .card').length === 2 && el('#async-pill .ds-async-pill__text').textContent === '${STRINGS.en.undone}'`);
+      assert.deepEqual(await evalJs('window.undos'), [200, 200]);
       assert.deepEqual(await states(), { one: 'you', two: 'you' });
       await clean();
     });
