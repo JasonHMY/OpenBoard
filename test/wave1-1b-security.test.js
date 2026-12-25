@@ -230,10 +230,10 @@ describe('Wave 1 Batch 1B: admin key prefix, secret blocking, reverse proxy & do
       }
       // Append custom setting to local.env, then change --tz and verify custom key survives
       fs.appendFileSync(path.join(home, 'local.env'), 'BOARD_TRUST_PROXY=1\n');
-      const up2 = await localUp({ root: ROOT, home, tz: 'Australia/Brisbane' });
+      const up2 = await localUp({ root: ROOT, home, tz: 'Asia/Tokyo' });
       try {
         const env2 = readLocalEnv(home);
-        assert.equal(env2.BOARD_TZ, 'Australia/Brisbane');
+        assert.equal(env2.BOARD_TZ, 'Asia/Tokyo');
         assert.equal(env2.BOARD_TRUST_PROXY, '1');
         assert.equal(up2.port, port);
       } finally {

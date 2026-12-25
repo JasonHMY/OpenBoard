@@ -40,6 +40,31 @@ const rows = `all('#batch-list label').map((x) => [x.querySelector('.batch-title
 const toasts = `all('.ds-toast-stack__item:not([data-leaving]) .ds-toast-stack__msg').map((x) => x.textContent)`;
 
 describe('Decide together', () => {
+  test('concurrent Undo actions name their cards on screen and in the accessibility tree', { skip }, async (t) => {
+    const { b, ask } = await board(t);
+    for (const project of ['web', 'api']) await ask(project, 'same', 'Yes', ['Yes', 'No']);
+    const { evalJs, until, send, resize, clean } = await openBoardPage(t, b);
+    await evalJs(`all('.decision-box .opt-first').forEach((button) => button.click())`);
+    await until(`all('.ds-toast-stack__item:not([data-entering]) .ds-toast-stack__action').length === 2`);
+    const visible = await evalJs(`all('.ds-toast-stack__item').map((item) => item.innerText)`);
+    const { nodes } = await send('Accessibility.getFullAXTree');
+    const names = nodes.filter((n) => n.role.value === 'button' && n.name?.value.includes('Undo')).map((n) => n.name.value);
+    for (const project of ['web', 'api']) {
+      for (const words of [visible, names]) {
+        assert.ok(words.some((s) => s.includes('Card same') && s.includes(project)), JSON.stringify(words));
+      }
+    }
+    for (const width of [1280, 390]) {
+      await resize(width, 844);
+      await until(`el('.ds-toast-stack').getAnimations({ subtree: true }).length === 0`);
+      const boxes = await evalJs(`all('.ds-toast-stack__item').map((item) => item.getBoundingClientRect().toJSON())`);
+      assert.equal(boxes.length, 2);
+      assert.ok(boxes[0].bottom <= boxes[1].top, JSON.stringify(boxes));
+      assert.ok(boxes.every((box) => box.left >= 0 && box.right <= width), JSON.stringify(boxes));
+    }
+    await clean();
+  });
+
   test('only an exact suggestion for one option is listed, and nothing is ticked beforehand', { skip }, async (t) => {
     const { b, act, ask } = await board(t);
     await ask('web', 'same', 'Ship it', ['Hold', 'Ship it']);
@@ -126,7 +151,13 @@ describe('Decide together', () => {
       const { evalJs, until, clean } = await openBoardPage(t, b, { before: `
         const send = window.fetch;
         let index = 0;
+        window.undos = [];
         window.fetch = async (url, init) => {
+          if (String(url).endsWith('/owner/reply/undo')) {
+            const response = await send(url, init);
+            window.undos.push(response.status);
+            return response;
+          }
           if (String(url).endsWith('/owner/reply') && index++ === ${slow}) {
             const response = await send(url, init);
             await new Promise((resolve) => { window.release = resolve; });
@@ -145,7 +176,9 @@ describe('Decide together', () => {
       await until(undo);
       assert.deepEqual(await evalJs(toasts), ['1 answered as suggested']);
       await evalJs(`${undo}.click()`);
-      await until(`all('[data-section="you"] .card').length === 2 && el('#async-pill .ds-async-pill__text').textContent === '${STRINGS.en.undone}'`);
+      // The first Undo's success message may still be visible while the second request is in flight.
+      await until(`window.undos.length === 2 && all('[data-section="you"] .card').length === 2 && el('#async-pill .ds-async-pill__text').textContent === '${STRINGS.en.undone}'`);
+      assert.deepEqual(await evalJs('window.undos'), [200, 200]);
       assert.deepEqual(await states(), { one: 'you', two: 'you' });
       await clean();
     });

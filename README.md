@@ -79,15 +79,21 @@ Local mode requires **Node 24+**. Run directly on macOS or Linux. On **Windows v
 
 > **One-sentence agent setup:** give your coding agent this repository (or [SKILL.md](SKILL.md) / [AGENT_INSTALL.md](AGENT_INSTALL.md)) and say *"I want to use OpenBoard."*
 
+By default, registration and invitations allow all agent actions in all current and future projects. The instruction file location does not limit access. Use `--projects general` to limit access to `general`, including with `./bin/board invite --projects general`. Add `--actions` to restrict actions.
+
+For a public project, use `--preset generic` without `--entry` and point the client at the standalone instructions. A project file can expose local paths, the board URL and the token file location in Git, even with a global command. Review the diff before committing.
+
+In the clone command, replace `OWNER` with the GitHub account that hosts the repository or your fork. Replace the example project path with your own before registering the agent.
+
 ### Option A: Local Zero-Server Mode (recommended for laptops and desktops)
 
 Requires only **Node 24+** (uses built-in `node:sqlite` -- no Docker, no PostgreSQL, no `npm ci`):
 
 ```sh
-git clone https://github.com/<owner>/OpenBoard.git && cd OpenBoard
+git clone https://github.com/OWNER/OpenBoard.git && cd OpenBoard
 ./bin/board detect                                                               # read-only check (zero writes)
 ./bin/board up                                                                   # starts local SQLite board on http://127.0.0.1:8080 and prints login link
-./bin/board agent add my-agent --preset claude-code --entry /path/to/your-project/CLAUDE.md
+./bin/board agent add my-agent --projects general --preset claude-code --entry /path/to/your-project/CLAUDE.md
 ./bin/board status                                                               # check mode, health, URL, DB path, PID
 ```
 
@@ -99,21 +105,29 @@ When finished, stop the local server with `./bin/board down`.
 
 Optional auto-start on login: `./bin/board service install` (macOS `launchd` / Linux `systemd --user`) and `./bin/board service uninstall`.
 
+### Upgrading a pre-rename Docker installation
+
+Do not uninstall or run `docker compose down -v`. Either can delete your data. If `detect --json` reports `legacy_install: true`, stop here. Detection checks local files and services only. A volume alone can still trigger a warning at setup.
+
+1. Record the running Compose project and the database volume actually mounted. Stop writes and the old relay. Back up PostgreSQL, the old checkout, its private `.env` and the entire agent configuration directory, including tokens and manifests. Verify the backup restores on a disposable volume.
+2. Keep the old checkout and volume intact. Rehearse on an isolated host with a restored copy and the same PostgreSQL major version. Keep the original credentials, set `COMPOSE_PROJECT_NAME` and `BOARD_DB_VOLUME` explicitly to the intended project and restored volume, and point `BOARD_HOME` to the copied agent directory. Check paths in manifests and service definitions. Do not start a second server on a live volume.
+3. Check the declared volumes with `docker compose config --volumes`, then verify the actual database mount, existing cards, `board agent list` and each agent's `whoami` before switching traffic. Stop if anything is missing. To roll back before accepting writes, stop the new stack without removing volumes and restart the old checkout with its original settings, data and relay.
+
 ### Option B: Docker + PostgreSQL Mode (for servers and teams)
 
 Requires Docker with Compose v2 (host Node 24 is optional for pull-only mode):
 
 ```sh
-git clone https://github.com/<owner>/OpenBoard.git && cd OpenBoard
+git clone https://github.com/OWNER/OpenBoard.git && cd OpenBoard
 ./bin/board detect                                                               # read-only check (zero writes)
 ./bin/board doctor                                                               # check Docker and port 8080
 ./bin/board setup                                                                # writes .env with random secrets
 docker compose up -d --build --wait --wait-timeout 600                           # starts board on http://127.0.0.1:8080
 ./bin/board init                                                                 # creates first project and login link
-./bin/board agent add my-agent --preset claude-code --entry /path/to/your-project/CLAUDE.md
+./bin/board agent add my-agent --projects general --preset claude-code --entry /path/to/your-project/CLAUDE.md
 ```
 
-Remove one agent with `./bin/board agent remove <id>`, or remove everything cleanly with `./bin/board uninstall` (verifies `Residue: 0` across managed paths and known client configs; pass `--deep` to scan all of `$HOME`; in local mode, checkpoints WAL and moves `board.db` to macOS `~/.Trash` or Linux XDG Trash before falling back to removal if Trash is unavailable).
+Remove one agent with `./bin/board agent remove <id>`, or remove everything cleanly with `./bin/board uninstall` (verifies `Residue: 0` across managed paths and known client configs; pass `--deep` to scan all of `$HOME`; in local mode, moves `board.db` to macOS `~/.Trash` or Linux XDG Trash after a successful checkpoint). **If Trash is unavailable or the move fails, the database is permanently deleted.** A busy checkpoint stops the uninstall. Close other readers and retry. Use `./bin/board uninstall --local --json` for a machine-readable result.
 
 ## Architecture
 

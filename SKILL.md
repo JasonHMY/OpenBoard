@@ -20,7 +20,7 @@ Follow these steps in order from the repository root. Stop and report the exact 
 ./bin/board detect --json
 ```
 
-- `detect --json` creates zero files and works with or without Node 24. Note `local_sqlite_supported`, `recommended_mode` (`local` or `docker`), `docker`, `compose`, `node24`, `clients`, and `recommended_preset`.
+- `detect --json` creates zero files and works with or without Node 24. If `legacy_install` is true, stop and follow the pre-rename migration notes in README.md. Note `local_sqlite_supported`, `recommended_mode` (`local` or `docker`), `docker`, `compose`, `node24`, `clients`, and `recommended_preset`.
 
 ## Step 2: Start the board and hand over the owner login link
 
@@ -53,6 +53,10 @@ docker compose up -d --build --wait --wait-timeout 600
 
 ## Step 3: Register this agent with a preset
 
+By default, registration and invitations allow all agent actions in all current and future projects. The instruction file location does not limit access. Use `--projects general` to limit access to `general`, including with `./bin/board invite --projects general`. Add `--actions` to restrict actions.
+
+For a public project, use `--preset generic` without `--entry` and point the client at the standalone instructions. A project file can expose local paths, the board URL and the token file location in Git, even with a global command. Review the diff before committing.
+
 Choose a new id (2-48 lowercase letters, digits and single dashes, starting with a letter). Ids cannot be reused. Check that the detected preset matches the target project. For the presets below, pass the full path to the file with `--entry` when running from the OpenBoard checkout. The installer refuses to write these files inside its own checkout.
 
 | Preset | File relative to the target project |
@@ -65,7 +69,7 @@ Choose a new id (2-48 lowercase letters, digits and single dashes, starting with
 For example, replace the id and project path for Cursor:
 
 ```sh
-./bin/board agent add <agent-id> --preset cursor --entry "/path/to/project/.cursor/rules/openboard.mdc"
+./bin/board agent add <agent-id> --projects general --preset cursor --entry "/path/to/project/.cursor/rules/openboard.mdc"
 ```
 
 - For `openbot` or `generic`, omit `--entry`. OpenBoard creates a standalone file under `${BOARD_HOME:-~/.config/openboard}/agents/`.
@@ -74,13 +78,15 @@ For example, replace the id and project path for Cursor:
 
 ## Step 4: Verify end-to-end card write and readback
 
+Replace every agent id placeholder with the same id. On a rerun, read the existing check card first. If it exists, verify it without overwriting it.
+
 ```sh
-./bin/board --as <agent-id> card write general setup-check --base new \
+./bin/board --as <agent-id> card write general setup-check-<agent-id> --base new \
   --title "OpenBoard setup verified" \
   --state done --look \
   --body "Initial OpenBoard check succeeded from <agent-id>." \
   --step "Start board:done" --step "Register agent:done"
-./bin/board --as <agent-id> card read general setup-check
+./bin/board --as <agent-id> card read general setup-check-<agent-id>
 ```
 
 - Confirm `card write` exits `0` with `"status": "adopted"`, and `card read` exits `0` returning the saved card (`"title": "OpenBoard setup verified"`).
@@ -111,6 +117,6 @@ Tell the user:
 
 - Open the board with the login link from Step 2 (supports light/dark themes, English/Chinese, inline `Needs you` replies, bottom Task Composer, `Cmd+K` jump, and `?` shortcuts).
 - Check board status anytime with `./bin/board status`; stop or restart local mode with `./bin/board down` and `./bin/board up`.
-- Repeat step 3 for each additional local agent, or invite remote agents with `./bin/board invite`.
+- Repeat step 3 for each additional local agent, or invite remote agents with `./bin/board invite --projects general`.
 - Remove one agent with `./bin/board agent remove <id>`. Check the exit code and the final `doctor` result. If it reports hits, follow [the uninstall checks](AGENT_INSTALL.md#6-hand-over-the-uninstall-commands) before claiming success.
-- Remove everything from this machine: `./bin/board uninstall` (stops any shared relay and local server first, checkpoints WAL and moves `board.db` to `~/.Trash` when available on the same volume or removes it otherwise, and ends with `Residue: 0`), then delete the checkout folder.
+- Remove everything from this machine: `./bin/board uninstall` (stops any shared relay and local server first, checkpoints WAL and moves `board.db` to Trash or permanently deletes it if Trash is unavailable or the move fails, and ends with `Residue: 0`), then delete the checkout folder.

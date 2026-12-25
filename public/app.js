@@ -753,6 +753,23 @@ function flushOldestUndoableIfAtCap() {
   }
 }
 
+// The stack appends each notice synchronously. Keep the original message and name its action.
+function labelReplyUndo(entries) {
+  const item = undoStack.el.lastElementChild;
+  const names = entries.map(({ questionSnapshot: q }) => {
+    if (!q) return '';
+    const title = q.key ? aboutCard(q) : q.body;
+    return [projectLabel(q.project), title].filter(Boolean).join(' / ');
+  }).filter(Boolean);
+  if (!names.length) return;
+  const about = names.join(', ');
+  const message = item.querySelector('.ds-toast-stack__msg');
+  const copy = h('span', { class: 'undo-copy' }, h('span', { class: 'undo-about', text: about }));
+  message.replaceWith(copy);
+  copy.append(message);
+  item.querySelector('button').setAttribute('aria-label', `${t('undo')} ${about}`);
+}
+
 function sayReplied(entries, message, longest) {
   const left = Math.min(...entries.map((entry) => Date.parse(entry.holdUntil) - Date.now()));
   if (left <= 0) {
@@ -771,6 +788,7 @@ function sayReplied(entries, message, longest) {
       if (!loggingOut) load({ preservePages: true, forceRender: false });
     },
   });
+  labelReplyUndo(entries);
   // Hover and focus pause the toast timer, but never the server hold.
   if (Number.isFinite(left)) deadline = setTimeout(() => undoStack.dismiss(toastId, 'timeout'), left);
   for (const entry of entries) entry.toastId = toastId;
@@ -1874,7 +1892,11 @@ function teardownBoardRegistry() {
   sectionRegistry.clear();
   standaloneQRegistry.clear();
   activeAutoHeightCards.clear();
-  todoBoxes.clear();
+  // Keep only the project sections that still hold a draft, detached from the old board.
+  for (const [project, box] of todoBoxes) {
+    if (box.input?.value) box.sec.remove();
+    else todoBoxes.delete(project);
+  }
   boardHost = null;
   boardLastProject = null;
 }
@@ -2526,6 +2548,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
       type: 'button',
       class: 'ghost-btn',
       'data-card-undo': '1',
+      'aria-label': `${t('undo')} ${projectLabel(c.project)} / ${c.title}`,
       text: t('undo'),
       onclick: (ev) => {
         ev.stopPropagation();
@@ -4702,6 +4725,7 @@ function idleForUpdate() {
     && !document.querySelector('dialog[open]') && !composerOpen && !composeSubmitting && !recoveredTask
     && $('top-more').getAttribute('aria-expanded') === 'false'
     && !ui.drafts.size && !$('compose-text').value && !$('proj-new-slug').value && !$('proj-new-display').value
+    && !todoAdds.size && ![...todoBoxes.values()].some((box) => box.input?.value)
     && !pendingReplies.size && !optimisticUndos.size
     && !loggingOut && !imeComposing && window.getSelection()?.isCollapsed;
 }

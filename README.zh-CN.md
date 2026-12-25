@@ -79,15 +79,21 @@
 
 > **一句话让 Agent 自动装好：** 把本仓库（或 [SKILL.md](SKILL.md) / [AGENT_INSTALL.md](AGENT_INSTALL.md)）交给你的 AI 编程 Agent，然后说：*"我想使用 OpenBoard。"*
 
+默认注册和邀请会开放所有助手操作，覆盖现有和今后新建的项目。说明文件放在哪个目录不影响权限。以下示例用 `--projects general` 把范围限定在 `general`，邀请时也可用 `./bin/board invite --projects general`。需要限制操作时再加 `--actions`。
+
+公开项目请用 `--preset generic`，不加 `--entry`，让客户端读取安装时生成的独立说明。即使用全局命令，写进项目的说明也可能在提交时公开本机路径、看板地址和令牌文件位置。提交前请检查差异。
+
+克隆命令里的 `OWNER` 请换成仓库或分叉仓库所在的 GitHub 账号。注册助手前，请把示例项目路径改为自己的路径。
+
 ### 方案 A：零服务器本地模式（推荐用于个人电脑）
 
 仅需 **Node 24+**（使用 Node 内置 `node:sqlite` —— 无需 Docker、无需 PostgreSQL、无需 `npm ci`）：
 
 ```sh
-git clone https://github.com/<owner>/OpenBoard.git && cd OpenBoard
+git clone https://github.com/OWNER/OpenBoard.git && cd OpenBoard
 ./bin/board detect                                                               # 只读环境检测（零写入）
 ./bin/board up                                                                   # 启动本机 SQLite 看板（http://127.0.0.1:8080）并输出登录链接
-./bin/board agent add my-agent --preset claude-code --entry /path/to/your-project/CLAUDE.md
+./bin/board agent add my-agent --projects general --preset claude-code --entry /path/to/your-project/CLAUDE.md
 ./bin/board status                                                               # 查看运行模式、健康状态、地址、数据库路径与进程号
 ```
 
@@ -99,21 +105,29 @@ git clone https://github.com/<owner>/OpenBoard.git && cd OpenBoard
 
 可选开机自启：`./bin/board service install`（macOS `launchd` / Linux `systemd --user`）与 `./bin/board service uninstall`。
 
+### 从改名前的 Docker 版升级
+
+不要卸载，也不要运行 `docker compose down -v`，两者都可能删掉数据。若 `detect --json` 报告 `legacy_install: true`，请先暂停安装。它只检查本地文件和服务，只有旧数据卷时，安装阶段仍可能发出提示。
+
+1. 记下原 Compose 项目名和数据库实际挂载的卷名，暂停写入并停用旧中继。备份 PostgreSQL、旧源码目录、私有的 `.env` 和整个助手配置目录，保留令牌及安装清单。用临时卷验证备份能恢复。
+2. 保留旧目录和旧卷，在隔离机器上用相同大版本的 PostgreSQL 和恢复出的副本演练。沿用原凭据，明确把 `COMPOSE_PROJECT_NAME` 和 `BOARD_DB_VOLUME` 设为目标项目名和恢复出的卷名，让 `BOARD_HOME` 指向助手配置副本。检查清单和服务中的路径。不要让两个服务同时使用正在运行的数据库卷。
+3. 用 `docker compose config --volumes` 查看声明的卷，再检查实际挂载、原有卡片、`board agent list` 和各助手的 `whoami`。有缺失就停止切换。在恢复写入前需要回退时，停止新服务并保留卷，用原目录、原配置、旧数据和中继重新启动。
+
 ### 方案 B：Docker + PostgreSQL 模式（推荐用于服务器与团队）
 
 需要 Docker 与 Compose v2（纯拉取模式下宿主机 Node 24 可选）：
 
 ```sh
-git clone https://github.com/<owner>/OpenBoard.git && cd OpenBoard
+git clone https://github.com/OWNER/OpenBoard.git && cd OpenBoard
 ./bin/board detect                                                               # 只读环境检测（零写入）
 ./bin/board doctor                                                               # 检查 Docker 与 8080 端口
 ./bin/board setup                                                                # 生成含随机密钥的 .env
 docker compose up -d --build --wait --wait-timeout 600                           # 启动看板服务（http://127.0.0.1:8080）
 ./bin/board init                                                                 # 创建首个项目并生成一次性登录链接
-./bin/board agent add my-agent --preset claude-code --entry /path/to/your-project/CLAUDE.md
+./bin/board agent add my-agent --projects general --preset claude-code --entry /path/to/your-project/CLAUDE.md
 ```
 
-移除单个 Agent 使用 `./bin/board agent remove <id>`，彻底卸载使用 `./bin/board uninstall`（默认核验受控路径与常见客户端配置零残留 `Residue: 0`，如需全盘扫描 `$HOME` 可加 `--deep`；本地模式卸载前会先执行 SQLite WAL checkpoint，并将 `board.db` 移入 macOS `~/.Trash` 或 Linux XDG 废纸篓，废纸篓不可用时再退回直接删除）。
+移除单个 Agent 使用 `./bin/board agent remove <id>`，彻底卸载使用 `./bin/board uninstall`（默认核验受控路径与常见客户端配置零残留 `Residue: 0`，如需全盘扫描 `$HOME` 可加 `--deep`；本地模式卸载前会先执行 SQLite WAL checkpoint，并将 `board.db` 移入 macOS `~/.Trash` 或 Linux XDG 废纸篓）。**没有废纸篓或移动失败时，数据库都会永久删除。** 如果日志无法合入主文件，卸载会停止。请关闭正在读取数据库的程序后重试。需要机器可读的结果时使用 `./bin/board uninstall --local --json`。
 
 ## 系统架构
 

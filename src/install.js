@@ -507,7 +507,7 @@ function scanTomlDocument(src, fileLabel) {
   return { firstTableOffset };
 }
 
-function shellQuote(arg) {
+export function shellQuote(arg) {
   return /^[A-Za-z0-9_./:@%+=,-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, "'\\''")}'`;
 }
 
@@ -1147,9 +1147,7 @@ export function idPattern(id) {
   return new RegExp(`(^|[^A-Za-z0-9-])${escaped}(?=$|[^A-Za-z0-9-])`);
 }
 
-const SECRETISH = /(?:^relay-targets\.json(?:\.tmp\..*)?$|\.token$|\.env$|secret|credential|token)/i;
-
-// Find every mention of the id under the given paths. Excerpts never show secrets.
+// Report locations, never the contents of the files being checked.
 export function scanForId(paths, id, { maxBytes = 5 * 1024 * 1024, filesOnly = false, isHistory } = {}) {
   const re = idPattern(id);
   const hits = [];
@@ -1176,10 +1174,12 @@ export function scanForId(paths, id, { maxBytes = 5 * 1024 * 1024, filesOnly = f
     if (st.size > maxBytes) return;
     const bytes = fs.readFileSync(p);
     if (!filesOnly && isHistory?.(p, st, bytes)) return;
-    const hide = SECRETISH.test(path.basename(p)) || bytes.includes(0) || /\.(?:db|sqlite3?)(?:-wal|-shm|-journal)?$/i.test(p);
     bytes.toString('utf8').split('\n').forEach((line, i) => {
       if (!re.test(line)) return;
-      hits.push({ path: p, line: i + 1, excerpt: hide ? undefined : mask(line).slice(0, 160) });
+      const marker = line.includes(markerBegin(id)) || line.includes(markerEnd(id))
+        || line.includes(hookMarkerBegin(id)) || line.includes(hookMarkerEnd(id))
+        || (line.includes('"wb_hook_id"') && line.includes(JSON.stringify(hookEntryId(id))));
+      hits.push({ path: p, line: i + 1, why: marker ? 'installation marker' : 'name match only' });
     });
   };
   for (const p of paths) visit(path.resolve(p));

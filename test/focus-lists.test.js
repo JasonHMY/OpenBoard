@@ -36,6 +36,52 @@ const goTo = async ({ evalJs, until }, project) => {
 };
 
 describe('Lists on the focus page', () => {
+  test('project drafts survive refresh, failed reads and rebuilding the board', { skip }, async (t) => {
+    const { b, todo } = await board(t);
+    await todo('web', 'Existing', 0);
+    const page = await openBoardPage(t, b);
+    const { evalJs, clean } = page;
+    const input = `el('.todo-add input')`;
+    const write = (words) => evalJs(`${input}.value = '${words}'; ${input}.dispatchEvent(new Event('input', { bubbles: true }))`);
+    await goTo(page, 'web');
+    await write('first draft');
+    await goTo(page, 'api');
+    assert.equal(await evalJs(`${input}.value`), '');
+    await write('second draft');
+    await evalJs('poll()');
+    await goTo(page, 'web');
+    assert.equal(await evalJs(`${input}.value`), 'first draft');
+    await evalJs(`(async () => {
+      const send = window.fetch;
+      window.fetch = () => Promise.reject(new TypeError('offline'));
+      await poll();
+      el('#lang-top').click();
+      window.fetch = send;
+    })()`);
+    assert.equal(await evalJs(`${input}.value`), 'first draft');
+    await evalJs(`el('#lang-top').click(); el('#vlist [data-nav-key="view:questions"]').click();`);
+    await goTo(page, 'api');
+    assert.equal(await evalJs(`${input}.value`), 'second draft');
+    await goTo(page, 'web');
+    assert.equal(await evalJs(`${input}.value`), 'first draft');
+    await clean();
+  });
+
+  test('an unfocused to-do draft prevents automatic version reload', { skip }, async (t) => {
+    const { b, todo } = await board(t);
+    await todo('web', 'Existing', 0);
+    const page = await openBoardPage(t, b);
+    await goTo(page, 'web');
+    const { evalJs, on } = page;
+    const navigation = [];
+    on('Page.frameRequestedNavigation', (e) => navigation.push(e.reason));
+    await evalJs(`el('.todo-add input').value = 'unfinished'; el('.todo-add input').dispatchEvent(new Event('input', { bubbles: true }));
+      el('#update-banner').hidden = false; document.dispatchEvent(new Event('visibilitychange'))`);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.deepEqual(navigation, []);
+    assert.equal(await evalJs(`el('.todo-add input')?.value`), 'unfinished');
+  });
+
   test('to-dos of every project stand under their day for two weeks, the rest is one row', { skip }, async (t) => {
     const { b, todo } = await board(t);
     await todo('web', 'Late', -2);

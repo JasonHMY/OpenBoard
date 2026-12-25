@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { allows } from './access.js';
 import { parsePgBigInt } from './ids.js';
 import { containsBoardSecret } from './secrets.js';
 import {
@@ -13,7 +14,7 @@ import {
   LAUNCHD_PLIST_NAME, machineName, manifestPath, mask, newManifest, planHookConfigEntry, planHookFile,
   probeRelayLock, purgeAgentFromRelayStateIfUnlocked, readManifest, readRelayPid, readRelayService, readToken,
   removeAgentFromRelayTargets, relayLogPath, relayPidPath, relayServicePath, saveManifest, saveRelayService,
-  saveRelayTargets, scanForId, scanForToken, step, stopSharedRelay, SYSTEMD_UNIT_NAME, tokenPath, undoManifest,
+  saveRelayTargets, scanForId, scanForToken, shellQuote, step, stopSharedRelay, SYSTEMD_UNIT_NAME, tokenPath, undoManifest,
   writeStandalone, writeToken,
 } from './install.js';
 import { isAllowedUrlIp, loadRelayState, loadRelayTargets, relayLockPath, relayStatePath, relayTargetsPath, runRelayOnce, startRelayLoop } from './relay.js';
@@ -234,10 +235,10 @@ async function speed(s, id, flags) {
   const since = asked !== null || !last ? today - (asked ?? 31) + 1
     : Math.max(today - 30, Math.min(today - 1, Date.parse(last) / 86_400_000));
   const { days, unread } = await collect(since);
+  if (unread.length) throw new CliError(1, `Could not read all ${unread.join(' or ')} logs. No speed data uploaded.`);
   let rejected = 0;
   for (const batch of batches(days)) rejected += (await send(batch)).rejected_rows;
   json({ ok: true, days: days.length, rows: days.reduce((n, d) => n + d.rows.length, 0), rejected_rows: rejected });
-  if (unread.length) throw new CliError(1, `No ${unread.join(' or ')} log file could be read`);
   return 0;
 }
 
@@ -295,7 +296,7 @@ function entryCommand(s) {
 }
 
 function entryLines(s, id, publicUrl, channel = 'pull') {
-  const cli = `${entryCommand(s)} --as ${id}`;
+  const cli = `${shellQuote(entryCommand(s))} --as ${id}`;
   return [
     '## OpenBoard',
     '',
@@ -437,23 +438,26 @@ async function installAgent(s, id, opts, register) {
         );
       }
     }
-    const projects = await call(s, 'POST', '/api/v1/list_projects', { token, body: {} });
-    if (projects.status !== 200) throw new Error(`smoke test list_projects answered ${projects.status}`);
-    const first = projects.data.projects[0]?.name;
-    if (first) {
-      const read = await call(s, 'POST', '/api/v1/read_card', { token, body: { project: first, key: 'wb-smoke-check' } });
-      if (read.status !== 200) throw new Error(`smoke test read_card answered ${read.status}`);
+    const me = must(await call(s, 'GET', '/api/v1/me', { token }), 'Checking the new agent').agent;
+    if (me?.id !== id) throw new Error('The board returned a different agent');
+    const actions = me.permissions.actions;
+    if (allows(actions, 'list_projects')) {
+      const projects = must(await call(s, 'POST', '/api/v1/list_projects', { token, body: {} }), 'Checking projects');
+      const project = projects.projects[0]?.name;
+      if (project && allows(actions, 'read_card')) {
+        must(await call(s, 'POST', '/api/v1/read_card', { token, body: { project, key: 'wb-smoke-check' } }), 'Checking card access');
+      }
     }
     await saveRemote(manifest);
   } catch (e) {
-    throw new CliError(1, `Adding ${id} stopped: ${e.message}. Undo what was done with: ${path.join(s.root, 'bin', 'board')} agent remove ${id}`);
+    throw new CliError(1, `Adding ${id} stopped: ${e.message}. Undo what was done with: ${shellQuote(entryCommand(s))} agent remove ${id}`);
   }
   const entry = manifest.entries.find((e) => e.type === 'marker_block' || e.type === 'file_created');
   out(`Agent ${id} added.`);
   out(`Token ${fingerprint(token)} saved to ${tokenPath(s.home, id)} (0600); it is not shown anywhere else.`);
   out(`Instructions written to ${entry.path}${entry.type === 'file_created' ? ' (point your agent at this file)' : ''}.`);
   out(`Manifest: ${manifestPath(s.home, id)}`);
-  out(`Uninstall: ${path.join(s.root, 'bin', 'board')} agent remove ${id}`);
+  out(`Uninstall: ${shellQuote(entryCommand(s))} agent remove ${id}`);
   return 0;
 }
 
@@ -713,7 +717,7 @@ async function doctor(s, id, flags = {}) {
   const paths = new Set([s.home, ...files]);
   const homeHits = scanForId([s.home], id, { isHistory: localHistoryMatcher(s) });
   for (const h of [...homeHits, ...scanForId([...files], id, { filesOnly: true })]) {
-    hits.push(`file: ${h.path}${h.line ? `:${h.line}` : ''} (${h.why ?? 'mentions the id'})${h.excerpt ? `  ${h.excerpt}` : ''}`);
+    hits.push(`file: ${h.path}${h.line ? `:${h.line}` : ''} (${h.why})`);
   }
   // A copy of the token in a file that does not name the agent (for example an MCP client config).
   if (tokenSha256) {
@@ -1270,7 +1274,7 @@ Owner and setup:
   board audit [--limit 50] [--before ID] [--json]
   board sessions revoke                 sign the owner out everywhere
   board doctor <agent_id> [--deep]      zero-residue check for one agent (exit 0 only on zero hits)
-  board uninstall [--check] [--force] [--deep] [--local|--docker]
+  board uninstall [--check] [--force] [--deep] [--local|--docker] [--json (local uninstall only)]
                                         remove agents, server/containers, volumes, images and files
 
 Agents (--as <id>, or BOARD_AGENT):
@@ -1431,11 +1435,10 @@ export async function main(argv, env = process.env) {
       return 0;
     }
     case '_clean-local-files': {
-      const cleaned = cleanupLocalFiles({ home: s.home, env: s.env });
-      if (!cleaned.ok) throw new CliError(1, cleaned.note);
-      if (cleaned.trashedTo) out(`   moved database to Trash: ${cleaned.trashedTo}`);
-      else if (cleaned.deletedDbPath) out(`   permanently removed database (Trash unavailable): ${cleaned.deletedDbPath}`);
-      return 0;
+      const cleaned = cleanupLocalFiles({ home: s.home, env: s.env, checkOnly: flags['dry-run'] });
+      if (flags.json) json(cleaned);
+      else if (cleaned.note) out(cleaned.note);
+      return cleaned.ok ? 0 : 1;
     }
     case 'init': {
       const projects = must(await admin(s, 'GET', '/admin/projects'), 'Listing projects').projects;

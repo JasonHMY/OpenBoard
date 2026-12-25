@@ -59,6 +59,24 @@ describe('invitations', () => {
     assert.equal(res.status, 400);
   });
 
+  test('restricted installs verify their own identity without requiring extra actions', async () => {
+    const home = tempDir('limited-install');
+    const env = { HOME: home, PATH: process.env.PATH, BOARD_URL: board.base, BOARD_ADMIN_KEY: board.adminKey };
+    const cli = (...args) => run(process.execPath, [path.join(REPO, 'src/cli.js'), ...args], { cwd: home, env });
+    for (const [id, actions] of [['writer', 'write_card'], ['lister', 'list_projects,list_cards'], ['reader', 'list_projects,read_card']]) {
+      const added = await cli('agent', 'add', id, '--preset', 'generic', '--actions', actions);
+      assert.equal(added.code, 0, added.all);
+      const stored = (await board.admin('GET', '/admin/agents/' + id)).data.agent;
+      assert.equal(stored.manifest.agent_id, id);
+      assert.equal(stored.permissions.actions.includes('read_card'), actions.includes('read_card'));
+      assert.equal(stored.permissions.actions.includes('list_projects'), actions.includes('list_projects'));
+    }
+    const code = await invite({ permissions: { v: 1, projects: [], actions: ['write_card'] } });
+    const joined = await cli('join', '--url', board.base, '--code', code, '--id', 'limited', '--preset', 'generic');
+    assert.equal(joined.code, 0, joined.all);
+    assert.equal((await board.admin('GET', '/admin/agents/limited')).data.agent.manifest.agent_id, 'limited');
+  });
+
   test('board join and board leave on a machine without the admin key', async () => {
     const code = await invite();
     const home = tempDir('joiner-home');

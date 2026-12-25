@@ -79,12 +79,23 @@ describe('To-dos on the page', () => {
     const labels = await evalJs(groups);
     assert.deepEqual([labels.length, labels[0], labels[2], labels[1].endsWith('due')], [3, 'Now', 'No date', true], labels.join(' | '));
 
+    // The database also says open before the first tick has reached it. Wait for both writes.
+    await evalJs(`(() => {
+      const send = window.fetch;
+      window.savedStates = [];
+      window.fetch = async (url, init) => {
+        const response = await send(url, init);
+        if (String(url).endsWith('/owner/todo/state') && response.ok) window.savedStates.push(JSON.parse(init.body).state);
+        return response;
+      };
+    })()`);
     await evalJs(`${row('Sign the form')}.querySelector('.todo-ck').click()`);
     assert.equal(await evalJs(`${row('Sign the form')}.querySelector('.todo-ck').getAttribute('aria-checked')`), 'true');
     await until(`document.querySelector('.ds-toast-stack__action')`);
     await evalJs(`document.querySelector('.ds-toast-stack__action').click()`);
     await until(`${row('Sign the form')}.querySelector('.todo-ck').getAttribute('aria-checked') === 'false'`);
-    for (let i = 0; i < 100 && (await server())['Sign the form'] !== 'open'; i += 1) await new Promise((r) => setTimeout(r, 50));
+    await until('window.savedStates.length === 2');
+    assert.deepEqual(await evalJs('window.savedStates'), ['done', 'open']);
     assert.equal((await server())['Sign the form'], 'open');
 
     // Ticked and left alone, the row goes to the fold.

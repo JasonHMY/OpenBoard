@@ -7,7 +7,7 @@ import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { main as cliMain } from '../src/cli.js';
 import { moveDbToTrash } from '../src/local-server.js';
-import { freePort, startBoard } from './helpers.js';
+import { freePort, startBoard, tempDir } from './helpers.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BOARD_BIN = path.join(ROOT, 'bin', 'board');
@@ -28,12 +28,44 @@ async function runCli(argv, env) {
 }
 
 describe('Wave 1 Batch 1C: Quick Start guard, targeted uninstall + Linux XDG Trash, hook --cli, and stdio MCP bridge', () => {
-  test('README.md and README.zh-CN.md include clone step, explicit --entry path, and stdio MCP command', () => {
+  test('both quick starts have runnable clone commands, an entry path and stdio MCP', () => {
     for (const file of ['README.md', 'README.zh-CN.md']) {
       const text = fs.readFileSync(path.join(ROOT, file), 'utf8');
-      assert.match(text, /git clone https:\/\/github\.com\/<owner>\/OpenBoard\.git && cd OpenBoard/);
+      const clones = text.match(/^git clone .+$/gm);
+      assert.equal(clones.length, 2);
+      const cwd = tempDir('clone');
+      fs.mkdirSync(path.join(cwd, 'OpenBoard'));
+      for (const line of clones) {
+        assert.match(line, /^git clone https:\/\/github\.com\/[\w-]+\/OpenBoard\.git && cd OpenBoard$/);
+        for (const shell of ['bash', 'zsh']) {
+          const result = spawnSync(shell, ['-c', `git() { printf '%s\\n' "$@"; }\n${line}`], { cwd, encoding: 'utf8' });
+          if (shell === 'zsh' && result.error?.code === 'ENOENT') continue;
+          assert.equal(result.status, 0, result.stderr);
+          assert.match(result.stdout, /^clone\nhttps:\/\/github\.com\/[\w-]+\/OpenBoard\.git\n$/);
+        }
+      }
       assert.match(text, /--entry \/path\/to\/your-project\/CLAUDE\.md/);
       assert.match(text, /\.\/bin\/board --as my-agent mcp/);
+    }
+  });
+
+  test('generated commands quote the executable and keep arguments separate', async (t) => {
+    const board = await startBoard();
+    t.after(() => board.close());
+    const root = path.join(tempDir('commands'), "owner's copy");
+    const bin = path.join(root, 'bin');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, 'board'), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o700 });
+    const env = { HOME: tempDir('home'), BOARD_ROOT: root, BOARD_URL: board.base, BOARD_ADMIN_KEY: board.adminKey };
+    const file = path.join(env.HOME, 'rules.md');
+    const added = await runCli(['agent', 'add', 'test-bot', '--kind', 'other', '--entry', file], env);
+    assert.equal(added.code, 0, added.error?.message);
+    const projects = fs.readFileSync(file, 'utf8').match(/- `([^`]+ projects)`/)[1];
+    for (const [cmd, args] of [[projects, ['--as', 'test-bot', 'projects']],
+      [added.stdout.match(/Uninstall: (.+)/)[1], ['agent', 'remove', 'test-bot']]]) {
+      const result = spawnSync('bash', ['-c', cmd], { encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(result.stdout.trim().split('\n'), args);
     }
   });
 

@@ -923,7 +923,7 @@ function formatXdgDeletionDate(date = new Date()) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
-export function moveDbToTrash(dbPath, { env = process.env, platform = process.platform, checkpointed = true } = {}) {
+export function moveDbToTrash(dbPath, { env = process.env, platform = process.platform } = {}) {
   const homeDir = env.HOME || os.homedir();
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const baseName = `openboard-board-${stamp}-${crypto.randomBytes(3).toString('hex')}.db`;
@@ -933,13 +933,6 @@ export function moveDbToTrash(dbPath, { env = process.env, platform = process.pl
     if (!fs.existsSync(macTrash) || !fs.lstatSync(macTrash).isDirectory()) return null;
     const dest = path.join(macTrash, baseName);
     moveFileWithExdevFallback(dbPath, dest);
-    if (!checkpointed) {
-      for (const suffix of ['-wal', '-shm']) {
-        if (fs.existsSync(`${dbPath}${suffix}`)) {
-          try { moveFileWithExdevFallback(`${dbPath}${suffix}`, `${dest}${suffix}`); } catch {}
-        }
-      }
-    }
     return dest;
   }
 
@@ -976,13 +969,6 @@ export function moveDbToTrash(dbPath, { env = process.env, platform = process.pl
   }
   try {
     moveFileWithExdevFallback(dbPath, dest);
-    if (!checkpointed) {
-      for (const suffix of ['-wal', '-shm']) {
-        if (fs.existsSync(`${dbPath}${suffix}`)) {
-          try { moveFileWithExdevFallback(`${dbPath}${suffix}`, `${dest}${suffix}`); } catch {}
-        }
-      }
-    }
   } catch (err) {
     try { fs.unlinkSync(infoPath); } catch {}
     throw err;
@@ -990,33 +976,36 @@ export function moveDbToTrash(dbPath, { env = process.env, platform = process.pl
   return dest;
 }
 
-export function cleanupLocalFiles({ home, env = process.env, platform = process.platform } = {}) {
+export function cleanupLocalFiles({ home, env = process.env, platform = process.platform, checkOnly = false } = {}) {
   const lockPath = localLockPath(home);
   if (probeLocalServerLock(lockPath).held) {
     return { ok: false, note: `local server lock (${lockPath}) is still held; refusing to delete local files` };
   }
+  const cfg = readLocalEnv(home);
+  const dbPath = cfg?.DATABASE_URL ? parseSqliteUrl(cfg.DATABASE_URL) : localDbPath(home);
+  const exists = fs.existsSync(dbPath);
+  if (exists) {
+    try {
+      if (!checkpointSqliteDbForArchive(dbPath).ok) {
+        return { ok: false, note: 'Database busy. Close other programs using the database and retry.' };
+      }
+    } catch (e) {
+      return { ok: false, note: `Cannot finish the database checkpoint: ${e.message}. Close other programs and retry.` };
+    }
+  }
+  if (checkOnly) return { ok: true };
+
   const svc = readServerService(home);
   if (svc?.service_path && isKnownServerServicePath(svc.service_path)) {
     try { fs.unlinkSync(svc.service_path); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   }
 
-  const cfg = readLocalEnv(home);
-  const dbPath = cfg?.DATABASE_URL ? parseSqliteUrl(cfg.DATABASE_URL) : localDbPath(home);
   let trashedTo = null;
   let deletedDbPath = null;
-  if (fs.existsSync(dbPath)) {
-    // Flush WAL into the main DB file before moving to Trash so crash-killed databases remain 100% recoverable.
-    let checkpointed = false;
+  if (exists) {
     try {
-      checkpointed = checkpointSqliteDbForArchive(dbPath).ok;
-    } catch {
-      checkpointed = false;
-    }
-    try {
-      trashedTo = moveDbToTrash(dbPath, { env, platform, checkpointed });
-    } catch {
-      trashedTo = null;
-    }
+      trashedTo = moveDbToTrash(dbPath, { env, platform });
+    } catch { /* A failed move has the same permanent deletion fallback as unavailable Trash. */ }
     if (!trashedTo) {
       fs.unlinkSync(dbPath);
       deletedDbPath = dbPath;
@@ -1035,8 +1024,16 @@ export function cleanupLocalFiles({ home, env = process.env, platform = process.
     serverServicePath(home),
     localEnvPath(home),
   ];
+  const notes = [];
+  if (trashedTo) notes.push(`moved database to Trash: ${trashedTo}`);
+  if (deletedDbPath) notes.push(`permanently deleted database, not moved to Trash: ${deletedDbPath}`);
+  let ok = true;
   for (const f of files) {
-    try { fs.unlinkSync(f); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    try { fs.unlinkSync(f); } catch (e) {
+      if (e.code === 'ENOENT') continue;
+      ok = false;
+      notes.push(`Could not remove ${f}: ${e.message}`);
+    }
   }
-  return { ok: true, trashedTo, deletedDbPath };
+  return { ok, trashedTo, deletedDbPath, note: notes.join('\n') };
 }

@@ -325,18 +325,22 @@ function tsParam(db, index) {
   return isSqlite(db) ? `$${index}` : `cast($${index} as timestamptz)`;
 }
 
-async function getHeldCardIds(db, cardIds, nowIso) {
-  if (!cardIds.length) return new Set();
-  const ph = cardIds.map((_, i) => `cast($${i + 1} as bigint)`).join(', ');
-  const nowIdx = cardIds.length + 1;
-  const { rows } = await db.query(
-    `select distinct q.card_id
+function heldCardsSql(db, nowIdx) {
+  return `select distinct q.card_id
      from messages r
      join messages q on q.id = r.question_id
      where r.kind = 'reply'
        and r.cancelled_at is null and r.withdrawn_at is null and r.superseded_by is null
        and r.hold_until is not null and r.hold_until > ${tsParam(db, nowIdx)}
-       and q.kind = 'question' and q.source = 'card_you'
+       and q.kind = 'question' and q.source = 'card_you'`;
+}
+
+async function getHeldCardIds(db, cardIds, nowIso) {
+  if (!cardIds.length) return new Set();
+  const ph = cardIds.map((_, i) => `cast($${i + 1} as bigint)`).join(', ');
+  const nowIdx = cardIds.length + 1;
+  const { rows } = await db.query(
+    `${heldCardsSql(db, nowIdx)}
        and q.card_id in (${ph})`,
     [...cardIds, nowIso],
   );
@@ -364,23 +368,19 @@ async function listCards({ pool, agent, baseKey }, input) {
   const names = new Map(projects.map((p) => [String(p.id), p.name]));
   const ids = projects.map((p) => p.id);
   const inPlaceholders = ids.map((_, i) => `cast($${i + 1} as bigint)`).join(', ');
-  const stateParam = ids.length + 1;
-  const sqlStateFilter = state === 'you'
-    ? `state in ('you', 'waiting')`
-    : `(cast($${stateParam} as text) is null or state = $${stateParam})`;
-  const sqlParams = state === 'you' ? [...ids] : [...ids, state ?? null];
+  // A held answer still needs the owner from the agent's perspective. Filter before limiting.
+  const stateParam = ids.length + 2;
   const { rows } = await pool.query(
-    `select id, project_id, key, title, state, holder, version, created_at, updated_at, updated_by from cards
-     where project_id in (${inPlaceholders}) and ${sqlStateFilter}
-     order by updated_at desc, id desc limit 1000`,
-    sqlParams,
+    `select * from (
+       select id, project_id, key, title, holder, version, created_at, updated_at, updated_by,
+         case when state = 'waiting' and id in (${heldCardsSql(pool, ids.length + 1)}) then 'you' else state end as state
+       from cards where project_id in (${inPlaceholders})
+     ) visible
+     where cast($${stateParam} as text) is null or state = $${stateParam}
+     order by updated_at desc, id desc limit 500`,
+    [...ids, new Date().toISOString(), state ?? null],
   );
-  const nowIso = new Date().toISOString();
-  const waitingIds = rows.filter((r) => r.state === 'waiting').map((r) => r.id);
-  const heldCardIds = await getHeldCardIds(pool, waitingIds, nowIso);
-  const masked = rows.map((r) => maskHeldCardRow(r, heldCardIds));
-  const filtered = state ? masked.filter((r) => r.state === state) : masked;
-  return { cards: filtered.slice(0, 500).map((r) => cardOut(baseKey, names.get(String(r.project_id)), r)) };
+  return { cards: rows.map((r) => cardOut(baseKey, names.get(String(r.project_id)), r)) };
 }
 
 const SEARCH_BATCH = 500;

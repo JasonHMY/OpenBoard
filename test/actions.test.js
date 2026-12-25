@@ -66,6 +66,37 @@ describe('agent HTTP API', () => {
     assert.equal(nothing.data.card, null);
   });
 
+  test('list_cards applies the final state before the limit across tied timestamps', async (t) => {
+    const b = await startBoard();
+    t.after(() => b.close());
+    await b.project('web');
+    const token = await b.addAgent('builder');
+    const owner = await b.owner();
+    const list = async (state, project) => {
+      const result = await b.act(token, 'list_cards', { state, project });
+      assert.equal(result.status, 200);
+      return result.data.cards.map((c) => c.key);
+    };
+    const write = await b.act(token, 'write_card', { project: 'web', key: 'first', title: 'First', state: 'you', ask: 'Ready?', base: null });
+    assert.equal(write.status, 200);
+    const q = (await owner('GET', '/owner/state')).data.questions[0];
+    assert.equal((await owner('POST', '/owner/reply', { question_id: q.id_str, text: 'Yes', undo_window_ms: 15000 })).status, 200);
+    await b.pool.query(`with recursive seq(n) as (select 1 union all select n + 1 from seq where n < 1000)
+      insert into cards (project_id, key, title, state, version, updated_by, updated_at)
+      select c.project_id, 'other-' || n, 'Other', 'waiting', 1, 'owner', c.updated_at from cards c cross join seq where c.key = 'first'`);
+    for (const project of [undefined, 'web']) {
+      assert.deepEqual(await list('you', project), ['first']);
+      assert.equal((await list('waiting', project)).length, 500);
+    }
+    await b.pool.query("update cards set state = 'done' where key = 'other-1'");
+    assert.deepEqual(await list('you'), ['first']);
+    await b.pool.query("update cards set state = 'done' where key <> 'first'");
+    assert.deepEqual(await list('waiting'), []);
+    await b.pool.query('update messages set hold_until = $1 where hold_until is not null', [new Date(Date.now() - 1000).toISOString()]);
+    assert.deepEqual(await list('waiting'), ['first']);
+    assert.deepEqual(await list('you'), []);
+  });
+
   test('list_cards carries write_base and filters by state', async () => {
     const all = await board.act(full, 'list_cards', { project: 'alpha' });
     assert.equal(all.status, 200);

@@ -269,6 +269,41 @@ describe('board speed: the collector', () => {
     assert.deepEqual(JSON.parse(dry.out).days.flatMap((d) => d.rows), [[Math.floor(T / HOUR_MS), 'gpt-5-codex', 2, 2, 800, 8000]]);
   });
 
+  test('partial speed reads never replace a complete day and recovery uploads again', async (t) => {
+    const { home } = fakeHome();
+    const board = await startBoard();
+    t.after(() => board.close());
+    const owner = await board.owner();
+    joinAs(home, 'laptop', await board.addAgent('laptop'));
+    const send = () => cli(home, ['--as', 'laptop'], { BOARD_URL: board.base });
+    const page = async () => table((await owner('GET', '/owner/speed')).data.periods.month);
+    assert.equal((await send()).code, 0);
+    const original = await page();
+    assert.equal(original.length, 3);
+    const dir = path.join(home, '.codex', 'archived_sessions');
+    const file = path.join(dir, 'rollout-b.jsonl.zst');
+    const saved = fs.readFileSync(file);
+    fs.writeFileSync(file, 'damaged');
+    const partial = await send();
+    assert.deepEqual(await page(), original);
+    assert.equal(partial.code, 1);
+    assert.match(partial.err, /Codex/);
+    const plain = path.join(home, '.codex', 'sessions');
+    fs.renameSync(plain, plain + '-saved');
+    assert.equal((await send()).code, 1);
+    assert.deepEqual(await page(), original);
+    fs.renameSync(plain + '-saved', plain);
+    fs.writeFileSync(file, saved);
+    fs.renameSync(dir, dir + '-saved');
+    fs.writeFileSync(dir, 'not a directory');
+    assert.equal((await send()).code, 1);
+    assert.deepEqual(await page(), original);
+    fs.unlinkSync(dir);
+    fs.renameSync(dir + '-saved', dir);
+    assert.equal((await send()).code, 0);
+    assert.deepEqual(await page(), original);
+  });
+
   test('reads Claude Code and Codex logs and sends only numbers and model names', async (t) => {
     const { home, hour, T } = fakeHome();
     const dry = await cli(home, ['--dry-run']);

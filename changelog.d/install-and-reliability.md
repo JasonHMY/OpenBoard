@@ -1,0 +1,8 @@
+- Fixed: Local uninstall stops on a busy database and distinguishes Trash from permanent deletion.
+- Fixed: Residue checks show locations and match types without displaying file contents.
+- Fixed: Older decisions remain visible behind a large backlog of waiting cards.
+- Fixed: Incomplete local log reads no longer overwrite previously collected model speed totals.
+- Fixed: Restricted agents can finish installation without being granted additional actions.
+- Fixed: Setup warns about pre-rename installations without suggesting uninstall as an upgrade step.
+- Fixed: Generated instructions and removal commands work with spaces and quotes in the installation path.
+- Fixed: The privacy scan and demo build run when called through symbolic links.
