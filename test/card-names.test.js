@@ -46,13 +46,14 @@ test('a card named in a text is said by its title and opens from there; code, pa
   await write('app', 'twice-1', { title: 'One' });
   await write('docs', 'twice-1', { title: 'Two' });
   await write('app', 'names', { title: 'Names others', body: [
-    'After docs/fees-1225 and docs / fees-1225, then `fees-1225` (fees-1225).',
-    '', '| Card | Now |', '| --- | --- |', '| fees-1225 | waits |', '',
-    'The sign-in page is app/sign-in. twice-1 is two cards. docs/other-1225 is none.',
+    'After docs/fees-1225 and docs / fees-1225, then `docs/fees-1225` (docs/fees-1225).',
+    '', '| Card | Now |', '| --- | --- |', '| docs/fees-1225 | waits |', '',
+    'The sign-in page is app/sign-in. twice-1 is ours. docs/other-1225 is none, and fees-1225 alone is not a card of this project.',
     'Kept: docs/fees-1225.md, src/docs/fees-1225, `cat docs/fees-1225`, https://a.example/fees-1225',
     '', '```', 'open docs/fees-1225', '```'].join('\n') });
-  await write('app', 'asks', { title: 'Asks', state: 'you', ask: 'Pay as fees-1225 says?', suggest: 'Wait for docs/fees-1225' });
-  await write('app', 'steps', { title: 'Steps', steps: [{ name: 'After fees-1225', status: 'stop', why: 'docs/fees-1225 is still open and nobody has said when it will be done' }] });
+  await write('app', 'asks', { title: 'Asks', state: 'you', ask: 'Pay as docs/fees-1225 says?', suggest: 'Wait for docs/fees-1225',
+    body: 'Options:\n- Pay docs/fees-1225 | now\n- Follow fees-1225 | later' });
+  await write('app', 'steps', { title: 'Steps', steps: [{ name: 'After docs/fees-1225', status: 'stop', why: 'docs/fees-1225 is still open and nobody has said when it will be done' }] });
   const cdp = await openCdp(findChrome(), tempDir('named-chrome'));
   t.after(() => cdp.close());
   const errors = [];
@@ -69,12 +70,17 @@ test('a card named in a text is said by its title and opens from there; code, pa
   await until(`Boolean(${card('app/names')} && ${card('app/asks')}?.querySelector('.ask-text'))`, 'the cards are drawn');
   assert.deepEqual(await cdp.evalJs(`[...${card('app/asks')}.querySelectorAll('.ask-text, .suggest-line span:last-child')].map((e) => e.textContent)`),
     ['Pay as Ask about <b>fees</b> says?', 'Wait for Ask about <b>fees</b>']);
+  // An option is read by its title, and answered in the words it was written in.
+  const picks = `[...${card('app/asks')}.querySelectorAll('.v-opt-pick')]`;
+  assert.deepEqual(await cdp.evalJs(`${picks}.map((e) => e.textContent.replace(/^\\S+ /, ''))`), ['Pay Ask about <b>fees</b>', 'Follow fees-1225']);
+  await cdp.evalJs(`${picks}[0].click()`);
+  assert.equal(await cdp.evalJs(`${card('app/asks')}.querySelector('.decision-box textarea').value`), 'Pay docs/fees-1225');
   await cdp.evalJs(`${card('app/names')}.querySelector('.card-top').click()`);
   await until(`${card('app/names')}.querySelectorAll('a[data-named-card]').length > 0`, 'the body is open');
   const text = await cdp.evalJs(`${card('app/names')}.querySelector('.card-body-wrap').textContent`);
   const title = 'Ask about <b>fees</b>';
   assert.ok(text.includes(`After ${title} and ${title}, then ${title} (${title}).`), text);
-  assert.ok(text.includes('The sign-in page is The sign-in page. twice-1 is two cards. docs/other-1225 is none.'), text);
+  assert.ok(text.includes('The sign-in page is The sign-in page. One is ours. docs/other-1225 is none, and fees-1225 alone is not a card of this project.'), text);
   for (const kept of ['docs/fees-1225.md', 'src/docs/fees-1225', 'cat docs/fees-1225', 'https://a.example/fees-1225', 'open docs/fees-1225']) assert.ok(text.includes(kept), kept);
   assert.equal(await cdp.evalJs(`${card('app/names')}.querySelector('td a')?.textContent`), title);
   await cdp.evalJs(`${card('app/steps')}.querySelector('.card-top').click()`);

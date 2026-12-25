@@ -251,7 +251,7 @@ function buildRichRenderer() {
 function renderRichBody(text, updatedAt, cardKey, canReply) {
   const wrap = h('div');
   const renderer = buildRichRenderer();
-  wrap.innerHTML = renderer.rich(text, null, { at: updatedAt, lead: true });
+  wrap.innerHTML = renderer.rich(text, null, { at: updatedAt, lead: true, project: cardKey.split('/')[0] });
   hydrateMeters(wrap);
   const el = wrap.firstElementChild || wrap;
   for (const options of el.querySelectorAll('.v-opts')) {
@@ -473,25 +473,24 @@ function cardId(c) {
 function aboutCard({ project, key }) {
   return ui.data?.cards.find((c) => c.project === project && c.key === key)?.title || t('anotherCard');
 }
-// The cards a text names: "project/key", or a key alone when it has a number in it and one card only goes by it. Words and
-// paths often look like a project and a key, so only a card that is on the board counts. Code blocks, paths and addresses
+// The cards a text of one project names: "project/key", or a key alone when it has a number in it. Alone it is a card of that
+// same project, never of another one: whoever writes there could give a card this name and put its title in this text. Words
+// and paths often look like a project and a key, so only a card that is on the board counts. Code blocks, paths and addresses
 // are left. The text comes back cut at them: words, card, words and so on.
 let namedCards = null;
-function cutCards(text) {
+function cutCards(text, own) {
   const all = ui.data?.cards;
   if (!all?.length) return [text];
   if (namedCards?.all !== all || namedCards.count !== all.length) {
     const visible = visibleProjectSet(ui.data), cards = all.filter((c) => visible.has(c.project));
     const byName = new Map(cards.map((c) => [`${c.project}/${c.key}`, c]));
-    const byKey = new Map();
-    for (const c of cards) byKey.set(c.key, byKey.has(c.key) ? null : c);
     const projects = [...new Set(cards.map((c) => c.project))].sort((a, b) => b.length - a.length)
       .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
     const card = `(?<![A-Za-z0-9/._~@#=-])(?:(${projects})[ \\t]*/[ \\t]*([A-Za-z0-9](?:[A-Za-z0-9._:-]*[A-Za-z0-9])?)|([A-Za-z0-9]+(?:-[A-Za-z0-9]+)+))(?![A-Za-z0-9/_-]|\\.[A-Za-z0-9])`;
-    const find = (project, key, alone) => (alone ? /\d/.test(alone) && byKey.get(alone) : byName.get(`${project}/${key}`)) || null;
-    namedCards = { all, count: all.length, find, whole: new RegExp(`^${card}$`), some: new RegExp('```[^]*?```|`([^`\\n]+)`|' + card, 'g') };
+    namedCards = { all, count: all.length, byName, whole: new RegExp(`^${card}$`), some: new RegExp('```[^]*?```|`([^`\\n]+)`|' + card, 'g') };
   }
-  const { find, whole, some } = namedCards;
+  const { byName, whole, some } = namedCards;
+  const find = (project, key, alone) => (alone ? /\d/.test(alone) && byName.get(`${own}/${alone}`) : byName.get(`${project}/${key}`)) || null;
   const out = [''];
   splitLinks(text).forEach((part, i) => {   // every other part is an address
     let from = 0;
@@ -507,10 +506,10 @@ function cutCards(text) {
   });
   return out;
 }
-const nameCards = (text) => cutCards(text).map((part) => (typeof part === 'string' ? part : part.title)).join('');
+const nameCards = (text, own) => cutCards(text, own).map((part) => (typeof part === 'string' ? part : part.title)).join('');
 const cardLink = (c) => `<a href="#" data-named-card="${escHtml(cardId(c))}" title="${escHtml(c.key)}">${escHtml(c.title)}</a>`;
 // The same for a text that is drawn as it is written.
-const saidText = (text) => cutCards(String(text ?? '')).map((part) => (typeof part === 'string' ? part
+const saidText = (text, own) => cutCards(String(text ?? ''), own).map((part) => (typeof part === 'string' ? part
   : h('a', { href: '#', 'data-named-card': cardId(part), title: part.key, text: part.title })));
 document.addEventListener('click', (ev) => {
   const link = ev.target.closest?.('a[data-named-card]');
@@ -1734,7 +1733,7 @@ function renderStepsRing(steps) {
     h('span', { class: 'sr-only', text: ` ${t('stepsLabel')}` }));
 }
 
-function renderStepsBox(steps) {
+function renderStepsBox(steps, project) {
   const doneCount = steps.filter((s) => s.status === 'done').length;
   const allDone = doneCount === steps.length;
   const activeStep = steps.find((s) => s.status === 'stop') ?? steps.find((s) => s.status === 'doing') ?? null;
@@ -1745,16 +1744,16 @@ function renderStepsBox(steps) {
       segBar,
       h('span', { class: `num steps-frac${allDone ? ' is-done' : ''}`, text: `${doneCount}/${steps.length}` }),
       h('span', { class: 'sr-only', text: ` ${t('stepsLabel')}` }),
-      activeStep ? h('span', { class: `steps-now${activeStep.status === 'stop' ? ' stop' : ''}`, text: nameCards(activeStep.name) }) : null),
+      activeStep ? h('span', { class: `steps-now${activeStep.status === 'stop' ? ' stop' : ''}`, text: nameCards(activeStep.name, project) }) : null),
     h('ul', { class: 'steps-list' }, ...steps.map((s) => {
       const iconId = s.status === 'done' ? 'i-step-done' : s.status === 'doing' ? 'i-step-doing' : s.status === 'stop' ? 'i-step-stop' : 'i-step-todo';
       const statusText = t(`step_${s.status}`) || s.status;
       return h('li', { class: `step-row s-${s.status}` },
         svgIcon(iconId, `step-ic s-${s.status}`),
         h('span', { class: 'sr-only', text: `${statusText}: ` }),
-        h('span', { class: 'step-name' }, saidText(s.name)),
+        h('span', { class: 'step-name' }, saidText(s.name, project)),
         s.total ? h('span', { class: 'num muted', text: `${s.done ?? 0}/${s.total}` }) : null,
-        s.why ? h('span', { class: 'step-why' }, saidText(s.why)) : null);
+        s.why ? h('span', { class: 'step-why' }, saidText(s.why, project)) : null);
     })));
 }
 
@@ -1765,11 +1764,11 @@ function renderDecisionBox(c, q, cardEl) {
   const qKey = qIdStr(q);
 
   const box = h('div', { class: 'decision-box', 'data-qkey': qKey || '' });
-  if (askText) box.append(h('div', { class: 'ask-text' }, saidText(askText)));
+  if (askText) box.append(h('div', { class: 'ask-text' }, saidText(askText, c.project)));
   if (suggestText) {
     box.append(h('div', { class: 'suggest-line' },
       h('span', { class: 'suggest-lab', text: t('suggestLabel') }),
-      h('span', {}, saidText(suggestText))));
+      h('span', {}, saidText(suggestText, c.project))));
   }
 
   if (!qKey) return box;
@@ -2075,7 +2074,7 @@ function populateCardBody(entry, c, { isYou, q }) {
     nodes.push(h('p', { class: 'agent-away', text: fill(c.state === 'waiting' ? 'awayReply' : 'awayWork', { agent: agentName(c.holder), why }) }));
   }
   if (c.body) nodes.push(...cardBodyNodes(c, isYou, isYou && Boolean(q)));
-  if (c.steps?.length) nodes.push(renderStepsBox(c.steps));
+  if (c.steps?.length) nodes.push(renderStepsBox(c.steps, c.project));
   if (c.last_answer && !isYou) {
     nodes.push(h('div', { class: 'last-ans', text: `${t('lastAnswerLabel')}: ${c.last_answer}` }));
   }
@@ -2618,7 +2617,7 @@ function openTaskRow(task) {
     h('div', { class: 'q-meta' },
       metaLine(task),
       h('span', { class: isWarn ? 'badge warn' : 'badge', text: task.status })),
-    h('div', { class: 'q-body' }, saidText(task.body)),
+    h('div', { class: 'q-body' }, saidText(task.body, task.project)),
     h('div', { class: 'task-actions' },
       targetSelect,
       h('button', { type: 'button', class: 'ghost-btn', disabled: !eligible.length, onclick: retry },
@@ -2719,7 +2718,7 @@ function answeredRow(q) {
     h('div', { class: 'q-meta' },
       metaLine(q),
       receiptBadge(q)),
-    h('div', { class: 'q-body' }, saidText(q.body)),
+    h('div', { class: 'q-body' }, saidText(q.body, q.project)),
     q.reply_id ? h('div', { class: 'q-reply', text: q.reply }) : null,
     answeredRowActions(q));
 }

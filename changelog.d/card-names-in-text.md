@@ -1,2 +1,2 @@
-- Changed: A card that another card's text, steps or question names by its key is shown by its title, as a link that opens it. Code blocks, paths and addresses keep the key, and stored text is not changed.
+- Changed: A card that another card's text, steps or question names as `project/key` is shown by its title, as a link that opens it. Inside one project the key alone is enough when it has a number in it. Code blocks, paths and addresses keep the key, and stored text is not changed.
 - Fixed: A long reason on a step goes under the step's name, so on a phone the name is no longer squeezed to one letter a line.
