@@ -14,7 +14,7 @@ export function findChrome() {
   return CHROME_PATHS.find((p) => fs.existsSync(p)) ?? null;
 }
 
-export async function openCdp(chromeBin, userDataDir) {
+export async function openCdp(chromeBin, userDataDir, extra = []) {
   // Chrome picks the debugging port itself and writes it here, so nothing else can take it first.
   const portFile = path.join(userDataDir, 'DevToolsActivePort');
   fs.rmSync(portFile, { force: true });
@@ -24,10 +24,17 @@ export async function openCdp(chromeBin, userDataDir) {
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-gpu',
+    ...extra,
     '--remote-debugging-port=0',
+    '--remote-debugging-pipe',
     `--user-data-dir=${userDataDir}`,
     'about:blank',
-  ], { stdio: 'ignore' });
+  // Nothing is said over the pipe. Chrome quits when it closes, so a test run killed halfway leaves no browser behind.
+  ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+  for (const pipe of proc.stdio.slice(3)) {
+    pipe.on('error', () => {});
+    pipe.unref();
+  }
 
   let wsUrl = null;
   for (let i = 0; i < 200; i += 1) {
@@ -91,5 +98,5 @@ export async function openCdp(chromeBin, userDataDir) {
     proc.kill('SIGKILL');
     await new Promise((r) => proc.once('exit', r));
   };
-  return { send, on, evalJs, close };
+  return { send, on, evalJs, close, pid: proc.pid };
 }
