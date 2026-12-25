@@ -936,6 +936,36 @@ function focusedReplyQuestionKey(newData) {
 let loadSeq = 0;
 let loadingMoreTasks = false;
 
+// What could not be read the last time it was asked for: the board, or the page that reads for itself. What was read
+// before stays, with a line that says so and a button that asks again; it goes with the first answer.
+const unread = new Set();
+function markRead(what, ok) {
+  if (ok) unread.delete(what);
+  else unread.add(what);
+  syncLoadError();
+}
+
+function syncLoadError() {
+  $('load-error').firstElementChild.textContent = t('loadFailed');
+  $('load-again').textContent = t('tryAgain');
+  $('load-error').hidden = !(unread.has('board') || unread.has(ui.view));
+}
+
+function readAgain() {
+  return Promise.all([
+    load({ preservePages: true, forceRender: true, userTriggered: true }),
+    ui.view === 'activity' && loadAudit(),
+    ui.view === 'speed' && loadSpeed(),
+  ]);
+}
+
+$('load-again').addEventListener('click', async (ev) => {
+  const button = ev.currentTarget;
+  if (button.ariaBusy === 'true') return;
+  button.ariaBusy = 'true'; // not disabled: that would take the focus off it
+  try { await readAgain(); } finally { button.ariaBusy = 'false'; }
+});
+
 // Only the displaced tab may recover this text. Never persist it or restore a recipient.
 let recoveredTask = null;
 function discardRecoveredTask() {
@@ -985,6 +1015,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
     notifyPending = false;
   } else keepSession(null);
   ui.data = null;
+  unread.clear();
   ui.openTasks = [];
   ui.audit = [];
   ui.speed = null;
@@ -1015,9 +1046,7 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
   try {
     res = await api(statePath());
   } catch {
-    if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
-    if (reportFailure) showStatusError(t('loadFailed'));
-    return;
+    res = { status: 0 }; // told below, as an answer that is no use
   }
   if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
   const { status, data } = res;
@@ -1026,11 +1055,12 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
     return;
   }
   if (status !== 200) {
-    ui.error = t('loadFailed');
+    markRead('board', false);
     if (reportFailure) showStatusError(t('loadFailed'));
-    if (forceRender || (!deferForSelection() && !focusedReplyQuestionKey(getDisplayData()).typing)) render();
+    if (forceRender || !ui.data) render();
     return;
   }
+  markRead('board', true);
   ui.error = null;
   let allTasks = [...(data.open_tasks ?? [])];
   const seenTaskIds = new Set(allTasks.map((tk) => tk.id_str));
@@ -1039,7 +1069,7 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
   const targetPages = preservePages ? Math.max(1, ui.taskPagesLoaded) : 1;
   let pagesFetched = 1;
   while (pagesFetched < targetPages && hasMore && nextAfter) {
-    const nextRes = await api(`/owner/state?tasks_after=${encodeURIComponent(nextAfter)}`);
+    const nextRes = await api(`/owner/state?tasks_after=${encodeURIComponent(nextAfter)}`).catch(() => ({ status: 0 }));
     if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
     if (nextRes.status === 401) {
       handleUnauthorized(reqEpoch);
@@ -1133,6 +1163,7 @@ async function loadAudit(more = false) {
     handleUnauthorized(reqEpoch);
     return;
   }
+  markRead('activity', status === 200);
   if (status !== 200) return;
   // Keep older pages when polling the head of the activity feed.
   const overlap = !more && ui.audit.length > 100 && data.entries.length === 100
@@ -1160,6 +1191,7 @@ async function loadSpeed() {
     return;
   }
   ui.speedFailed = status !== 200;
+  markRead('speed', !ui.speedFailed);
   if (!ui.speedFailed) ui.speed = data;
   if (ui.view === 'speed' && !deferForSelection()) render();
 }
@@ -1333,6 +1365,7 @@ function renderChrome() {
   document.title = (attention ? '(' + attention + ') ' : '') + t('title');
   syncNotificationControls();
   syncUndoStackLabel();
+  syncLoadError();
   $('brand-name').textContent = t('title');
   $('brand-name-mobile').textContent = t('title');
   $('demo-badge-side').textContent = t('demoBadge');
@@ -1627,6 +1660,10 @@ function render({ animateFlip = false } = {}) {
   const d = getDisplayData();
   if (!d) {
     teardownBoardRegistry();
+    if (session && unread.has('board')) { // signed in, and the line above says what is wrong
+      main.replaceChildren();
+      return;
+    }
     main.replaceChildren(h('div', { class: 'panel sign-in-box' },
       h('img', { src: STATIC_DEMO ? './icon.svg' : '/icon.svg', alt: '', width: 48, height: 48 }),
       h('h2', { text: t('signInTitle') }),
@@ -2904,7 +2941,7 @@ function drawTodoFold(d, project, part) {
   syncTodoList(part.list, part.rows, shown.map((item) => ({ key: `${part.state} ${item.id}`, todo: item })));
   part.say.textContent = fold.error ? t('loadFailed') : fold.loading && !fold.items.length ? t('todoLoading') : '';
   part.say.hidden = !part.say.textContent;
-  part.more.textContent = t(fold.error ? 'todoRetry' : 'todoMore');
+  part.more.textContent = t(fold.error ? 'tryAgain' : 'todoMore');
   part.more.hidden = !(fold.error || fold.next);
 }
 
@@ -4383,8 +4420,7 @@ document.addEventListener('keydown', (ev) => {
     openComposer();
   } else if (ev.key.toLowerCase() === 'r') {
     ev.preventDefault();
-    load({ preservePages: true, forceRender: true, userTriggered: true });
-    if (ui.view === 'speed') loadSpeed();
+    readAgain();
   } else if (ev.key.toLowerCase() === 't') {
     ev.preventDefault();
     cycleTheme();
@@ -4435,7 +4471,7 @@ if (ui.view === 'activity' && ui.data) loadAudit();
 if (ui.view === 'speed' && ui.data) loadSpeed();
 if (!IS_DEMO) {
   setInterval(() => {
-    if (document.visibilityState === 'visible' && ui.data && !loadingMoreTasks && !loggingOut) {
+    if (document.visibilityState === 'visible' && (ui.data || unread.has('board')) && !loadingMoreTasks && !loggingOut) {
       const staleSpeed = ui.view === 'speed' && (ui.speedFailed || Date.now() - speedReadAt > 300_000);
       return Promise.all([load({ preservePages: true }), ui.view === 'activity' && loadAudit(), staleSpeed && loadSpeed()]);
     }

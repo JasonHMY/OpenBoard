@@ -1,0 +1,1 @@
+- Fixed: When the board cannot be read, the page says so and offers "Try again", keeps what it showed, and no longer asks a signed-in owner to sign in.

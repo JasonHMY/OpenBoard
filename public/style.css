@@ -1387,7 +1387,8 @@ dialog.ds-drawer.pv-drawer[data-dragging] .pv-frame {
 #top-more { display: none; font-size: 24px; }
 #top-more-menu { display: flex; gap: 4px; }
 #top-more-menu button { min-width: 44px; min-height: 44px; }
-#update-banner {
+#load-error { color: var(--stop); }
+.top-note {
   display: flex;
   justify-content: center;
   align-items: center;

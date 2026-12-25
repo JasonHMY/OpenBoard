@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { findChrome, openBoardPage } from './chrome.js';
+import { startBoard } from './helpers.js';
+import { STRINGS } from '../public/i18n.js';
+
+const skip = findChrome() ? false : 'Chrome not found';
+
+async function board(t) {
+  const b = await startBoard({ BOARD_TZ: 'UTC' });
+  t.after(() => b.close());
+  await b.project('web');
+  const token = await b.addAgent('bot', { label: 'Build Bot' });
+  await b.act(token, 'write_card', { project: 'web', key: 'busy', base: null, title: 'Busy card', state: 'doing' });
+  return b;
+}
+
+// window.broken: 'net' for no connection, 'server' for a 500, nothing for a board that answers.
+const breakable = (start) => `
+  window.broken = ${JSON.stringify(start)};
+  window.reads = 0;
+  const realFetch = window.fetch;
+  window.fetch = async (url, init) => {
+    if (!String(url).startsWith('/owner/state')) return realFetch(url, init);
+    window.reads += 1;
+    if (window.broken === 'net') throw new TypeError('offline');
+    if (window.broken === 'server') return new Response('{}', { status: 500 });
+    return realFetch(url, init);
+  };`;
+const notice = `el('#load-error')`;
+
+describe('When the board cannot be read', () => {
+  for (const how of ['net', 'server']) {
+    test(`a refresh that fails keeps what is shown and offers another try (${how})`, { skip }, async (t) => {
+      const { evalJs, until, clean } = await openBoardPage(t, await board(t), { width: 390, height: 844, mobile: true, before: breakable('') });
+      await until(`el('.card')`);
+      assert.equal(await evalJs(`${notice}.hidden`), true);
+      await evalJs(`window.broken = '${how}'; poll()`);
+      await until(`!${notice}.hidden`);
+      assert.deepEqual(await evalJs(`[${notice}.querySelector('span').textContent, el('#load-again').textContent, el('#load-again').offsetHeight >= 44, all('.card').length]`),
+        [STRINGS.en.loadFailed, 'Try again', true, 1]);
+      // Pressed while it still fails, it asks once more and stays.
+      const reads = await evalJs('window.reads');
+      await evalJs(`el('#load-again').click()`);
+      await until(`window.reads === ${reads + 1} && !el('#load-again').disabled`);
+      assert.deepEqual(await evalJs(`[${notice}.hidden, all('.card').length]`), [false, 1]);
+      await evalJs(`window.broken = ''; el('#load-again').click()`);
+      await until(`${notice}.hidden`);
+      assert.equal(await evalJs(`all('.card').length`), 1);
+      // It also goes away by itself.
+      await evalJs(`window.broken = '${how}'; poll()`);
+      await until(`!${notice}.hidden`);
+      await evalJs(`window.broken = ''; poll()`);
+      await until(`${notice}.hidden`);
+      await clean();
+    });
+
+    test(`a first visit that fails says so and can be tried again (${how})`, { skip }, async (t) => {
+      const { evalJs, until, clean } = await openBoardPage(t, await board(t), { before: `${breakable(how)} /* /owner/state */` });
+      await until(`!${notice}.hidden`);
+      assert.equal(await evalJs(`el('#main').textContent.includes(${JSON.stringify(STRINGS.en.signInTitle)})`), false, 'signed in, so it does not ask to sign in');
+      await evalJs(`window.broken = ''; el('#load-again').click()`);
+      await until(`${notice}.hidden && el('.card')`);
+      await clean();
+    });
+  }
+});
