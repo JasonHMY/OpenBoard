@@ -225,6 +225,10 @@ export function createRichBodyRenderer(opts = {}) {
   const headStepRe = opts.headStepRe ?? DEFAULT_HEAD_STEP_RE;
   const linkSplitter = opts.splitLinks ?? splitLinks;
   const plain = opts.plain ?? ((s) => String(s ?? ''));
+  // The cards a text names: cutCards(text) gives words, card, words and so on; cardLink(card) the HTML that stands for one.
+  const cutCards = opts.cutCards ?? ((s) => [s]);
+  const cardLink = opts.cardLink ?? (() => '');
+  const nameCards = opts.nameCards ?? ((s) => s);
   const isBlocked = opts.isBlocked ?? (() => false);
   const isOwnerPageUrl = opts.isOwnerPageUrl ?? (() => false);
   const isHiddenLink = opts.isHiddenLink ?? (() => false);
@@ -400,6 +404,8 @@ export function createRichBodyRenderer(opts = {}) {
     const legacy = !source.includes('\n');
     const codes = [];
     let t = source.replace(/```(?:[ \t]*[A-Za-z0-9_+.-]*[ \t]*\n)?([\s\S]*?)```|`([^`\n]+)`/g, (m, fenced, inlineCode) => {
+      // A card's number between backquotes, and nothing else, is that card.
+      if (inlineCode && cutCards(m).length > 1) return inlineCode;
       codes.push(fenced !== undefined
         ? { box: true, c: fenced.replace(/\n$/, '') }
         : { box: inlineCode.length >= 24, c: inlineCode });
@@ -413,7 +419,8 @@ export function createRichBodyRenderer(opts = {}) {
     const tagSpan = (word) => `<span class="v-tag ${tagClass[word]}">${escHtml(word)}</span>`;
     const inline = (x, { allowTags = false, leadingOnly = false, inlineCodeOnly = false } = {}) => {
       let tagCount = 0;
-      return linkSplitter(plain(x, ownerBody))
+      const named = cutCards(x).map((part) => (typeof part === 'string' ? part : `\u0000${codes.push({ html: cardLink(part) }) - 1}\u0000`)).join('');
+      return linkSplitter(plain(named, ownerBody))
         .map((part, i) => {
           if (i % 2 === 1) {
             if (ownerBody && isOwnerPageUrl(part)) {
@@ -434,8 +441,8 @@ export function createRichBodyRenderer(opts = {}) {
           return out;
         }).join('')
         .replace(/\u0000(\d+)\u0000/g, (m, idx) => (
-          !inlineCodeOnly && codes[idx].box ? codeBox(codes[idx].c)
-            : plain(codes[idx].c) ? `<code>${escHtml(plain(codes[idx].c))}</code>` : ''
+          codes[idx].html ?? (!inlineCodeOnly && codes[idx].box ? codeBox(codes[idx].c)
+            : plain(codes[idx].c) ? `<code>${escHtml(plain(codes[idx].c))}</code>` : '')
         ));
     };
 
@@ -459,7 +466,7 @@ export function createRichBodyRenderer(opts = {}) {
     const counts = { tabs: 0, opts: 0, diff: 0, disc: 0 };
     const blockId = kind => `data-wb-block-id="${kind}-${counts[kind]++}"`;
     // Attributes and button labels must never contain markup, even for inline code or links.
-    const textOnly = s => escHtml(plain(s.replace(/\u0000(\d+)\u0000/g, (_, n) => codes[n].c), ownerBody));
+    const textOnly = s => escHtml(nameCards(plain(s.replace(/\u0000(\d+)\u0000/g, (_, n) => codes[n].c), ownerBody)));
     const content = s => inline(s, { inlineCodeOnly: true });
     const heading = title => title ? `<strong>${textOnly(title)}</strong>` : '';
 
