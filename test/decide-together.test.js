@@ -79,16 +79,84 @@ describe('Decide together', () => {
     for (const key of ['one', 'two', 'three', 'four', 'five']) await ask('web', key, 'Yes', ['Yes', 'No']);
     const { evalJs, until, clean } = await openBoardPage(t, b, { before: losing });
     await evalJs(`el('.batch-row').click(); el('#batch-all').click(); all('#batch-list input').at(-1).click(); el('#batch-send').click()`);
-    await until(`${toasts}.length`);
+    await until(`${toasts}.includes('4 answered as suggested')`);
     assert.deepEqual(await evalJs(toasts), ['4 answered as suggested']);
     assert.equal(await evalJs(`all('[data-section="you"] .card').length`), 1);
     assert.equal(await evalJs(`el('.batch-row')`), null, 'one is left, which needs no list');
     assert.equal(Object.values(await states()).filter((x) => x === 'waiting Yes').length, 4);
-    await evalJs(`el('.ds-toast-stack__action').click()`);
+    await evalJs(`el('.ds-toast-stack__item:not([data-leaving]) .ds-toast-stack__action').click()`);
     await until(`all('[data-section="you"] .card').length === 5`);
     // The cards come back at once; the pill says so when the server has them back too.
     await until(`el('#async-pill .ds-async-pill__text').textContent === '${STRINGS.en.undone}'`);
     assert.deepEqual(new Set(Object.values(await states())), new Set(['you']));
+    await clean();
+  });
+
+  for (const slow of [0, 1]) {
+    test(`a held response at index ${slow} does not block Undo or bring an undone reply back`, { skip }, async (t) => {
+      const { b, ask, states } = await board(t);
+      for (const key of ['one', 'two']) await ask('web', key, 'Yes', ['Yes', 'No']);
+      const { evalJs, until, clean } = await openBoardPage(t, b, { before: `
+        const send = window.fetch;
+        let index = 0;
+        window.fetch = async (url, init) => {
+          if (String(url).endsWith('/owner/reply') && index++ === ${slow}) {
+            const response = await send(url, init);
+            await new Promise((resolve) => { window.release = resolve; });
+            return response;
+          }
+          return send(url, init);
+        };` });
+      await evalJs(`el('.batch-row').click(); el('#batch-all').click(); el('#batch-send').click()`);
+      const undo = `el('.ds-toast-stack__item:not([data-leaving]) .ds-toast-stack__action')`;
+      await until(`window.release && ${undo}`);
+      assert.deepEqual(await evalJs(toasts), ['1 answered as suggested']);
+      await evalJs(`${undo}.click()`);
+      await until(`el('#async-pill .ds-async-pill__text').textContent === '${STRINGS.en.undone}'`);
+      assert.deepEqual(Object.values(await states()).sort(), ['waiting Yes', 'you']);
+      await evalJs('window.release()');
+      await until(undo);
+      assert.deepEqual(await evalJs(toasts), ['1 answered as suggested']);
+      await evalJs(`${undo}.click()`);
+      await until(`all('[data-section="you"] .card').length === 2 && el('#async-pill .ds-async-pill__text').textContent === '${STRINGS.en.undone}'`);
+      assert.deepEqual(await states(), { one: 'you', two: 'you' });
+      await clean();
+    });
+  }
+
+  test('a card undone before the responses arrive stays out of the batch', { skip }, async (t) => {
+    const { b, ask, states } = await board(t);
+    for (const key of ['one', 'two']) await ask('web', key, 'Yes', ['Yes', 'No']);
+    const { evalJs, until, clean } = await openBoardPage(t, b, { before: `
+      const send = window.fetch;
+      window.held = [];
+      window.fetch = async (url, init) => {
+        const response = await send(url, init);
+        if (String(url).endsWith('/owner/reply')) await new Promise((resolve) => window.held.push(resolve));
+        return response;
+      };` });
+    await evalJs(`el('.batch-row').click(); el('#batch-all').click(); el('#batch-send').click()`);
+    await until('window.held.length === 2');
+    await evalJs('poll()');
+    await until(`all('[data-card-undo]').length === 2`);
+    await evalJs(`el('[data-card-undo]').click()`);
+    await until(`el('#async-pill .ds-async-pill__text').textContent === '${STRINGS.en.undone}'`);
+    await evalJs('window.held.forEach((release) => release())');
+    await until(`${toasts}.length`);
+    assert.deepEqual(await evalJs(toasts), ['1 answered as suggested']);
+    assert.deepEqual(Object.values(await states()).sort(), ['waiting Yes', 'you']);
+    await clean();
+  });
+
+  test('responses arriving after the hold show expiry without offering Undo', { skip }, async (t) => {
+    const { b, ask } = await board(t);
+    for (const key of ['one', 'two']) await ask('web', key, 'Yes', ['Yes', 'No']);
+    const { evalJs, until, clean } = await openBoardPage(t, b);
+    await evalJs(`const now = Date.now(); Date.now = () => now + 16000;
+      el('.batch-row').click(); el('#batch-all').click(); el('#batch-send').click()`);
+    await until(`!el('[data-section="you"]')`);
+    assert.deepEqual(await evalJs(toasts), []);
+    await until(`el('#async-pill .ds-async-pill__text').textContent === 'Undo expired for 2.'`);
     await clean();
   });
 
@@ -98,7 +166,7 @@ describe('Decide together', () => {
     const id = (await owner('GET', '/owner/state')).data.questions.find((q) => q.key === 'two').id_str;
     const { evalJs, until, clean } = await openBoardPage(t, b, { before: losing });
     await evalJs(`window.lose = (body) => body.question_id === '${id}'; el('.batch-row').click(); el('#batch-all').click(); el('#batch-send').click()`);
-    await until(`${toasts}.length`);
+    await until(`${toasts}.includes('2 answered, 1 did not go through')`);
     assert.deepEqual(await evalJs(toasts), ['2 answered, 1 did not go through']);
     await until(`all('[data-section="you"] .card').length === 1`);
     const left = `el('[data-card="web/two"]')`;
@@ -126,7 +194,7 @@ describe('Decide together', () => {
     assert.deepEqual(new Set(Object.values(await states())), new Set(['you']));
 
     await evalJs(`window.lose = () => false; ${go}`);
-    await until(`${toasts}.length`);
+    await until(`${toasts}.includes('3 answered as suggested')`);
     await evalJs(`(() => {
       const send = window.fetch;
       let lost = false;
@@ -135,7 +203,7 @@ describe('Decide together', () => {
         lost = true;
         return Promise.reject(new TypeError('offline'));
       };
-      el('.ds-toast-stack__action').click();
+      el('.ds-toast-stack__item:not([data-leaving]) .ds-toast-stack__action').click();
     })()`);
     await until(`${pill} === '2 undone, 1 could not be undone'`);
     await until(`all('[data-section="you"] .card').length === 2 && all('[data-section="waiting"] .card').length === 1`);

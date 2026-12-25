@@ -620,7 +620,7 @@ function clearPendingReplyByIds({ replyIdStr = null, questionIdStr = null } = {}
 function hasActiveUndoToastForReply(replyIdStr) {
   if (!replyIdStr) return false;
   for (const entry of pendingReplies.values()) {
-    if (entry.state === 'undoable' && entry.replyIdStr === String(replyIdStr)) return true;
+    if (entry.state === 'undoable' && entry.toastId && entry.replyIdStr === String(replyIdStr)) return true;
   }
   return false;
 }
@@ -755,16 +755,26 @@ function flushOldestUndoableIfAtCap() {
 
 function sayReplied(entries, message, longest) {
   const left = Math.min(...entries.map((entry) => Date.parse(entry.holdUntil) - Date.now()));
+  if (left <= 0) {
+    settleReplies(entries);
+    showStatusError(t('undoExpired'));
+    return;
+  }
+  let deadline;
   const toastId = undoStack.push(message, {
-    duration: Number.isFinite(left) ? Math.max(1500, Math.min(longest, left)) : longest,
-    action: { label: t('undo'), run: () => undoReplies(entries) },
+    duration: Number.isFinite(left) ? Math.min(longest, left) : longest,
+    action: { label: t('undo'), run: () => undoReplies(entries.filter((e) => e.toastId === toastId)) },
     onDismiss: (reason) => {
-      if (reason === 'action' || !entries.some((entry) => entry.state === 'undoable' && !entry.suppressedDismiss)) return;
+      clearTimeout(deadline);
+      if (reason === 'replaced' || reason === 'action' || !entries.some((entry) => entry.state === 'undoable' && !entry.suppressedDismiss)) return;
       settleReplies(entries);
       if (!loggingOut) load({ preservePages: true, forceRender: false });
     },
   });
+  // Hover and focus pause the toast timer, but never the server hold.
+  if (Number.isFinite(left)) deadline = setTimeout(() => undoStack.dismiss(toastId, 'timeout'), left);
   for (const entry of entries) entry.toastId = toastId;
+  return toastId;
 }
 
 function newReply({ qKey, card = null, payload, answerPreview, group = null, undoMs = UNDO_WINDOW_MS }) {
@@ -907,7 +917,7 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
 
 // ---- Decide together: the open questions whose suggestion names one of their options, in one list. Nothing is ticked
 // beforehand, since the board cannot tell which answers are easy to take back. Each goes as its own reply.
-const BATCH_UNDO_MS = 15_000; // the longest the server holds a reply, so the first is still held when the last is in
+const BATCH_UNDO_MS = 15_000; // the longest the server holds a reply
 const BATCH_TOAST_MS = 10_000;
 const replyNotes = new Map(); // question -> why its answer did not go through
 
@@ -978,28 +988,51 @@ async function answerTogether(rows) {
   flushOldestUndoableIfAtCap();
   render();
   pillApi?.busy(t('saving'));
+  let frame;
+  let toastId;
+  const bad = [];
+  // Combine answers that arrive in the same frame. Never wait for the slowest one to offer Undo.
+  const announce = () => {
+    frame = null;
+    if (reqEpoch !== sessionEpoch || loggingOut) return;
+    if (toastId) undoStack.dismiss(toastId, 'replaced');
+    const saved = entries.filter((e) => e.state === 'undoable' && pendingReplies.get(e.qKey) === e);
+    const now = Date.now();
+    const expired = entries.filter((e) => !e.suppressedDismiss && Date.parse(e.holdUntil) <= now);
+    settleReplies(saved.filter((e) => Date.parse(e.holdUntil) <= now));
+    const active = saved.filter((e) => Date.parse(e.holdUntil) > now);
+    if (expired.length) showStatusError(fill('batchExpired', { n: expired.length }));
+    else if (bad.length === entries.length) showStatusError(t('batchNone'));
+    else if (active.length) pillApi?.dismiss();
+    if (active.length) {
+      const message = fill(bad.length ? 'batchSome' : 'batchDone', { n: active.length, bad: bad.length });
+      toastId = sayReplied(active, message, BATCH_TOAST_MS);
+    }
+    render({ animateFlip: true });
+  };
   for (const entry of entries) {
     entry.sendPromise = (async () => {
       const r = await api('/owner/reply', entry.payload).catch(() => null);
       if (reqEpoch !== sessionEpoch) return false;
       if (r?.status === 401) { handleUnauthorized(reqEpoch); return false; }
-      if (r?.status === 200) { replySaved(entry, r.data); return true; }
-      pendingReplies.delete(entry.qKey);
-      replyNotes.set(entry.qKey, whyNotSent(r));
-      if (entry.cardId) ui.collapsedYou.delete(entry.cardId);
-      return false;
+      if (pendingReplies.get(entry.qKey) !== entry) return true; // already undone on the card
+      if (r?.status === 200) {
+        replySaved(entry, r.data);
+      } else {
+        bad.push(entry);
+        pendingReplies.delete(entry.qKey);
+        replyNotes.set(entry.qKey, whyNotSent(r));
+        if (entry.cardId) ui.collapsedYou.delete(entry.cardId);
+      }
+      frame ??= requestAnimationFrame(announce);
+      return r?.status === 200;
     })();
   }
-  const went = await Promise.all(entries.map((entry) => entry.sendPromise));
+  await Promise.all(entries.map((entry) => entry.sendPromise));
   if (reqEpoch !== sessionEpoch || loggingOut) return;
-  const sent = entries.filter((_, i) => went[i]);
-  const bad = entries.filter((_, i) => !went[i]);
-  render({ animateFlip: true });
-  if (sent.length) {
-    pillApi?.dismiss();
-    sayReplied(sent, fill(bad.length ? 'batchSome' : 'batchDone', { n: sent.length, bad: bad.length }), BATCH_TOAST_MS);
-  } else {
-    showStatusError(t('batchNone'));
+  if (frame != null) {
+    cancelAnimationFrame(frame);
+    announce();
   }
   await load({ preservePages: true, forceRender: Boolean(bad.length) });
   if (reqEpoch !== sessionEpoch) return;
