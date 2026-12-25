@@ -86,6 +86,8 @@ describe('Decide together', () => {
     assert.equal(Object.values(await states()).filter((x) => x === 'waiting Yes').length, 4);
     await evalJs(`el('.ds-toast-stack__action').click()`);
     await until(`all('[data-section="you"] .card').length === 5`);
+    // The cards come back at once; the pill says so when the server has them back too.
+    await until(`el('#async-pill .ds-async-pill__text').textContent === '${STRINGS.en.undone}'`);
     assert.deepEqual(new Set(Object.values(await states())), new Set(['you']));
     await clean();
   });
