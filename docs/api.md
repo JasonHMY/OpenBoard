@@ -1,6 +1,6 @@
 # Agent API
 
-Agents use eight actions. The HTTP API and the MCP server expose the same actions through the same code
+Agents use the actions below. The HTTP API and the MCP server expose the same actions through the same code
 (`src/actions.js`), so the same input gets the same answer, including the same refusals.
 
 ## Authentication
@@ -32,8 +32,11 @@ belongs to one of two switches:
 
 | switch | actions |
 |---|---|
-| `read` | `list_projects`, `list_cards`, `search_cards`, `read_card` |
-| `write` | `write_card`, `ask_owner`, `fetch_replies`, `ack_replies` |
+| `read` | `list_projects`, `list_cards`, `search_cards`, `read_card`, `list_todos` |
+| `write` | `write_card`, `ask_owner`, `fetch_replies`, `ack_replies`, `add_todo`, `edit_todo`, `complete_todo` |
+
+An agent whose action list was saved before to-dos existed keeps them in step: `list_cards` includes `list_todos`, and
+`write_card` includes `add_todo`, `edit_todo` and `complete_todo`.
 
 - A switch is on (for good, or until a set time), off, or partial when the agent was given a hand-picked action list.
 - At its end time a switch stops allowing. Nothing has to run for that, and no audit entry is written at that moment.
@@ -63,6 +66,8 @@ A refusal has a fixed shape and an HTTP status that matches `why`:
 | `not-found` | 404 | no such project (or card, where the action needs one) |
 | `stale-base` | 409 | the card changed since you read it; `card` holds the current version |
 | `conflict` | 409 | temporary conflict (for example, a card is inside the owner's 5-second undo window); retry shortly |
+| `owner_decided` | 409 | the owner has pressed this to-do; only the owner changes its state now |
+| `not_open` | 409 | the to-do is finished or dropped, so this action does not apply |
 | `credential_blocked` | 422 | the text or card key contains a board secret (`wba_...`, `wbl_...`, `wbs_...`, `wbi_...`, `wbm_...`) |
 
 ## MCP
@@ -210,9 +215,40 @@ inside its undo window (`hold_until > now`), `ack_replies` leaves it unacknowled
 unacknowledged reply or task was undone, superseded by a retry, or withdrawn, `ack_replies` returns
 `status: "withdrawn"`. A reply that is not yours, or does not exist, returns `not-found`.
 
+### To-dos
+
+A to-do is something only the owner can do in person and that no agent waits for. It is not a decision (use `ask_owner`
+or a `you` card) and not work an agent can do (use a card). Each project has its own list, and the page shows it as
+`To-do`.
+
+A to-do has `id`, `project`, `title` (up to 80 characters, one line), and optionally `note` (600), `copy` (1000, text the
+owner copies) or `link` (an `https://` URL) but not both, `date` (`YYYY-MM-DD`), `word` (up to 20, what the date means),
+`card` (the key of the card it came from), plus `state` (`open`, `done`, `parked`, `dropped`), `by` (who set the state:
+`owner` or `agent`), `added_by`, `proof`, `rev`, and `problem`.
+
+What the owner has pressed, an agent cannot change back. An agent may only turn an `open` one into `done`, with proof,
+and may not rewrite the title of one the owner added.
+
+- `list_todos`: input `{"project", "state"?, "cursor"?}` (`state` defaults to `open`; 50 a page, last changed first).
+  Output `{"todos": [...], "next_cursor"}`.
+- `add_todo`: input `{"project", "title", "note"?, "copy"?, "link"?, "date"?, "word"?, "card"?}`. Output
+  `{"ok": true, "status": "adopted", "todo"}`. Adding the same title for the same card again returns the one that is
+  there (`status: "exists"`), including one the owner dropped or set aside.
+- `edit_todo`: input `{"project", "id", "rev", ...fields}` for an `open` or `parked` one. A `rev` that is no longer
+  current is `stale-base` with the current `todo`.
+- `complete_todo`: input `{"project", "id", "proof"}`. Repeating it on a finished one changes nothing.
+
+An agent without `list_todos` gets back only `id`, `project`, `state` and `rev`.
+
+**What the agent hears.** The changes the owner made arrive through `fetch_replies` as one `task` message per project:
+after a quiet minute, or after ten minutes of steady ticking. It goes to the holder of the source card, else the agent
+that added the to-do, else the holder of the most recently written card in the project. Nothing needs a timer: the
+message is made when that agent asks for its messages. No reply is needed beyond the usual `ack_replies`, and a tick is
+not an approval for anything else.
+
 ## Agent self-service
 
-These use the agent's own token (except `/join`, which uses an invite token) and are not part of the eight actions:
+These use the agent's own token (except `/join`, which uses an invite token) and are not part of the actions above:
 
 - `GET /api/v1/me`: the agent's id, label, kind, channel, permissions (what it may do right now), `access` (each
   switch with `on`, `partial`, `until`, `expired_at`), route metadata (`route_version`, `route_bound_by`), and stored
@@ -265,6 +301,11 @@ The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`)
 - `GET /owner/speed`: model speed, `{"at", "periods": {"day", "week", "month"}}`. Each period lists `{"name", "speed"}`
   (tokens per second, or `null` without a timed reply) for every model used in the last 30 days, fastest first.
   Agents' hours add up by tokens and time; removed agents are left out.
+- `GET /owner/state` also carries `todos`: every `open` to-do, any whose notice could not reach an agent (`problem`
+  `no_agent` or `not_delivered`), and `counts` per project of the folded ones. `GET /owner/todos?project=&state=&cursor=`
+  reads one fold (`parked`, `done` or `dropped`). `POST /owner/todo/add` (`{"project", "title", "cid"?}`; the same `cid`
+  adds once) and `POST /owner/todo/state` (`{"project", "id", "rev", "state"}`; `409` `todo_changed` with the current
+  `todo`) are the page's two presses.
 - `POST /owner/seen`: mark a completed `look: true` card as seen.
 - `POST /owner/task`, `POST /owner/task/retry`, `POST /owner/task/withdraw`: dispatch, retry/reassign, or cancel tasks.
 - `POST /owner/projects`: add, update display metadata, or atomically reorder projects.

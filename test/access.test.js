@@ -9,8 +9,8 @@ import { writeToken } from '../src/install.js';
 import { REPO, setNextSeq, startBoard, tempDir } from './helpers.js';
 
 const execFileP = promisify(execFile);
-const READ = ['list_projects', 'list_cards', 'search_cards', 'read_card'];
-const WRITE = ['write_card', 'ask_owner', 'fetch_replies', 'ack_replies'];
+const READ = ['list_projects', 'list_cards', 'search_cards', 'read_card', 'list_todos'];
+const WRITE = ['write_card', 'ask_owner', 'fetch_replies', 'ack_replies', 'add_todo', 'edit_todo', 'complete_todo'];
 const soon = (ms) => new Date(Date.now() + ms).toISOString();
 
 describe('owner-managed read and write switches', () => {

@@ -120,7 +120,7 @@ describe('Board sections, silent agents and phone cards', () => {
       ['doing', 'Doing', 'true', 'ab'],
       ['queued', 'Queued', 'true', 'c'],
       ['waiting', 'Waiting', 'true', 'd'],
-      ['todo', 'To do', 'true', 'e'],
+      ['todo', 'Not started', 'true', 'e'],
       ['done-hour', 'Done in the last hour', 'true', 'f'],
       ['done-today', 'Done earlier today', 'false', ''],
       ['done-before', 'Done before today', 'false', ''],

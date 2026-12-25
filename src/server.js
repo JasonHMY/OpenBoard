@@ -23,6 +23,7 @@ import { iconFile, validProjectIcon } from './project-icons.js';
 import { readModelSpeed, saveModelSpeed } from './model-speed.js';
 import { RateLimiter } from './ratelimit.js';
 import { containsBoardSecret, createRedactor, sameSecret } from './secrets.js';
+import { TodoRefused, listTodos, ownerAddTodo, ownerSetTodo, todoSnapshot } from './todos.js';
 
 // The icons an owner can pick on the page: the "p-*" symbols in public/index.html.
 const PROJECT_ICONS = new Set([
@@ -546,6 +547,15 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     if (rest === 'reply' && req.method === 'POST') return send(res, 200, await ownerReply(await readJson(req)));
     if (rest === 'reply/undo' && req.method === 'POST') return send(res, 200, await ownerReplyUndo(await readJson(req)));
     if (rest === 'reply/retry' && req.method === 'POST') return send(res, 200, await ownerReplyRetry(await readJson(req)));
+    if (rest === 'todos' && req.method === 'GET') return send(res, 200, await todoAnswer(() => ownerTodoList(url)));
+    if (rest === 'todo/add' && req.method === 'POST') {
+      const body = await readJson(req);
+      return send(res, 200, await todoAnswer(async () => ({ ok: true, todo: await ownerAddTodo(pool, config, body) })));
+    }
+    if (rest === 'todo/state' && req.method === 'POST') {
+      const body = await readJson(req);
+      return send(res, 200, await todoAnswer(async () => ({ ok: true, todo: await ownerSetTodo(pool, body) })));
+    }
     if (rest === 'seen' && req.method === 'POST') return send(res, 200, await ownerSeen(await readJson(req)));
     if (rest === 'card/close' && req.method === 'POST') return send(res, 200, await ownerCardClose(await readJson(req)));
     if (rest === 'card/snooze' && req.method === 'POST') return send(res, 200, await ownerCardSnooze(await readJson(req)));
@@ -564,6 +574,25 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     return send(res, 404, { error: 'not_found' });
   }
 
+  // A refused to-do press answers like the other owner writes: a code the page has words for.
+  async function todoAnswer(run) {
+    try {
+      return await run();
+    } catch (e) {
+      if (!(e instanceof TodoRefused)) throw e;
+      const status = { 'not-found': 404, todo_changed: 409, credential_blocked: 422 }[e.why] ?? 400;
+      const error = { 'not-found': 'not_found', 'invalid-input': 'invalid_input' }[e.why] ?? e.why;
+      throw new HttpError(status, { error, message: e.message, ...(e.row ? { todo: e.row } : {}) });
+    }
+  }
+
+  async function ownerTodoList(url) {
+    const state = url.searchParams.get('state');
+    if (state === 'open') throw new TodoRefused('invalid-input', 'Open to-dos are in the snapshot');
+    const { todos, next } = await listTodos(pool, url.searchParams.get('project'), state, url.searchParams.get('cursor'));
+    return { items: todos, next };
+  }
+
   async function ownerState(url) {
     const rawAfter = url?.searchParams?.get('tasks_after');
     const tasksAfter = rawAfter === null || rawAfter === undefined || rawAfter === ''
@@ -576,7 +605,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       .filter((name) => /^[\w.-]{1,63}\/[\w.-]{1,80}$/.test(name))
       .map((name) => name.split('/'));
 
-    const [projects, cards, questions, answered, cardYouReplies, openTasksRes, openTasksCount, recentTasksRes, agents, boardInstanceId, accessChanges, kept] = await Promise.all([
+    const [projects, cards, questions, answered, cardYouReplies, openTasksRes, openTasksCount, recentTasksRes, agents, boardInstanceId, accessChanges, kept, todos] = await Promise.all([
       pool.query('select name, display_name, sort_order, in_others, hidden, icon, created_at from projects order by sort_order, name'),
       pool.query(`select c.id as _card_id, ${STATE_CARD_COLS}
                   from cards c join projects p on p.id = c.project_id
@@ -619,6 +648,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
                       from cards c join projects p on p.id = c.project_id
                       where ${keep.map((_, i) => `(p.name = $${2 * i + 1} and c.key = $${2 * i + 2})`).join(' or ')}`, keep.flat())
         : { rows: [] },
+      todoSnapshot(pool),
     ]);
     const newest = new Set(cards.rows.map((c) => String(c._card_id)));
     const older = kept.rows.filter((c) => !newest.has(String(c._card_id)));
@@ -674,6 +704,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       recent_tasks: recentTasksRes.rows.map(mapTask),
       agents,
       access_changes: accessChanges,
+      todos,
     };
   }
 

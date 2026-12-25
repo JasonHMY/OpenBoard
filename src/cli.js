@@ -309,13 +309,14 @@ function entryLines(s, id, publicUrl, channel = 'pull') {
     `- \`${cli} search "<words>" [--project <project>]\` finds older cards by their words, finished ones included.`,
     `- \`${cli} card write <project> <key> --base <write_base|new> [--title ..] [--state todo|doing|queued|waiting|you|stopped|done] [--body ..] [--ask ..] [--suggest ..] [--option ..] [--step ..] [--due ..] [--look] [--preview-url ..]\` writes it. Pass the write_base you read; \`new\` creates. A "stale-base" refusal means: read again, merge, retry.`,
     `- \`${cli} ask <project> "<question>" [--card <key>] [--option <answer>]\` asks the owner.`,
+    `- \`${cli} todo add <project> "<title>" [--note ..] [--copy ..|--link ..] [--date YYYY-MM-DD] [--card <key>]\` lists something only the owner can do in person and no agent waits for (not a decision; not work you can do). \`todo list <project>\` reads them; \`todo done <project> <id> --proof ..\` ticks one you can show is done.`,
     `- \`${cli} replies\` fetches owner replies; after handling one, \`${cli} ack <reply_id>\`.`,
     '',
     channel.startsWith('push-')
       ? `Your channel is ${channel}. The host relay forwards owner replies and tasks to your configured target.`
       : 'Your channel is pull: nobody wakes you. Run `replies` when you start work and while you wait for an answer.',
     `Or connect via local stdio MCP (reads the token file automatically; never paste tokens): \`${cli} mcp\``,
-    `The same eight actions are at POST ${publicUrl}/api/v1/<action> and over HTTP MCP at ${publicUrl}/mcp (header Authorization: Bearer <token>).`,
+    `The same actions are at POST ${publicUrl}/api/v1/<action> and over HTTP MCP at ${publicUrl}/mcp (header Authorization: Bearer <token>).`,
   ];
 }
 
@@ -1283,6 +1284,10 @@ Agents (--as <id>, or BOARD_AGENT):
                    [--step NAME[:todo|doing|done|stop]]... [--steps-json JSON] [--clear-steps]
                    [--due ISO8601] [--look | --look=false] [--preview-url HTTPS_URL]
   board ask PROJECT "QUESTION" [--card KEY] [--option ANSWER]...
+  board todo list PROJECT [--state open|done|parked|dropped] [--cursor C]
+  board todo add PROJECT "TITLE" [--note T] [--copy T | --link HTTPS_URL] [--date YYYY-MM-DD] [--word W] [--card KEY]
+  board todo edit PROJECT ID --rev N [--title T] [--note T] [--copy T] [--link URL] [--date D] [--word W]
+  board todo done PROJECT ID --proof TEXT
   board replies [--after N] [--limit N]
   board ack REPLY_ID... [--status delivered|checking|failed] [--refusal TEXT]
   board speed [--days 1-31] [--dry-run]
@@ -1637,6 +1642,34 @@ export async function main(argv, env = process.env) {
         return action(s, as, 'write_card', input);
       }
       throw new CliError(2, 'usage: board card read PROJECT KEY | board card write PROJECT KEY --base <write_base|new> [...]');
+    }
+    case 'todo': {
+      const [project, second] = rest;
+      const usage = 'usage: board todo list PROJECT [--state open|done|parked|dropped] [--cursor C] | add PROJECT "TITLE" [--card KEY] | edit PROJECT ID --rev N | done PROJECT ID --proof TEXT  (add and edit take --note --copy --link --date --word; edit also --title)';
+      const fields = () => Object.fromEntries(['title', 'note', 'copy', 'link', 'date', 'word']
+        .filter((name) => flags[name] !== undefined)
+        .map((name) => [name, flags[name] === '' ? null : String(flags[name])]));
+      if (sub === 'list' && project) {
+        const input = { project };
+        if (flags.state !== undefined) input.state = String(flags.state);
+        if (flags.cursor !== undefined) input.cursor = String(flags.cursor);
+        return action(s, as, 'list_todos', input);
+      }
+      if (sub === 'add' && project && second) {
+        const input = { project, ...fields(), title: rest.slice(1).join(' ').trim() };
+        if (flags.card !== undefined) input.card = String(flags.card);
+        return action(s, as, 'add_todo', input);
+      }
+      if (sub === 'edit' && project && second) {
+        const rev = Number(flags.rev);
+        if (!Number.isInteger(rev) || rev < 1) throw new CliError(2, '--rev is required: the rev you read with "todo list"');
+        return action(s, as, 'edit_todo', { project, id: second, rev, ...fields() });
+      }
+      if (sub === 'done' && project && second) {
+        if (flags.proof === undefined || flags.proof === true) throw new CliError(2, '--proof is required: what shows it is done');
+        return action(s, as, 'complete_todo', { project, id: second, proof: String(flags.proof) });
+      }
+      throw new CliError(2, usage);
     }
     case 'ask': {
       const question = rest.join(' ').trim();

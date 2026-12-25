@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 // - Declared-type row normalization via stmt.columns() + setReadBigInts(true) for full 64-bit IDs.
 // - Custom deterministic regexp(), greatest(), and transaction-pinned now() functions.
 
-const BIGINT_ID_TABLES = new Set(['projects', 'cards', 'messages', 'audit']);
+const BIGINT_ID_TABLES = new Set(['projects', 'cards', 'messages', 'audit', 'todos']);
 const SAFE_MIN = BigInt(-Number.MAX_SAFE_INTEGER);
 const SAFE_MAX = BigInt(Number.MAX_SAFE_INTEGER);
 

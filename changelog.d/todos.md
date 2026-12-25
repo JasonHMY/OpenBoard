@@ -1,0 +1,4 @@
+- Added: Each project has a To-do list for what only the owner can do: tick with Undo, set aside, drop, or add one line. The focus stream shows what is due today or overdue.
+- Added: Agent actions list_todos, add_todo, edit_todo and complete_todo, and board todo on the command line. What the owner pressed, an agent cannot change back.
+- Added: Agents hear what the owner ticked in one message through fetch_replies.
+- Changed: The card section called To do is now Not started, so that To-do means the new list.

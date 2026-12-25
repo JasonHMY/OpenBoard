@@ -929,6 +929,8 @@ function focusedReplyQuestionKey(newData) {
   if (!active || !$('main')?.contains(active)) return { typing: false, questionGone: false };
   const isField = active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || active.tagName === 'SELECT';
   if (!isField) return { typing: false, questionGone: false };
+  // Redrawing keeps the to-do add line and what is in it, so news need not wait for it to lose the focus.
+  if (active.closest('.todo-add')) return { typing: false, questionGone: false };
   const focusedQKey = active.getAttribute('data-qkey');
   if (!focusedQKey) return { typing: true, questionGone: false };
   const nextQIds = new Set((newData?.questions ?? []).map((q) => qIdStr(q)));
@@ -975,6 +977,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   persistDrafts();
   cardUiState.clear();
   keptCards.clear();
+  forgetTodos();
   ui.dirtyWhileSelecting = false;
   pendingReplies.clear();
   optimisticUndos.clear();
@@ -1066,6 +1069,7 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
   notifyNewAttention(ui.data, data);
   ui.data = data;
   pruneSyncedReplies(data, seq);
+  pruneTodoPresses(seq);
 
   const visibleProjects = data.projects.filter((p) => !p.hidden);
   if (ui.project !== ALL_PROJECT && !visibleProjects.some((p) => p.name === ui.project)) {
@@ -1585,6 +1589,7 @@ function teardownBoardRegistry() {
   sectionRegistry.clear();
   standaloneQRegistry.clear();
   activeAutoHeightCards.clear();
+  todoBoxes.clear();
   boardHost = null;
   boardLastProject = null;
 }
@@ -2397,6 +2402,471 @@ function firstSteps(visible) {
       step('newTaskBtn', openComposer, !visible.size)));
 }
 
+// ---- To-dos: what only the owner can do and no agent waits for. A press shows at once; each to-do sends one request
+// at a time, with the rev the last answer left. A ticked row stays where it is for a moment, so ticking several in a
+// row never moves the next one from under the pointer.
+const TODO_HOLD_MS = 4000;
+const TODO_FOLDS = [['parked', 'todoParked'], ['done', 'todoDoneFold'], ['dropped', 'todoDropped']];
+const TODO_MOVED = { parked: 'todoParkedToast', dropped: 'todoDroppedToast', open: 'todoBackToast' };
+const todoPresses = new Map(); // id -> { todo: as the board last had it, want, held, sending, settled: load it beat }
+const todoAdds = new Map(); // cid -> a to-do the board has not answered for yet
+const todoFolds = new Map(); // "project state" -> { open, items, next, count, stale, loading, error }
+const todoBoxes = new Map(); // project (or all) -> its section
+let todoOpenRow = '';
+let todoBatch = []; // ticked in one go; they share a message and its Undo
+let todoHoldTimer = null;
+let todoToast = 0;
+
+function forgetTodos() {
+  clearTimeout(todoHoldTimer);
+  for (const kept of [todoPresses, todoAdds, todoFolds, todoBoxes]) kept.clear();
+  todoBatch = [];
+  todoOpenRow = '';
+}
+
+const todoToday = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: d.tz || 'UTC' }).format(Date.now());
+const byDay = (a, b) => String(a.date ?? '~').localeCompare(String(b.date ?? '~'))
+  || String(a.word ?? '').localeCompare(String(b.word ?? ''))
+  || String(a.created_at).localeCompare(String(b.created_at));
+
+// What is open, or ticked a moment ago, with the presses the board does not show yet.
+function openTodos(d) {
+  const byId = new Map((d.todos?.items ?? []).map((item) => [item.id, item]));
+  for (const [id, press] of todoPresses) {
+    byId.set(id, { ...press.todo, state: press.want, held: press.held, by: press.want === press.todo.state ? press.todo.by : 'owner' });
+  }
+  for (const item of todoAdds.values()) byId.set(item.id, item);
+  return [...byId.values()].filter((item) => item.state === 'open' || item.held).sort(byDay);
+}
+
+function todoDayLabel(date) {
+  return new Intl.DateTimeFormat(currentLocale(), { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${date}T00:00:00Z`));
+}
+
+// Rows under the day they are for: now (today and overdue), each later day with its word, then the undated.
+function todoLines(items, today) {
+  const lines = [];
+  let last = null;
+  const rank = (item) => (item.date && item.date <= today ? 0 : item.date ? 1 : 2);
+  for (const item of [...items].sort((a, b) => rank(a) - rank(b) || byDay(a, b))) {
+    const group = rank(item) === 0 ? 'now' : item.date ? `${item.date} ${item.word ?? ''}` : 'later';
+    if (group !== last) {
+      const label = group === 'now' ? t('todoNow') : group === 'later' ? t('todoLater')
+        : [todoDayLabel(item.date), item.word].filter(Boolean).join(' \u00b7 ');
+      lines.push({ key: `when ${group}`, label });
+      last = group;
+    }
+    lines.push({ key: item.id, todo: item });
+  }
+  return lines;
+}
+
+// A snapshot asked for after a press was answered is the truth again, whatever has happened elsewhere since.
+function pruneTodoPresses(seq) {
+  for (const [id, press] of todoPresses) {
+    if (!press.sending && !press.held && press.settled < seq) todoPresses.delete(id);
+  }
+}
+
+// The folds already read follow the press until they are read again.
+function moveInFolds(todo) {
+  for (const [key, fold] of todoFolds) {
+    const [project, state] = key.split(' ');
+    if (project !== todo.project) continue;
+    fold.items = fold.items.filter((x) => x.id !== todo.id);
+    if (state === todo.state) fold.items.unshift(todo);
+    fold.stale = true;
+  }
+}
+
+async function sendTodo(press) {
+  if (press.sending) return;
+  press.sending = true;
+  const epoch = sessionEpoch;
+  let again = true;
+  while (press.want !== press.todo.state) {
+    const had = press.todo;
+    let r = null;
+    try {
+      r = await api('/owner/todo/state', { project: had.project, id: had.id, rev: had.rev, state: press.want });
+    } catch { /* told below */ }
+    if (epoch !== sessionEpoch) return;
+    if (r?.status === 401) { handleUnauthorized(epoch); return; }
+    if (r?.data?.todo) press.todo = r.data.todo;
+    if (r?.status === 200) continue;
+    // Only what is inside had changed: the press still stands.
+    if (again && r?.data?.error === 'todo_changed' && press.todo.state === had.state && press.todo.title === had.title) {
+      again = false;
+      continue;
+    }
+    press.want = press.todo.state;
+    press.held = false;
+    todoBatch = todoBatch.filter((x) => x.id !== had.id);
+    showStatusError(tKnown(r?.data?.error) || t('todoFailed'));
+  }
+  press.sending = false;
+  press.settled = loadSeq;
+  moveInFolds(press.todo);
+  load({ preservePages: true });
+}
+
+function pressTodo(todo, want, held = false) {
+  let press = todoPresses.get(todo.id);
+  if (!press) todoPresses.set(todo.id, press = { todo, want: todo.state, held: false, sending: false });
+  press.want = want;
+  press.held = held;
+  sendTodo(press);
+  return press;
+}
+
+function undoTodos(list) {
+  for (const { id, was, press: made } of list) {
+    const press = todoPresses.get(id) ?? made;
+    if (press.want === was) continue;
+    todoPresses.set(id, press);
+    press.want = was;
+    press.held = false;
+    sendTodo(press);
+  }
+  if (todoBatch === list) todoBatch = [];
+  render();
+}
+
+const todoUndo = (message, list) => undoStack.push(message, {
+  duration: UNDO_WINDOW_MS, action: { label: t('undo'), run: () => undoTodos(list) },
+});
+
+function settleTodos() {
+  for (const press of todoPresses.values()) press.held = false;
+  todoBatch = [];
+  render();
+}
+
+function tickTodo(todo) {
+  const current = todoPresses.get(todo.id)?.want ?? todo.state;
+  if (current === 'done') { // a second press takes the tick off where it stands
+    todoBatch = todoBatch.filter((x) => x.id !== todo.id);
+    pressTodo(todo, 'open');
+    render();
+    return;
+  }
+  todoBatch = [...todoBatch, { id: todo.id, was: current, press: pressTodo(todo, 'done', true) }];
+  if (todoToast) undoStack.dismiss(todoToast, 'replaced');
+  todoToast = todoUndo(todoBatch.length > 1 ? fill('todoWillTellMany', { n: todoBatch.length }) : t('todoWillTell'), todoBatch);
+  clearTimeout(todoHoldTimer);
+  todoHoldTimer = setTimeout(settleTodos, TODO_HOLD_MS);
+  render();
+}
+
+function moveTodo(todo, state) {
+  const was = todoPresses.get(todo.id)?.want ?? todo.state;
+  todoOpenRow = '';
+  todoBatch = todoBatch.filter((x) => x.id !== todo.id);
+  const press = pressTodo(todo, state);
+  todoUndo(t(TODO_MOVED[state]), [{ id: todo.id, was, press }]);
+  render();
+}
+
+async function addTodo(project, input) {
+  const title = input.value.trim();
+  if (!title) return;
+  const epoch = sessionEpoch;
+  const cid = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  input.value = '';
+  todoAdds.set(cid, {
+    id: `new:${cid}`, project, title, state: 'open', date: null, rev: 0, by: 'owner', added_by: 'owner',
+    created_at: new Date().toISOString(), pending: true,
+  });
+  render();
+  let r = null;
+  try {
+    r = await api('/owner/todo/add', { project, title, cid });
+  } catch { /* told below */ }
+  if (epoch !== sessionEpoch) return;
+  todoAdds.delete(cid);
+  if (r?.status === 401) { handleUnauthorized(epoch); return; }
+  if (r?.status === 200 && r.data.todo) {
+    const items = ui.data?.todos?.items;
+    if (items && !items.some((item) => item.id === r.data.todo.id)) items.push(r.data.todo);
+    render();
+    load({ preservePages: true });
+    return;
+  }
+  // Give the words back unless the next one is already being typed.
+  if (!input.value) input.value = title;
+  showStatusError(tKnown(r?.data?.error) || t('todoFailed'));
+  render();
+}
+
+function todoRing() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const shape = (name, attrs) => {
+    const el = document.createElementNS(ns, name);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    return el;
+  };
+  const svg = shape('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true', focusable: 'false' });
+  svg.append(
+    shape('circle', { class: 'ds-check-ring__dash', cx: 12, cy: 12, r: 10.2 }),
+    shape('circle', { class: 'ds-check-ring__arc', cx: 12, cy: 12, r: 10.2, pathLength: 100 }),
+    shape('circle', { class: 'ds-check-ring__disc', cx: 12, cy: 12, r: 11.2 }),
+    shape('path', { class: 'ds-check-ring__tick', d: 'M7.6 12.4l3 3 5.9-6.2', pathLength: 20 }),
+  );
+  return h('span', { class: 'ds-check-ring', 'data-state': 'todo' }, svg);
+}
+
+async function copyTodo(todo, button) {
+  try {
+    await navigator.clipboard.writeText(todo.copy);
+    button.textContent = t('todoCopied');
+    setTimeout(() => { button.textContent = t('todoCopy'); }, 1500);
+  } catch {
+    showStatusError(t('manualCopy'));
+  }
+}
+
+function todoDetail(row) {
+  const todo = row.todo;
+  const act = (name, label, run, cls = 'todo-btn') => h('button', {
+    type: 'button', class: cls, 'data-todo-act': name, text: t(label), disabled: todo.pending,
+    onclick: (ev) => run(row.todo, ev.currentTarget),
+  });
+  const link = parseHttpsPreviewUrl(todo.link);
+  return [
+    todo.note && h('p', { class: 'todo-note', text: todo.note }),
+    todo.copy && h('p', { class: 'todo-quote', text: todo.copy }),
+    todo.state === 'done' && todo.proof && h('p', { class: 'todo-note muted', text: fill('todoProof', { proof: todo.proof }) }),
+    h('div', { class: 'todo-acts' },
+      todo.copy && act('copy', 'todoCopy', copyTodo, 'todo-btn primary'),
+      link && h('a', { class: 'todo-btn primary', href: link.href, target: '_blank', rel: 'noopener noreferrer', text: t('todoOpen') }),
+      todo.state === 'open' && act('park', 'todoPark', (item) => moveTodo(item, 'parked')),
+      todo.state === 'open' && act('drop', 'todoDrop', (item) => moveTodo(item, 'dropped')),
+      todo.state !== 'open' && act('back', 'todoBack', (item) => moveTodo(item, 'open')),
+      todo.card_title && h('span', { class: 'todo-src', text: fill('todoFrom', { title: todo.card_title }) })),
+  ].filter(Boolean);
+}
+
+function makeTodoRow(key) {
+  const ring = todoRing();
+  const ck = h('button', { type: 'button', class: 'todo-ck', role: 'checkbox' }, ring);
+  const titleText = h('span');
+  const mark = h('small', { class: 'todo-mark' });
+  const tx = h('button', { type: 'button', class: 'todo-tx' },
+    h('span', { class: 'todo-words' }, h('span', { class: 'todo-title' }, titleText), mark), svgIcon('i-chev'));
+  const detail = h('div', { class: 'todo-detail-in' });
+  const el = h('div', { class: 'todo-it' },
+    h('div', { class: 'todo-clip' }, h('div', { class: 'todo-row' }, ck, tx), h('div', { class: 'todo-detail' }, detail)));
+  const row = { el, ck, ring, tx, titleText, mark, detail, sig: '', todo: null };
+  ck.addEventListener('click', () => tickTodo(row.todo));
+  tx.addEventListener('click', () => {
+    todoOpenRow = todoOpenRow === key ? '' : key;
+    render();
+  });
+  return row;
+}
+
+function updateTodoRow(row, key, todo) {
+  row.todo = todo;
+  const done = todo.state === 'done';
+  const open = todoOpenRow === key;
+  row.el.dataset.todo = todo.id;
+  row.el.classList.toggle('done', done);
+  row.el.classList.toggle('open', open);
+  row.ring.dataset.state = done ? 'done' : 'todo';
+  row.ck.setAttribute('aria-checked', String(done));
+  row.ck.setAttribute('aria-label', todo.title);
+  row.ck.disabled = Boolean(todo.pending);
+  row.tx.setAttribute('aria-expanded', String(open));
+  row.titleText.textContent = todo.title;
+  const problem = todo.problem === 'no_agent' ? 'todoNoAgent' : todo.problem === 'not_delivered' ? 'todoNotDelivered' : null;
+  row.mark.textContent = problem ? t(problem) : done && todo.by === 'agent' ? t('todoByAgent') : '';
+  row.mark.classList.toggle('bad', Boolean(problem));
+  row.detail.inert = !open;
+  const sig = JSON.stringify([todo.state, todo.rev, todo.note, todo.copy, todo.link, todo.proof, todo.card_title, ui.lang]);
+  // What folds away keeps what it showed until it has.
+  if (open && sig !== row.sig) {
+    row.sig = sig;
+    row.detail.replaceChildren(...todoDetail(row));
+  }
+}
+
+// A row on its way out folds up, and the focus in it goes to the row that takes its place.
+function leaveTodoRow(el, list) {
+  if (el.contains(document.activeElement)) {
+    const rows = [...list.querySelectorAll(':scope > .todo-it:not(.gone)')];
+    const at = rows.indexOf(el);
+    const next = [...rows.slice(at + 1), ...rows.slice(0, at).reverse()][0]?.querySelector('.todo-ck')
+      ?? list.parentElement.querySelector('.todo-add input');
+    next?.focus({ preventScroll: true });
+  }
+  el.classList.add('gone');
+  el.inert = true;
+  setTimeout(() => el.remove(), prefersReducedMotion() ? 0 : 400);
+}
+
+function syncTodoList(list, rows, lines) {
+  const wanted = new Set(lines.map((line) => line.key));
+  for (const [key, row] of rows) {
+    if (wanted.has(key)) continue;
+    rows.delete(key);
+    if (row.todo) leaveTodoRow(row.el, list);
+    else row.el.remove();
+  }
+  const active = document.activeElement;
+  let next = list.firstElementChild;
+  for (const line of lines) {
+    let row = rows.get(line.key);
+    if (!row) {
+      row = line.todo ? makeTodoRow(line.key) : { el: h('div', { class: 'todo-when' }), todo: null };
+      rows.set(line.key, row);
+    }
+    if (line.todo) updateTodoRow(row, line.key, line.todo);
+    else row.el.textContent = line.label;
+    while (next?.classList.contains('gone')) next = next.nextElementSibling;
+    if (row.el === next) next = next.nextElementSibling;
+    else list.insertBefore(row.el, next);
+  }
+  if (active && active !== document.activeElement && list.contains(active)) active.focus({ preventScroll: true });
+}
+
+async function readTodoFold(project, state, more = false) {
+  const fold = todoFolds.get(`${project} ${state}`);
+  if (!fold || fold.loading) return;
+  const epoch = sessionEpoch;
+  Object.assign(fold, { loading: true, error: false, stale: false, count: ui.data?.todos?.counts?.[project]?.[state] ?? 0 });
+  try {
+    const query = new URLSearchParams({ project, state });
+    if (more && fold.next) query.set('cursor', fold.next);
+    const r = await api(`/owner/todos?${query}`);
+    if (epoch !== sessionEpoch) return;
+    if (r.status !== 200) throw new Error('refused');
+    fold.items = more ? [...fold.items, ...r.data.items.filter((x) => !fold.items.some((y) => y.id === x.id))] : r.data.items;
+    fold.next = r.data.next;
+  } catch {
+    if (epoch !== sessionEpoch) return;
+    fold.error = true;
+  }
+  fold.loading = false;
+  render();
+}
+
+function makeTodoFold(project, state, label) {
+  const title = h('span');
+  const count = h('span', { class: 'sec-count num' });
+  const bad = h('small', { class: 'todo-mark bad' });
+  const button = h('button', { type: 'button', class: 'fold-head', 'data-todo-fold': state }, title, count, bad, svgIcon('i-chev'));
+  const list = h('div', { class: 'todo-list' });
+  const say = h('p', { class: 'muted todo-say', role: 'status' });
+  const more = h('button', { type: 'button', class: 'ghost-btn todo-more' });
+  const body = h('div', {}, h('div', { class: 'todo-card' }, list), say, more);
+  const el = h('div', { class: 'todo-fold' }, h('div', { class: 'sec-head' }, button), body);
+  button.addEventListener('click', () => {
+    const key = `${project} ${state}`;
+    const fold = todoFolds.get(key) ?? { open: false, items: [], next: null };
+    todoFolds.set(key, fold);
+    fold.open = !fold.open;
+    if (fold.open) fold.stale = true;
+    fold.error = false;
+    render();
+  });
+  more.addEventListener('click', () => {
+    const fold = todoFolds.get(`${project} ${state}`);
+    readTodoFold(project, state, !fold.error);
+  });
+  return { el, state, label, title, count, bad, button, list, say, more, body, rows: new Map() };
+}
+
+function drawTodoFold(d, project, part) {
+  const fold = todoFolds.get(`${project} ${part.state}`);
+  const total = d.todos?.counts?.[project]?.[part.state] ?? 0;
+  // What was just pressed shows where it went before the board says so.
+  const items = new Map((fold?.items ?? []).map((item) => [item.id, item]));
+  for (const [id, press] of todoPresses) {
+    if (press.todo.project !== project) continue;
+    if (press.want === part.state && !press.held) items.set(id, { ...press.todo, state: press.want, by: items.get(id)?.by ?? 'owner' });
+    else items.delete(id);
+  }
+  const shown = fold?.open ? [...items.values()].filter((item) => item.state === part.state) : [];
+  part.el.hidden = !total && !shown.length;
+  part.title.textContent = t(part.label);
+  part.count.textContent = total ? String(total) : '';
+  // One that no agent could be told about says so without the fold being opened.
+  const stuck = d.todos?.items.find((item) => item.project === project && item.state === part.state && item.problem);
+  part.bad.textContent = stuck ? t(stuck.problem === 'no_agent' ? 'todoNoAgent' : 'todoNotDelivered') : '';
+  part.button.setAttribute('aria-expanded', String(Boolean(fold?.open)));
+  part.body.hidden = !fold?.open;
+  if (!fold?.open) return;
+  if (!part.el.hidden && !fold.loading && !fold.error && (fold.stale || fold.count !== total)) readTodoFold(project, part.state);
+  syncTodoList(part.list, part.rows, shown.map((item) => ({ key: `${part.state} ${item.id}`, todo: item })));
+  part.say.textContent = fold.error ? t('loadFailed') : fold.loading && !fold.items.length ? t('todoLoading') : '';
+  part.say.hidden = !part.say.textContent;
+  part.more.textContent = t(fold.error ? 'todoRetry' : 'todoMore');
+  part.more.hidden = !(fold.error || fold.next);
+}
+
+function makeTodoBox(scope) {
+  const title = h('span');
+  const count = h('span', { class: 'sec-count num' });
+  const head = h('div', { class: 'sec-head' }, h('h2', {}, title, count));
+  const list = h('div', { class: 'todo-list' });
+  const card = h('div', { class: 'todo-card' }, list);
+  let input = null;
+  if (scope !== ALL_PROJECT) {
+    input = h('input', { type: 'text', maxlength: 80, enterkeyhint: 'done', autocomplete: 'off' });
+    const form = h('form', { class: 'todo-add' }, h('span', { 'aria-hidden': 'true', text: '+' }), input);
+    form.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      addTodo(scope, input);
+    });
+    card.append(form);
+  }
+  const folds = scope === ALL_PROJECT ? [] : TODO_FOLDS.map(([state, label]) => makeTodoFold(scope, state, label));
+  const sec = h('section', { class: 'sec', 'data-section': 'todos' }, head, card, ...folds.map((part) => part.el));
+  return { sec, head, title, count, card, list, input, folds, rows: new Map(), empty: true };
+}
+
+// A project's page lists all that is open there; the focus stream only what is for today, project by project.
+// Returns null when there is nothing to draw.
+function todoSection(d) {
+  if (!d.todos) return null;
+  const scope = ui.project;
+  const isAll = scope === ALL_PROJECT;
+  const today = todoToday(d);
+  const open = openTodos(d);
+  let lines;
+  let shown;
+  if (isAll) {
+    lines = [];
+    shown = [];
+    for (const project of d.projects.filter((p) => !p.hidden)) {
+      const due = open.filter((item) => item.project === project.name && item.date && item.date <= today);
+      if (!due.length) continue;
+      shown.push(...due);
+      lines.push({ key: `project ${project.name}`, label: project.display_name || project.name },
+        ...due.map((item) => ({ key: item.id, todo: item })));
+    }
+    if (!shown.length) return null;
+  } else {
+    shown = open.filter((item) => item.project === scope);
+    lines = todoLines(shown, today);
+  }
+  let box = todoBoxes.get(scope);
+  if (!box) todoBoxes.set(scope, box = makeTodoBox(scope));
+  box.title.textContent = t('secTodos');
+  const waiting = shown.filter((item) => item.state === 'open').length;
+  box.count.textContent = waiting ? String(waiting) : '';
+  syncTodoList(box.list, box.rows, lines);
+  if (box.input) {
+    const hint = t(lines.length ? 'todoAddShort' : 'todoAdd');
+    box.input.placeholder = hint;
+    box.input.setAttribute('aria-label', t('todoAdd'));
+  }
+  for (const part of box.folds) drawTodoFold(d, scope, part);
+  box.head.hidden = !lines.length;
+  box.empty = !lines.length && box.folds.every((part) => part.el.hidden);
+  return box;
+}
+
 function syncBoardView(d, main) {
   if (!d.projects.length) {
     teardownBoardRegistry();
@@ -2454,6 +2924,8 @@ function syncBoardView(d, main) {
   mountCardSection('secYou', 'you', standaloneQs);
   mountCardSection('secLook', 'look');
   mountCardSection('secStopped', 'stopped');
+  const todos = todoSection(d);
+  if (todos) nextSections.push(todos.sec);
   mountCardSection('secDoing', 'doing');
   mountCardSection('secQueued', 'queued');
   mountCardSection('secWaiting', 'waiting');
@@ -2487,9 +2959,10 @@ function syncBoardView(d, main) {
   mountCardSection('secDoneToday', 'done-today');
   mountCardSection('secDoneBefore', 'done-before');
 
-  if (!nextSections.length) {
+  // A to-do section holding only its add line does not make a page with something on it.
+  if (nextSections.every((sec) => sec === todos?.sec && todos.empty)) {
     const gettingStarted = isAll && !d.cards.length && !d.questions.length && !ui.openTasks.length;
-    nextSections.push(gettingStarted ? firstSteps(visible) : h('div', { class: 'empty-box', text: t('noCards') }));
+    nextSections.unshift(gettingStarted ? firstSteps(visible) : h('div', { class: 'empty-box', text: t('noCards') }));
   }
   syncChildList(boardHost, nextSections);
 

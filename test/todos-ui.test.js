@@ -1,0 +1,171 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { findChrome, openCdp } from './chrome.js';
+import { startBoard, tempDir } from './helpers.js';
+
+const chrome = findChrome();
+const skip = !chrome ? 'Chrome not found' : false;
+const day = (ahead) => new Date(Date.now() + ahead * 86_400_000).toISOString().slice(0, 10);
+
+async function board(t) {
+  const b = await startBoard({ BOARD_TZ: 'UTC' });
+  t.after(() => b.close());
+  await b.project('web');
+  const token = await b.addAgent('bot', { label: 'Build Bot' });
+  const owner = await b.owner();
+  await b.act(token, 'write_card', { project: 'web', key: 'launch', base: null, title: 'Launch page', state: 'doing' });
+  const add = async (title, fields = {}) => {
+    const { status, data } = await b.act(token, 'add_todo', { project: 'web', title, ...fields });
+    assert.equal(status, 200, JSON.stringify(data));
+    return data.todo;
+  };
+  await add('Sign the form', { date: day(0), note: 'Both pages.', copy: 'Signed, thank you.', card: 'launch' });
+  await add('Book the room', { date: day(5), word: 'due' });
+  await add('Water the plants');
+  const server = async () => Object.fromEntries((await owner('GET', '/owner/state')).data.todos.items.map((i) => [i.title, i.state]));
+  return { b, owner, server };
+}
+
+async function page(t, b, { width = 1280, height = 900, mobile = false } = {}) {
+  const cdp = await openCdp(chrome, tempDir('todos-chrome'));
+  t.after(() => cdp.close());
+  const errors = [];
+  await cdp.send('Runtime.enable');
+  cdp.on('Runtime.exceptionThrown', (p) => errors.push(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text));
+  await cdp.send('Page.enable');
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
+  if (mobile) await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+  await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `window.__csp = []; document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(e.violatedDirective));`,
+  });
+  const link = await b.admin('POST', '/admin/login-links', {});
+  await cdp.send('Page.navigate', { url: link.data.url });
+  const until = async (expr) => {
+    for (let i = 0; i < 160; i += 1) {
+      if (await cdp.evalJs(`Boolean(${expr})`)) return;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.fail(`Timed out: ${expr}`);
+  };
+  await until(`document.querySelector('.focus-col [data-section="todos"] .todo-it')`);
+  const toProject = async () => {
+    await cdp.evalJs(`localStorage.setItem('wb-project', 'web')`);
+    await cdp.send('Page.reload');
+    await until(`document.querySelector('[data-section="todos"] .todo-add')`);
+  };
+  const enter = async () => {
+    const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', text: '\r', ...key });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key });
+  };
+  const clean = async () => assert.deepEqual([errors, await cdp.evalJs('window.__csp')], [[], []]);
+  return { ...cdp, until, toProject, enter, clean };
+}
+
+const row = (title) => `[...document.querySelectorAll('[data-section="todos"] .todo-it:not(.gone)')]
+  .find((el) => el.querySelector('.todo-title').textContent === ${JSON.stringify(title)})`;
+const titles = `[...document.querySelectorAll('[data-section="todos"] > .todo-card .todo-it:not(.gone) .todo-title')].map((el) => el.textContent)`;
+const groups = `[...document.querySelectorAll('[data-section="todos"] > .todo-card .todo-when')].map((el) => el.textContent)`;
+
+describe('To-dos on the page', () => {
+  test('the focus stream shows only what is for today; a project lists everything, ticks and undoes', { skip }, async (t) => {
+    const { b, server } = await board(t);
+    const { evalJs, until, toProject, clean } = await page(t, b);
+    assert.deepEqual(await evalJs(titles), ['Sign the form']);
+    assert.equal(await evalJs(`document.querySelectorAll('[data-section="todos"] .todo-add, [data-section="todos"] .todo-fold').length`), 0);
+
+    await toProject();
+    assert.deepEqual(await evalJs(titles), ['Sign the form', 'Book the room', 'Water the plants']);
+    const labels = await evalJs(groups);
+    assert.deepEqual([labels.length, labels[0], labels[2], labels[1].endsWith('due')], [3, 'Now', 'No date', true], labels.join(' | '));
+
+    await evalJs(`${row('Sign the form')}.querySelector('.todo-ck').click()`);
+    assert.equal(await evalJs(`${row('Sign the form')}.querySelector('.todo-ck').getAttribute('aria-checked')`), 'true');
+    await until(`document.querySelector('.ds-toast-stack__action')`);
+    await evalJs(`document.querySelector('.ds-toast-stack__action').click()`);
+    await until(`${row('Sign the form')}.querySelector('.todo-ck').getAttribute('aria-checked') === 'false'`);
+    for (let i = 0; i < 100 && (await server())['Sign the form'] !== 'open'; i += 1) await new Promise((r) => setTimeout(r, 50));
+    assert.equal((await server())['Sign the form'], 'open');
+
+    // Ticked and left alone, the row goes to the fold.
+    await evalJs(`${row('Sign the form')}.querySelector('.todo-ck').click()`);
+    await until(`!(${row('Sign the form')})`);
+    await until(`document.querySelector('[data-todo-fold="done"] .sec-count')?.textContent === '1'`);
+    await evalJs(`document.querySelector('[data-todo-fold="done"]').click()`);
+    await until(`document.querySelector('.todo-fold .todo-it.done')`);
+    assert.equal((await server())['Sign the form'], undefined, 'no longer among the open ones');
+    await clean();
+  });
+
+  test('a row opens, is set aside and put back; a new one is added with Enter', { skip }, async (t) => {
+    const { b, server } = await board(t);
+    const { evalJs, until, toProject, enter, send, clean } = await page(t, b);
+    await toProject();
+    await evalJs(`${row('Sign the form')}.querySelector('.todo-tx').click()`);
+    assert.deepEqual(await evalJs(`(() => {
+      const el = ${row('Sign the form')};
+      return [el.querySelector('.todo-tx').getAttribute('aria-expanded'), el.querySelector('.todo-note').textContent,
+        el.querySelector('.todo-quote').textContent, el.querySelector('.todo-src').textContent,
+        [...el.querySelectorAll('[data-todo-act]')].map((x) => x.dataset.todoAct)];
+    })()`), ['true', 'Both pages.', 'Signed, thank you.', 'From: Launch page', ['copy', 'park', 'drop']]);
+
+    await evalJs(`${row('Sign the form')}.querySelector('[data-todo-act="park"]').click()`);
+    await until(`document.querySelector('[data-todo-fold="parked"] .sec-count')?.textContent === '1'`);
+    await evalJs(`document.querySelector('[data-todo-fold="parked"]').click()`);
+    await until(`document.querySelector('.todo-fold .todo-it')`);
+    await evalJs(`document.querySelector('.todo-fold .todo-it .todo-tx').click()`);
+    await evalJs(`document.querySelector('.todo-fold .todo-it [data-todo-act="back"]').click()`);
+    await until(`${titles}.includes('Sign the form')`);
+
+    await evalJs(`document.querySelector('.todo-add input').focus()`);
+    await send('Input.insertText', { text: 'Call the venue' });
+    await enter();
+    await until(`${titles}.includes('Call the venue')`);
+    assert.deepEqual(await evalJs(`[document.activeElement === document.querySelector('.todo-add input'), document.activeElement.value]`), [true, '']);
+    for (let i = 0; i < 100 && (await server())['Call the venue'] !== 'open'; i += 1) await new Promise((r) => setTimeout(r, 50));
+    assert.equal((await server())['Call the venue'], 'open');
+    await clean();
+  });
+
+  test('on a phone nothing runs off the side and the targets are large enough', { skip }, async (t) => {
+    const { b } = await board(t);
+    const { evalJs, toProject, clean } = await page(t, b, { width: 390, height: 844, mobile: true });
+    await toProject();
+    await evalJs(`${row('Sign the form')}.querySelector('.todo-tx').click()`);
+    const size = await evalJs(`(async () => {
+      await new Promise((r) => setTimeout(r, 600));
+      const box = (el) => el.getBoundingClientRect();
+      return {
+        over: document.documentElement.scrollWidth - innerWidth,
+        small: [...document.querySelectorAll('.todo-ck, .todo-tx, .todo-it.open .todo-btn')]
+          .filter((el) => box(el).height < 43.5 || box(el).width < 43.5).map((el) => el.className),
+      };
+    })()`);
+    assert.deepEqual(size, { over: 0, small: [] });
+    await clean();
+  });
+
+  test('the demo shows to-dos and takes a tick', { skip }, async (t) => {
+    const b = await startBoard();
+    t.after(() => b.close());
+    const cdp = await openCdp(chrome, tempDir('todos-chrome'));
+    t.after(() => cdp.close());
+    const errors = [];
+    await cdp.send('Runtime.enable');
+    cdp.on('Runtime.exceptionThrown', (p) => errors.push(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text));
+    await cdp.send('Page.enable');
+    await cdp.send('Page.navigate', { url: `${b.base}/demo` });
+    const until = async (expr) => {
+      for (let i = 0; i < 160; i += 1) {
+        if (await cdp.evalJs(`Boolean(${expr})`)) return;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.fail(`Timed out: ${expr}`);
+    };
+    await until(`document.querySelector('[data-section="todos"] .todo-it')`);
+    const first = await cdp.evalJs(`document.querySelector('[data-section="todos"] .todo-it').dataset.todo`);
+    await cdp.evalJs(`document.querySelector('[data-section="todos"] .todo-ck').click()`);
+    await until(`!document.querySelector('[data-section="todos"] .todo-it[data-todo="${first}"]')`);
+    assert.deepEqual(errors, []);
+  });
+});
