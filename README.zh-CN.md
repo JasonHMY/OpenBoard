@@ -103,6 +103,14 @@ git clone https://github.com/<owner>/OpenBoard.git && cd OpenBoard
 
 可选开机自启：`./bin/board service install`（macOS `launchd` / Linux `systemd --user`）与 `./bin/board service uninstall`。
 
+### 从改名前的 Docker 版升级
+
+不要卸载，也不要运行 `docker compose down -v`，两者都可能删掉数据。若 `detect --json` 报告 `legacy_install: true`，请先暂停安装。它只检查本地文件和服务，只有旧数据卷时，安装阶段仍可能发出提示。
+
+1. 记下原 Compose 项目名和数据库实际挂载的卷名，暂停写入并停用旧中继。备份 PostgreSQL、旧源码目录、私有的 `.env` 和整个助手配置目录，保留令牌及安装清单。用临时卷验证备份能恢复。
+2. 保留旧目录和旧卷，在隔离机器上用相同大版本的 PostgreSQL 和恢复出的副本演练。沿用原凭据，明确把 `COMPOSE_PROJECT_NAME` 和 `BOARD_DB_VOLUME` 设为目标项目名和恢复出的卷名，让 `BOARD_HOME` 指向助手配置副本。检查清单和服务中的路径。不要让两个服务同时使用正在运行的数据库卷。
+3. 用 `docker compose config --volumes` 查看声明的卷，再检查实际挂载、原有卡片、`board agent list` 和各助手的 `whoami`。有缺失就停止切换。在恢复写入前需要回退时，停止新服务并保留卷，用原目录、原配置、旧数据和中继重新启动。
+
 ### 方案 B：Docker + PostgreSQL 模式（推荐用于服务器与团队）
 
 需要 Docker 与 Compose v2（纯拉取模式下宿主机 Node 24 可选）：

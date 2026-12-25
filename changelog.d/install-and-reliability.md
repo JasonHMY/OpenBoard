@@ -3,3 +3,4 @@
 - Fixed: Older decisions remain visible behind a large backlog of waiting cards.
 - Fixed: Incomplete local log reads no longer overwrite previously collected model speed totals.
 - Fixed: Restricted agents can finish installation without being granted additional actions.
+- Fixed: Setup warns about pre-rename installations without suggesting uninstall as an upgrade step.

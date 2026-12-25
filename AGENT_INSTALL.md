@@ -38,7 +38,7 @@ cd OpenBoard
 ./bin/board detect --json
 ```
 
-- `detect --json` is strictly read-only (creates zero files/directories) and works with or without Node 24. Note `recommended_mode` (`local` or `docker`), `local_sqlite_supported`, `recommended_preset` (see step 3), and `host_relay_supported`.
+- `detect --json` is strictly read-only (creates zero files/directories) and works with or without Node 24. If `legacy_install` is true, stop and follow the pre-rename migration notes in README.md. Note `recommended_mode` (`local` or `docker`), `local_sqlite_supported`, `recommended_preset` (see step 3), and `host_relay_supported`.
 
 ## 2. Start the board and get the owner's login link
 

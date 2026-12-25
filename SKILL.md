@@ -20,7 +20,7 @@ Follow these steps in order from the repository root. Stop and report the exact 
 ./bin/board detect --json
 ```
 
-- `detect --json` creates zero files and works with or without Node 24. Note `local_sqlite_supported`, `recommended_mode` (`local` or `docker`), `docker`, `compose`, `node24`, `clients`, and `recommended_preset`.
+- `detect --json` creates zero files and works with or without Node 24. If `legacy_install` is true, stop and follow the pre-rename migration notes in README.md. Note `local_sqlite_supported`, `recommended_mode` (`local` or `docker`), `docker`, `compose`, `node24`, `clients`, and `recommended_preset`.
 
 ## Step 2: Start the board and hand over the owner login link
 

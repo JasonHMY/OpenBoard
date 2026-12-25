@@ -183,7 +183,7 @@ cmd_setup() {
   fi
   legacy=$(legacy_install_check) || legacy_rc=$?
   if ((legacy_rc == 0)); then
-    die "found a pre-rename $legacy_project install ($legacy). Migrate or uninstall it before running OpenBoard setup so existing data and agents are not orphaned."
+    die "found a pre-rename $legacy_project install ($legacy). Do not uninstall. Back up the database and settings first. See README for migration."
   elif ((legacy_rc == 2)); then
     die "cannot verify whether a pre-rename $legacy_project install exists ($legacy). Start Docker and rerun ./bin/board setup."
   fi
@@ -305,7 +305,10 @@ cmd_detect() {
   elif ((has_docker_cfg == 1)); then
     detected_mode=docker
   fi
-  if [[ $detected_mode == docker ]]; then
+  local legacy_install=false board_home=$detect_home
+  if legacy_install_check --local >/dev/null; then
+    legacy_install=true
+  elif [[ $detected_mode == docker ]]; then
     if has_compose_file; then recommended_mode=docker; else recommended_mode=none; fi
   elif [[ $detected_mode == local ]]; then
     recommended_mode=local
@@ -363,6 +366,7 @@ cmd_detect() {
     printf '  "node24": %s,\n' "$has_node24"
     printf '  "node_version": %s,\n' "$node_ver_json"
     printf '  "local_sqlite_supported": %s,\n' "$has_local_sqlite"
+    printf '  "legacy_install": %s,\n' "$legacy_install"
     printf '  "detected_mode": %s,\n' "$(json_str "$detected_mode")"
     printf '  "recommended_mode": %s,\n' "$(json_str "$recommended_mode")"
     printf '  "host_relay_supported": %s,\n' "$has_node24"
@@ -378,6 +382,7 @@ cmd_detect() {
   say "compose: $has_compose"
   say "node24: $has_node24${node_ver:+ ($node_ver)}"
   say "local sqlite: $has_local_sqlite"
+  if [[ $legacy_install == true ]]; then say 'Pre-rename installation found. Do not uninstall. See README for migration.'; fi
   say "detected mode: $detected_mode"
   say "recommended mode: $recommended_mode"
   say "host push relay: $(if [[ $has_node24 == true ]]; then printf available; else printf 'needs host Node 24 (pull works via Docker)'; fi)"
@@ -398,7 +403,7 @@ cmd_up() {
   local legacy='' legacy_rc=0
   legacy=$(legacy_install_check --local) || legacy_rc=$?
   if ((legacy_rc == 0)); then
-    die "found a pre-rename $legacy_project install ($legacy). Migrate or uninstall it before running OpenBoard local mode so existing data and agents are not orphaned."
+    die "found a pre-rename $legacy_project install ($legacy). Do not uninstall. Back up the database and settings first. See README for migration."
   fi
   run_cli_host up "$@"
 }
@@ -412,7 +417,7 @@ cmd_doctor_env() {
   if has_local_mode; then
     legacy=$(legacy_install_check --local) || legacy_rc=$?
     if ((legacy_rc == 0)); then
-      say "FAIL  pre-rename $legacy_project install detected ($legacy); migrate or uninstall it before switching to OpenBoard"
+      say "FAIL  pre-rename $legacy_project install detected ($legacy); do not uninstall. Back up the database and settings first. See README for migration."
       bad=1
     fi
     if have_node24_sqlite; then
@@ -438,7 +443,7 @@ cmd_doctor_env() {
   fi
   legacy=$(legacy_install_check) || legacy_rc=$?
   if ((legacy_rc == 0)); then
-    say "FAIL  pre-rename $legacy_project install detected ($legacy); migrate or uninstall it before switching to OpenBoard"
+    say "FAIL  pre-rename $legacy_project install detected ($legacy); do not uninstall. Back up the database and settings first. See README for migration."
     bad=1
   elif ((legacy_rc == 2)); then
     say "FAIL  cannot verify whether a pre-rename $legacy_project install exists ($legacy)"

@@ -103,6 +103,14 @@ When finished, stop the local server with `./bin/board down`.
 
 Optional auto-start on login: `./bin/board service install` (macOS `launchd` / Linux `systemd --user`) and `./bin/board service uninstall`.
 
+### Upgrading a pre-rename Docker installation
+
+Do not uninstall or run `docker compose down -v`. Either can delete your data. If `detect --json` reports `legacy_install: true`, stop here. Detection checks local files and services only. A volume alone can still trigger a warning at setup.
+
+1. Record the running Compose project and the database volume actually mounted. Stop writes and the old relay. Back up PostgreSQL, the old checkout, its private `.env` and the entire agent configuration directory, including tokens and manifests. Verify the backup restores on a disposable volume.
+2. Keep the old checkout and volume intact. Rehearse on an isolated host with a restored copy and the same PostgreSQL major version. Keep the original credentials, set `COMPOSE_PROJECT_NAME` and `BOARD_DB_VOLUME` explicitly to the intended project and restored volume, and point `BOARD_HOME` to the copied agent directory. Check paths in manifests and service definitions. Do not start a second server on a live volume.
+3. Check the declared volumes with `docker compose config --volumes`, then verify the actual database mount, existing cards, `board agent list` and each agent's `whoami` before switching traffic. Stop if anything is missing. To roll back before accepting writes, stop the new stack without removing volumes and restart the old checkout with its original settings, data and relay.
+
 ### Option B: Docker + PostgreSQL Mode (for servers and teams)
 
 Requires Docker with Compose v2 (host Node 24 is optional for pull-only mode):

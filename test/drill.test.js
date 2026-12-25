@@ -341,7 +341,11 @@ describe('uninstall keeps what was there before setup', () => {
     fs.mkdirSync(path.join(oldHome, 'agents'), { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(oldHome, 'install.env'), 'ENV_CREATED=no\n', { mode: 0o600 });
     fs.writeFileSync(path.join(legacyDir.checkout, '.env'), 'BOARD_PORT=18125\n', { mode: 0o600 });
-    assert.equal(legacyDir.run(['setup']).status, 2);
+    const blockedSetup = legacyDir.run(['setup']);
+    assert.equal(blockedSetup.status, 2);
+    const detection = JSON.parse(legacyDir.run(['detect', '--json']).stdout);
+    assert.deepEqual([detection.legacy_install, detection.recommended_mode, /do not uninstall.*README/i.test(blockedSetup.stderr)],
+      [true, 'none', true]);
     assert.equal(legacyDir.run(['doctor']).status, 1);
     const blockedUn = legacyDir.run(['uninstall', '--force']);
     assert.equal(blockedUn.status, 2, blockedUn.stdout + blockedUn.stderr);
