@@ -202,10 +202,10 @@ test('390px touch menu, live selections, keyed rows and rich card state under st
     .every(e => parseFloat(getComputedStyle(e).fontSize) >= 16)`), true);
   assert.deepEqual(await evalJs(`(() => {
     click('#top-more');
-    return [first('#cmdk-top').offsetWidth, first('#top-more').getAttribute('aria-expanded'),
+    return [first('#cmdk-top').offsetWidth >= 44, first('#top-more').getAttribute('aria-expanded'),
       [...document.querySelectorAll('#top-more,#top-more-menu button,.mtab,.mview')].every(e => e.offsetWidth >= 44 && e.offsetHeight >= 44),
       document.documentElement.scrollWidth <= 390];
-  })()`), [0, 'true', true, true]);
+  })()`), [true, 'true', true, true]);
   await evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}))`);
   assert.equal(await evalJs(`first('#top-more-menu').hidden`), true);
   await evalJs(`click('#top-more'); click('#main')`);

@@ -572,7 +572,7 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
         inertAfterClose: outer.inert,
         settledHeight: outer.style.height,
       };
-      const secFlow = document.querySelector('.sec-count number-flow');
+      const secFlow = document.querySelector('.nav-row number-flow');
       const glideEl = document.getElementById('side-glide');
       return {
         initialInert,

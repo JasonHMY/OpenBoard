@@ -308,6 +308,7 @@ function entryLines(s, id, publicUrl, channel = 'pull') {
     `- \`${cli} card read <project> <key>\` reads one card.`,
     `- \`${cli} search "<words>" [--project <project>]\` finds older cards by their words, finished ones included.`,
     `- \`${cli} card write <project> <key> --base <write_base|new> [--title ..] [--state todo|doing|queued|waiting|you|stopped|done] [--body ..] [--ask ..] [--suggest ..] [--option ..] [--step ..] [--due ..] [--look] [--preview-url ..]\` writes it. Pass the write_base you read; \`new\` creates. A "stale-base" refusal means: read again, merge, retry.`,
+    '- When a card body gains progress, add it at the end as a new line that starts with the time, `HH:MM` or `MM-DD HH:MM`. The page then opens on the latest entry and folds the earlier ones.',
     `- \`${cli} ask <project> "<question>" [--card <key>] [--option <answer>]\` asks the owner.`,
     `- \`${cli} todo add <project> "<title>" [--note ..] [--copy ..|--link ..] [--date YYYY-MM-DD] [--card <key>]\` lists something only the owner can do in person and no agent waits for (not a decision; not work you can do). \`todo list <project>\` reads them; \`todo done <project> <id> --proof ..\` ticks one you can show is done.`,
     `- \`${cli} replies\` fetches owner replies; after handling one, \`${cli} ack <reply_id>\`.`,

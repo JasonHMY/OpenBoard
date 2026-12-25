@@ -1,0 +1,4 @@
+- Changed: To-do on the focus page lists the next two weeks by day, each with its project at the end; later and undated ones fold into one row.
+- Changed: A project's To-do list with six or more opens on its next two days.
+- Changed: Waiting is sorted by due date, overdue first.
+- Changed: On the focus page, work finished earlier shows one row per project until you open it.

@@ -84,6 +84,7 @@ For example, replace the id and project path for Cursor:
 ```
 
 - Confirm `card write` exits `0` with `"status": "adopted"`, and `card read` exits `0` returning the saved card (`"title": "OpenBoard setup verified"`).
+- When you add progress to a card later, put it at the end of the body as a new line that starts with the time, `HH:MM` or `MM-DD HH:MM`. The page then opens on the latest entry and folds the earlier ones.
 
 ## Step 5: Optional host push wakeup (requires host Node 24)
 

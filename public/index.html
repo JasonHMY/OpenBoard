@@ -63,6 +63,9 @@
       </symbol>
       <!-- Lucide icons (ISC), see THIRD_PARTY_NOTICES.md. "p-*" are the selectable project icons. -->
       <symbol id="i-focus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></symbol>
+      <symbol id="i-list" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
       <symbol id="i-inbox" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11"/></symbol>
       <symbol id="i-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></symbol>
       <symbol id="i-manage" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/></symbol>
@@ -129,7 +132,7 @@
           </div>
           <h1 class="view-title" id="view-title">OpenBoard</h1>
           <div class="top-actions">
-            <button id="cmdk-top" type="button" class="util-btn" data-ds-instant hidden></button>
+            <button id="cmdk-top" type="button" class="icon-btn" data-ds-instant hidden><svg class="nav-i" aria-hidden="true"><use href="#i-search"/></svg></button>
             <button id="top-more" class="icon-btn" type="button" aria-haspopup="menu"
               aria-expanded="false" aria-controls="top-more-menu">&#x22ef;</button>
             <div id="top-more-menu" role="menu" aria-labelledby="top-more" hidden>
@@ -143,10 +146,17 @@
           </div>
         </div>
         <div class="mobile-nav" id="mobile-nav" hidden>
-          <div class="mtabs" id="mobile-projects" role="tablist"></div>
+          <div class="mtabs-row">
+            <div class="mtabs" id="mobile-projects" role="tablist"></div>
+            <button id="all-projects" type="button" class="icon-btn" aria-haspopup="dialog" data-ds-instant><svg class="nav-i" aria-hidden="true"><use href="#i-list"/></svg></button>
+          </div>
           <div class="mviews" id="mobile-views"></div>
         </div>
-        <div id="update-banner" role="status" hidden>
+        <div id="load-error" class="top-note" role="status" hidden>
+          <span></span>
+          <button type="button" class="ghost-btn" id="load-again"></button>
+        </div>
+        <div id="update-banner" class="top-note" role="status" hidden>
           <span id="update-message"></span>
           <button type="button" class="ghost-btn" id="refresh-now"></button>
         </div>
@@ -156,6 +166,7 @@
   </div>
 
   <div id="side-menu" class="side-menu" popover>
+    <button id="find-side" type="button" class="menu-row" data-ds-instant><span></span><span class="nav-n" aria-hidden="true"></span></button>
     <button id="agents-side" type="button" class="menu-row" data-ds-instant><span></span><span class="nav-n"></span></button>
     <button id="activity-side" type="button" class="menu-row" data-ds-instant><span></span></button>
     <button id="speed-side" type="button" class="menu-row" data-ds-instant><span></span></button>
@@ -189,6 +200,18 @@
       <button id="invite-copy" type="button" class="pri-btn"></button>
     </div>
     <p id="invite-error" role="alert" class="form-err"></p>
+  </dialog>
+
+  <dialog id="batch-dialog" class="modal" aria-labelledby="batch-title">
+    <form id="batch-form">
+      <div class="modal-head">
+        <h2 id="batch-title"></h2>
+        <button id="batch-close" type="button" class="util-btn" data-ds-instant></button>
+      </div>
+      <label class="batch-item batch-every"><input id="batch-all" type="checkbox"><span></span></label>
+      <div id="batch-list"></div>
+      <button id="batch-send" type="submit" class="pri-btn"></button>
+    </form>
   </dialog>
 
   <dialog id="projects-dialog" class="modal" aria-labelledby="projects-dialog-title">
@@ -246,6 +269,15 @@
       <button id="cmdk-close" type="button" class="util-btn" data-ds-instant></button>
     </div>
     <div id="cmdk-list" class="ds-cmd__list cmdk-list" role="listbox"></div>
+  </dialog>
+
+  <dialog id="projects-sheet" class="ds-sheet" data-ds-stage="false" aria-labelledby="projects-sheet-title">
+    <span class="ds-sheet__grabber" aria-hidden="true"></span>
+    <div class="ds-sheet__bar" data-ds-sheet-handle>
+      <h2 id="projects-sheet-title" class="ds-sheet__title"></h2>
+      <button id="projects-sheet-close" type="button" class="icon-btn" data-ds-instant><svg class="nav-i" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </div>
+    <nav id="projects-sheet-list" class="nav-list" aria-labelledby="projects-sheet-title"></nav>
   </dialog>
 
   <dialog id="shortcuts-dialog" class="modal" aria-labelledby="shortcuts-title">

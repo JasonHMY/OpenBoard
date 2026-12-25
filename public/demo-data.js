@@ -115,12 +115,12 @@ function mapTask(t, agentsById) {
 
 function buildInitialAudit() {
   const actions = [
-    ['agent:claude-code', 'write_card', 'api-server', 'oauth-rollout', { state: 'you', version: 4 }],
-    ['agent:codex-worker', 'write_card', 'web-app', 'release-report', { state: 'done', look: true, version: 3 }],
-    ['agent:cursor-ops', 'write_card', 'infra-ops', 'canary-check', { state: 'stopped', version: 2 }],
-    ['agent:claude-code', 'write_card', 'api-server', 'queue-retries', { state: 'doing', version: 5 }],
+    ['agent:claude-code', 'card.write', 'api-server', 'oauth-rollout', { state: 'you', version: 4 }],
+    ['agent:codex-worker', 'card.write', 'web-app', 'release-report', { state: 'done', look: true, version: 3 }],
+    ['agent:cursor-ops', 'card.write', 'infra-ops', 'canary-check', { state: 'stopped', version: 2 }],
+    ['agent:claude-code', 'card.write', 'api-server', 'queue-retries', { state: 'doing', version: 5 }],
     ['owner', 'reply.send', 'web-app', 'dark-contrast', { option: 'Ship v2 tokens' }],
-    ['agent:codex-worker', 'ack_replies', 'web-app', 'dark-contrast', { receipt: 'delivered' }],
+    ['agent:codex-worker', 'reply.ack', 'web-app', 'dark-contrast', { receipt: 'delivered' }],
   ];
   const entries = [];
   for (let i = 0; i < 105; i += 1) {
@@ -159,6 +159,12 @@ function buildDemoTodos(tz) {
     todo(3, 'web-app', 'Renew the preview domain', {
       date: day(3), word: 'due', link: 'https://example.com/domains', added_by: 'codex-worker',
     }),
+    todo(8, 'mobile-app', 'Accept the updated store agreement', { date: day(1), note: 'The store only lets the account holder accept it.' }),
+    todo(9, 'web-app', 'Record a ten second clip of the new board', { date: day(1), added_by: 'codex-worker' }),
+    todo(10, 'docs-site', 'Read the getting started page once as a newcomer', { date: day(6), word: 'review', added_by: 'codex-worker' }),
+    todo(11, 'web-app', 'Try the checkout page on an old phone', { date: day(9), added_by: 'codex-worker' }),
+    todo(12, 'web-app', 'Choose the cover picture for the launch post', { date: day(12), by: 'owner', added_by: 'owner' }),
+    todo(13, 'web-app', 'Renew the design font license', { date: day(33), word: 'due', added_by: 'codex-worker' }),
     todo(4, 'web-app', 'Pick a name for the dark theme', { by: 'owner', added_by: 'owner' }),
     todo(5, 'cli-tools', 'Try the installer on a clean machine', { by: 'owner', added_by: 'owner' }),
     todo(6, 'web-app', 'Draft the changelog headline', { state: 'parked', by: 'owner' }),
@@ -166,6 +172,15 @@ function buildDemoTodos(tz) {
       state: 'done', proof: 'The preview build finished', rev: 2, added_by: 'codex-worker',
     }),
   ];
+}
+
+// A card with only what is said about it; everything else is empty.
+function demoCard(project, key, title, state, holder, minutesAgo, fields = {}) {
+  return {
+    project, key, title, state, holder, version: 2, body: '', ask: null, suggest: null, options: null, steps: null,
+    due_at: null, look: false, seen_at: null, answered_at: null, last_answer: null, preview_url: null,
+    updated_at: isoOffset(minutesAgo), updated_by: `agent:${holder}`, ...fields,
+  };
 }
 
 function buildInitialState() {
@@ -178,6 +193,8 @@ function buildInitialState() {
       { name: 'api-server', display_name: 'API Server', sort_order: 10, in_others: false, hidden: false, icon: 'server', created_at: isoOffset(4200) },
       { name: 'web-app', display_name: 'Web App', sort_order: 20, in_others: false, hidden: false, icon: 'globe', created_at: isoOffset(4100) },
       { name: 'cli-tools', display_name: 'CLI Tools', sort_order: 30, in_others: false, hidden: false, icon: 'terminal', created_at: isoOffset(3900) },
+      { name: 'docs-site', display_name: 'Docs Site', sort_order: 32, in_others: false, hidden: false, icon: 'book-open', created_at: isoOffset(3880) },
+      { name: 'mobile-app', display_name: 'Mobile App', sort_order: 34, in_others: false, hidden: false, icon: 'smartphone', created_at: isoOffset(3860) },
       { name: 'infra-ops', display_name: 'Infra Ops', sort_order: 40, in_others: true, hidden: false, icon: 'cloud', created_at: isoOffset(3800) },
     ],
     agents: [
@@ -195,7 +212,7 @@ function buildInitialState() {
         label: 'Codex',
         kind: 'codex',
         channel: 'pull',
-        permissions: { v: 1, projects: ['api-server', 'web-app', 'cli-tools'], actions: '*' },
+        permissions: { v: 1, projects: ['api-server', 'web-app', 'cli-tools', 'docs-site', 'mobile-app'], actions: '*' },
         last_seen_at: isoOffset(2),
         revoked_at: null,
       },
@@ -250,7 +267,7 @@ function buildInitialState() {
           '- Confirmed instant rollback switch under 15 seconds in staging',
         ].join('\n'),
         ask: 'Switch production signing keys at 14:00 today or hold for Monday morning?',
-        suggest: 'Approve 14:00 window (low traffic, instant rollback ready)',
+        suggest: 'Approve 14:00 window',
         options: ['Approve 14:00 window', 'Hold for Monday'],
         steps: null,
         due_at: isoOffset(-45),
@@ -276,7 +293,7 @@ function buildInitialState() {
           '- Publish v0.2.0 now | Ship directly to npm latest today | + Immediate access to new features | - Rollback requires a patch release | Impact: All new installs pick up v0.2.0 immediately',
         ].join('\n'),
         ask: 'Publish openboard-ai v0.2.0 now or keep as release candidate?',
-        suggest: 'Tag v0.2.0-rc.1 first for 24h smoke testing',
+        suggest: 'Tag v0.2.0-rc.1',
         options: ['Tag v0.2.0-rc.1', 'Publish v0.2.0 now'],
         steps: null,
         due_at: isoOffset(-120),
@@ -467,6 +484,25 @@ function buildInitialState() {
         updated_at: isoOffset(260),
         updated_by: 'agent:codex-worker',
       },
+      demoCard('mobile-app', 'push-wording', 'Choose the wording of the first notification', 'you', 'codex-worker', 21, {
+        body: 'Both versions fit on one line on the smallest phone.',
+        ask: 'Which wording should the first notification use?',
+        suggest: 'Your build is ready',
+        options: ['Your build is ready', 'Tap to see your build'],
+      }),
+      demoCard('infra-ops', 'cert-renewal', 'Certificate renewal at the provider', 'waiting', 'claude-code', 95, {
+        body: 'The provider renews it on the date below. The probe checks it an hour later.', due_at: isoOffset(-2880),
+      }),
+      demoCard('docs-site', 'reader-feedback', 'Feedback from the first three readers', 'waiting', 'codex-worker', 110, {
+        body: 'The draft went out. Two of three have answered.', due_at: isoOffset(-7200),
+      }),
+      demoCard('docs-site', 'search-index', 'Rebuild the search index with the new headings', 'done', 'codex-worker', 80),
+      demoCard('web-app', 'focus-order', 'Keep the keyboard order in the settings dialog', 'done', 'codex-worker', 100),
+      demoCard('web-app', 'image-sizes', 'Serve pictures in three sizes', 'done', 'codex-worker', 1500),
+      demoCard('web-app', 'form-errors', 'Say next to the field what is wrong with it', 'done', 'codex-worker', 1620),
+      demoCard('mobile-app', 'offline-start', 'Open the last board without a connection', 'done', 'codex-worker', 1700),
+      demoCard('api-server', 'slow-query', 'Add the missing index behind the slow list', 'done', 'claude-code', 2900),
+      demoCard('api-server', 'audit-export', 'Export the activity list as a file', 'done', 'claude-code', 3000),
     ],
     questions: [
       {
@@ -480,7 +516,7 @@ function buildInitialState() {
         project: 'api-server',
         key: 'oauth-rollout',
         body: 'Switch production signing keys at 14:00 today or hold for Monday morning?',
-        suggest: 'Approve 14:00 window (low traffic, instant rollback ready)',
+        suggest: 'Approve 14:00 window',
         options: ['Approve 14:00 window', 'Hold for Monday'],
         created_at: isoOffset(6),
       },
@@ -495,9 +531,24 @@ function buildInitialState() {
         project: 'web-app',
         key: 'release-window',
         body: 'Publish openboard-ai v0.2.0 now or keep as release candidate?',
-        suggest: 'Tag v0.2.0-rc.1 first for 24h smoke testing',
+        suggest: 'Tag v0.2.0-rc.1',
         options: ['Tag v0.2.0-rc.1', 'Publish v0.2.0 now'],
         created_at: isoOffset(12),
+      },
+      {
+        id: 503,
+        id_str: '503',
+        source: 'card_you',
+        card_id: 3,
+        card_id_str: '3',
+        agent_id: 'codex-worker',
+        agent_label: 'Codex',
+        project: 'mobile-app',
+        key: 'push-wording',
+        body: 'Which wording should the first notification use?',
+        suggest: 'Your build is ready',
+        options: ['Your build is ready', 'Tap to see your build'],
+        created_at: isoOffset(21),
       },
     ],
     answered: [

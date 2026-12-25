@@ -1,8 +1,8 @@
 import {
-  asyncPill, autoHeight, drawer, flip, glide, morphTray, numberFlow, toastStack,
+  asyncPill, autoHeight, closeSheet, drawer, flip, glide, morphTray, numberFlow, openSheet, toastStack,
 } from './design-system/ds.js';
 import { createDemoStore } from './demo-data.js';
-import { BODY_PATTERNS, BODY_TAG_CLASS, STRINGS } from './i18n.js';
+import { BODY_PATTERNS, BODY_TAG_CLASS, dayIn, formatWhen, STRINGS } from './i18n.js';
 import { createRichBodyRenderer, escHtml, hydrateInteractiveBlocks, hydrateMeters, splitLinks } from './wb-body.js';
 
 // OpenBoard owner page. Untrusted card/question text is rendered via DOM textContent
@@ -20,6 +20,7 @@ const CSP_NONCE = document.querySelector('meta[name="csp-nonce"]')?.getAttribute
 let demoStore = IS_DEMO ? createDemoStore() : null;
 
 // Sections that ask nothing of the owner fold away, and this browser remembers which. Older finished cards start folded.
+const CARD_WORDS = new Set(['you', 'todo', 'doing', 'queued', 'waiting', 'stopped', 'done']);
 const FOLDABLE = ['doing', 'queued', 'waiting', 'todo', 'done-hour', 'done-today', 'done-before'];
 const sectionOpen = (section) => ui.folds[section] ?? !['done-today', 'done-before'].includes(section);
 
@@ -182,7 +183,7 @@ function showStatusError(msg, opts) {
 
 // Keyed NumberFlow helper preserving inner <number-flow> across updates and locale switches.
 const flowRegistry = new WeakMap();
-function setFlowCount(host, value) {
+function setFlowCount(host, value, still = false) {
   const num = Number(value) || 0;
   // Static exports cannot authorize NumberFlow's shadow stylesheet.
   if (!CSP_NONCE) {
@@ -191,30 +192,28 @@ function setFlowCount(host, value) {
   }
   const locales = currentLocale();
   const existing = flowRegistry.get(host);
-  if (existing && existing.el?.isConnected && host.contains(existing.el)) {
-    existing.update(num, { locales });
+  // A number rolls when it changes, not when another project's takes its place: rolling measures the page each time,
+  // which is most of what a switch costs on a slow phone.
+  if (still) {
+    existing?.api.destroy();
+    flowRegistry.delete(host);
+    host.textContent = String(num);
+    return;
+  }
+  if (existing && existing.api.el?.isConnected && host.contains(existing.api.el)) {
+    if (existing.num === num && existing.locales === locales) return;
+    existing.api.update(num, { locales });
+    Object.assign(existing, { num, locales });
     return;
   }
   const api = numberFlow(host, num, { nonce: CSP_NONCE, locales });
-  if (api) flowRegistry.set(host, api);
+  if (api) flowRegistry.set(host, { api, num, locales });
   else host.textContent = String(num);
 }
 
-function when(value) {
-  if (!value) return t('never');
-  const tz = ui.data?.tz || 'UTC';
-  try {
-    return new Intl.DateTimeFormat(ui.lang === 'zh' ? 'zh-CN' : 'en-GB', {
-      timeZone: tz,
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date(value));
-  } catch {
-    return new Date(value).toISOString();
-  }
-}
+const boardTz = (d = ui.data) => d?.tz || 'UTC';
+// clock: the hour matters on any day. Without it only today, yesterday and tomorrow have one.
+const when = (value, clock = false) => formatWhen(value, { lang: ui.lang, tz: boardTz(), clock });
 
 function buildRichRenderer() {
   return createRichBodyRenderer({
@@ -621,54 +620,44 @@ function clearPendingReplyByIds({ replyIdStr = null, questionIdStr = null } = {}
 function hasActiveUndoToastForReply(replyIdStr) {
   if (!replyIdStr) return false;
   for (const entry of pendingReplies.values()) {
-    if (entry.state === 'undoable' && entry.replyIdStr === String(replyIdStr)) return true;
+    if (entry.state === 'undoable' && entry.toastId && entry.replyIdStr === String(replyIdStr)) return true;
   }
   return false;
 }
 
-async function undoReplyEntry(entry) {
-  if (!entry || entry.state !== 'undoable' || entry.sessionEpoch !== sessionEpoch || loggingOut) return;
-  const reqEpoch = entry.sessionEpoch;
-  entry.state = 'undoing';
-  entry.suppressedDismiss = true;
-  pendingReplies.delete(entry.qKey);
-  optimisticUndos.set(entry.qKey, entry);
-  if (entry.draftBackup) {
-    ui.drafts.set(entry.qKey, entry.draftBackup);
-    persistDrafts();
+// Takes back every reply one message was about.
+async function undoReplies(entries) {
+  const list = entries.filter((entry) => entry.state === 'undoable' && entry.sessionEpoch === sessionEpoch);
+  if (!list.length || loggingOut) return;
+  const reqEpoch = sessionEpoch;
+  for (const entry of list) {
+    entry.state = 'undoing';
+    entry.suppressedDismiss = true;
+    pendingReplies.delete(entry.qKey);
+    optimisticUndos.set(entry.qKey, entry);
+    if (entry.draftBackup) ui.drafts.set(entry.qKey, entry.draftBackup);
   }
+  persistDrafts();
   render({ animateFlip: true });
 
-  let r;
-  try {
-    r = await api('/owner/reply/undo', { reply_id: entry.replyIdStr });
-  } catch {
-    if (reqEpoch !== sessionEpoch) return;
-    optimisticUndos.delete(entry.qKey);
-    showStatusError(t('undoFailed'));
-    await load({ preservePages: true, forceRender: true });
-    return;
-  }
+  const answers = await Promise.all(list.map((entry) => api('/owner/reply/undo', { reply_id: entry.replyIdStr }).catch(() => null)));
   if (reqEpoch !== sessionEpoch) return;
-  optimisticUndos.delete(entry.qKey);
-  if (r.status === 401) {
+  for (const entry of list) optimisticUndos.delete(entry.qKey);
+  if (answers.some((r) => r?.status === 401)) {
     handleUnauthorized(reqEpoch);
     return;
   }
-  if (r.status === 200) {
-    showStatusDone(t('undone'));
-    await load({ preservePages: true, forceRender: true });
-    return;
-  }
-  if (r.status === 409 && r.data?.error === 'undo_expired') {
-    if (entry.draftBackup && ui.drafts.get(entry.qKey) === entry.draftBackup) {
-      ui.drafts.delete(entry.qKey);
-      persistDrafts();
-    }
-    showStatusError(t('undoExpired'));
-  } else {
-    showStatusError(tKnown(r.data?.error) || r.data?.message || r.data?.error || t('undoFailed'));
-  }
+  const expired = (r) => r?.status === 409 && r.data?.error === 'undo_expired';
+  answers.forEach((r, i) => {
+    const { qKey, draftBackup } = list[i];
+    if (expired(r) && draftBackup && ui.drafts.get(qKey) === draftBackup) ui.drafts.delete(qKey);
+  });
+  persistDrafts();
+  const bad = answers.filter((r) => r?.status !== 200);
+  if (!bad.length) showStatusDone(t('undone'));
+  else if (bad.length < list.length) showStatusError(fill('undoneSome', { n: list.length - bad.length, bad: bad.length }));
+  else if (expired(bad[0])) showStatusError(t('undoExpired'));
+  else showStatusError(tKnown(bad[0]?.data?.error) || bad[0]?.data?.message || bad[0]?.data?.error || t('undoFailed'));
   await load({ preservePages: true, forceRender: true });
 }
 
@@ -743,42 +732,64 @@ async function retryOrReopenReply({ replyIdStr, action, btnEl, peerBtns = [], st
   await load({ preservePages: true, forceRender: true });
 }
 
-function flushOldestUndoableIfAtCap() {
-  const undoables = [...pendingReplies.values()].filter((e) => e.state === 'undoable');
-  while (undoables.length >= MAX_PENDING_UNDOS) {
-    const oldest = undoables.shift();
-    if (!oldest) break;
-    oldest.suppressedDismiss = true;
-    if (oldest.toastId) undoStack.dismiss(oldest.toastId, 'flush');
-    if (oldest.serverSynced) pendingReplies.delete(oldest.qKey);
-    else oldest.state = 'committed_awaiting_sync';
+// What a message's replies become once it can no longer take them back.
+function settleReplies(entries) {
+  for (const entry of entries) {
+    if (entry.state !== 'undoable') continue;
+    if (entry.serverSynced) pendingReplies.delete(entry.qKey);
+    else entry.state = 'committed_awaiting_sync';
   }
 }
 
-async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl, cardEl }) {
-  if (!qKey || loggingOut || pendingReplies.has(qKey) || optimisticUndos.has(qKey)) return;
+function flushOldestUndoableIfAtCap() {
+  const messages = new Map(); // replies sent together share one
+  for (const entry of pendingReplies.values()) {
+    if (entry.state === 'undoable') messages.set(entry.group, [...(messages.get(entry.group) ?? []), entry]);
+  }
+  for (const entries of [...messages.values()].slice(0, Math.max(0, messages.size - MAX_PENDING_UNDOS + 1))) {
+    for (const entry of entries) entry.suppressedDismiss = true;
+    if (entries[0].toastId) undoStack.dismiss(entries[0].toastId, 'flush');
+    settleReplies(entries);
+  }
+}
 
-  // 1. Keep draft intact until the server durably persists the reply with a 5-second undo hold window.
-  const reqEpoch = sessionEpoch;
-  const draftBackup = ui.drafts.get(qKey) ?? (typeof payload.text === 'string' ? payload.text : '');
+function sayReplied(entries, message, longest) {
+  const left = Math.min(...entries.map((entry) => Date.parse(entry.holdUntil) - Date.now()));
+  if (left <= 0) {
+    settleReplies(entries);
+    showStatusError(t('undoExpired'));
+    return;
+  }
+  let deadline;
+  const toastId = undoStack.push(message, {
+    duration: Number.isFinite(left) ? Math.min(longest, left) : longest,
+    action: { label: t('undo'), run: () => undoReplies(entries.filter((e) => e.toastId === toastId)) },
+    onDismiss: (reason) => {
+      clearTimeout(deadline);
+      if (reason === 'replaced' || reason === 'action' || !entries.some((entry) => entry.state === 'undoable' && !entry.suppressedDismiss)) return;
+      settleReplies(entries);
+      if (!loggingOut) load({ preservePages: true, forceRender: false });
+    },
+  });
+  // Hover and focus pause the toast timer, but never the server hold.
+  if (Number.isFinite(left)) deadline = setTimeout(() => undoStack.dismiss(toastId, 'timeout'), left);
+  for (const entry of entries) entry.toastId = toastId;
+  return toastId;
+}
+
+function newReply({ qKey, card = null, payload, answerPreview, group = null, undoMs = UNDO_WINDOW_MS }) {
   const questionSnapshot = (ui.data?.questions ?? []).find((q) => qIdStr(q) === qKey) ?? null;
-  if (cardEl) {
-    cardEl.querySelectorAll('.decision-box button, .decision-box textarea').forEach((el) => { el.disabled = true; });
-  }
-  if (buttonEl) {
-    buttonEl.classList.add('is-confirmed');
-    if (payload.option) buttonEl.textContent = `\u2713 ${payload.option}`;
-  }
-
+  const id = ++replyEntrySeq;
   const entry = {
-    id: ++replyEntrySeq,
-    sessionEpoch: reqEpoch,
+    id,
+    group: group ?? id,
+    sessionEpoch,
     qKey,
     cardId: card ? cardId(card) : (questionSnapshot?.source === 'card_you' && questionSnapshot?.key ? `${questionSnapshot.project}/${questionSnapshot.key}` : null),
     questionSnapshot,
-    payload: { question_id: qKey, ...payload, undo_window_ms: UNDO_WINDOW_MS },
+    payload: { question_id: qKey, ...payload, undo_window_ms: undoMs },
     answerPreview,
-    draftBackup,
+    draftBackup: ui.drafts.get(qKey) ?? (typeof payload.text === 'string' ? payload.text : ''),
     replyIdStr: null,
     holdUntil: null,
     committedLoadSeq: null,
@@ -788,7 +799,35 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
     toastId: 0,
     sendPromise: null,
   };
+  replyNotes.delete(qKey);
   pendingReplies.set(qKey, entry);
+  return entry;
+}
+
+function replySaved(entry, data) {
+  ui.drafts.delete(entry.qKey);
+  persistDrafts();
+  entry.replyIdStr = String(data.reply_id_str ?? data.reply_id);
+  entry.holdUntil = data.hold_until ?? null;
+  entry.committedLoadSeq = loadSeq;
+  entry.state = 'undoable';
+}
+
+async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl, cardEl }) {
+  if (!qKey || loggingOut || pendingReplies.has(qKey) || optimisticUndos.has(qKey)) return;
+
+  // 1. Keep draft intact until the server durably persists the reply with a 5-second undo hold window.
+  const reqEpoch = sessionEpoch;
+  if (cardEl) {
+    cardEl.querySelectorAll('.decision-box button, .decision-box textarea').forEach((el) => { el.disabled = true; });
+  }
+  if (buttonEl) {
+    buttonEl.classList.add('is-confirmed');
+    if (payload.option) buttonEl.textContent = `\u2713 ${payload.option}`;
+  }
+
+  const entry = newReply({ qKey, card, payload, answerPreview });
+  const { draftBackup } = entry;
 
   const restoreDraftOnFailure = () => {
     pendingReplies.delete(qKey);
@@ -851,13 +890,8 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
     }
 
     // 2. Server durably saved the reply inside its 5s hold_until window -> clear draft and show Undo toast.
-    ui.drafts.delete(qKey);
-    persistDrafts();
-    entry.replyIdStr = String(r.data.reply_id_str ?? r.data.reply_id);
-    entry.holdUntil = r.data.hold_until ?? null;
-    entry.committedLoadSeq = loadSeq;
     flushOldestUndoableIfAtCap();
-    entry.state = 'undoable';
+    replySaved(entry, r.data);
 
     if (!prefersReducedMotion() && !loggingOut) {
       await sleep(160);
@@ -872,22 +906,7 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
 
     if (!loggingOut) {
       render({ animateFlip: true });
-      const toastMsg = payload.option ? fill('repliedChoice', { choice: payload.option }) : t('repliedText');
-      const holdMs = entry.holdUntil ? Math.max(1500, Math.min(UNDO_WINDOW_MS, Date.parse(entry.holdUntil) - Date.now())) : UNDO_WINDOW_MS;
-      entry.toastId = undoStack.push(toastMsg, {
-        duration: Number.isFinite(holdMs) ? holdMs : UNDO_WINDOW_MS,
-        action: {
-          label: t('undo'),
-          run: () => undoReplyEntry(entry),
-        },
-        onDismiss: (reason) => {
-          if (reason !== 'action' && !entry.suppressedDismiss && entry.state === 'undoable') {
-            if (entry.serverSynced) pendingReplies.delete(entry.qKey);
-            else entry.state = 'committed_awaiting_sync';
-            if (!loggingOut) load({ preservePages: true, forceRender: false });
-          }
-        },
-      });
+      sayReplied([entry], payload.option ? fill('repliedChoice', { choice: payload.option }) : t('repliedText'), UNDO_WINDOW_MS);
       load({ preservePages: true, forceRender: false });
     }
     return true;
@@ -895,6 +914,143 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
 
   await entry.sendPromise;
 }
+
+// ---- Decide together: the open questions whose suggestion names one of their options, in one list. Nothing is ticked
+// beforehand, since the board cannot tell which answers are easy to take back. Each goes as its own reply.
+const BATCH_UNDO_MS = 15_000; // the longest the server holds a reply
+const BATCH_TOAST_MS = 10_000;
+const replyNotes = new Map(); // question -> why its answer did not go through
+
+// Leave explanations and ambiguous matches for the individual card. Send the option as written.
+function suggestedOption({ suggest, options }) {
+  const unmark = (text) => text.replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, '');
+  const said = unmark(suggest ?? '');
+  if (!said) return null;
+  const matches = (options ?? []).filter((option) => unmark(option) === said);
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function suggestedAnswers(d) {
+  const visible = visibleProjectSet(d);
+  return (d?.questions ?? [])
+    .filter((q) => (ui.project === ALL_PROJECT ? visible.has(q.project) : q.project === ui.project) && !pendingReplies.has(qIdStr(q)))
+    .map((q) => ({ q, option: suggestedOption(q) }))
+    .filter(({ option }) => option);
+}
+
+let batch = []; // what the open list shows: { q, option, box }
+
+function syncBatch() {
+  const n = batch.filter(({ box }) => box.checked).length;
+  $('batch-all').checked = n === batch.length;
+  $('batch-all').indeterminate = n > 0 && n < batch.length;
+  $('batch-send').textContent = fill('batchSend', { n });
+  $('batch-send').disabled = !n;
+}
+
+function openBatch() {
+  batch = suggestedAnswers(getDisplayData()).map((row) => ({ ...row, box: h('input', { type: 'checkbox', onchange: syncBatch }) }));
+  if (!batch.length) return;
+  $('batch-title').textContent = t('batchTitle');
+  $('batch-close').textContent = t('close');
+  $('batch-all').nextElementSibling.textContent = t('batchAll');
+  $('batch-list').replaceChildren(...batch.map(({ q, box }) => h('label', { class: 'batch-item' }, box,
+    h('span', { class: 'batch-what' },
+      h('span', { class: 'batch-title', text: aboutCard(q) }),
+      h('span', { class: 'batch-proj', text: projectLabel(q.project) }),
+      h('span', { class: 'batch-question', text: q.body }),
+      h('span', {}, h('span', { class: 'suggest-lab', text: t('suggestLabel') }),
+        h('span', { class: 'batch-pick', text: q.suggest }))))));
+  syncBatch();
+  $('batch-dialog').showModal();
+}
+
+function whyNotSent(r) {
+  if (r?.data?.error === 'question_superseded') return t('questionSuperseded');
+  if (r?.data?.error === 'agent_revoked') return t('agentRevokedReply');
+  return tKnown(r?.data?.error) || r?.data?.message || t('batchNotSent');
+}
+
+async function answerTogether(rows) {
+  const reqEpoch = sessionEpoch;
+  const group = `batch ${++replyEntrySeq}`;
+  const entries = rows.filter(({ q }) => !pendingReplies.has(qIdStr(q)) && !optimisticUndos.has(qIdStr(q)))
+    .map(({ q, option }) => newReply({ qKey: qIdStr(q), payload: { option }, answerPreview: option, group, undoMs: BATCH_UNDO_MS }));
+  if (!entries.length || loggingOut) return;
+  flushOldestUndoableIfAtCap();
+  render();
+  pillApi?.busy(t('saving'));
+  let frame;
+  let toastId;
+  const bad = [];
+  // Combine answers that arrive in the same frame. Never wait for the slowest one to offer Undo.
+  const announce = () => {
+    frame = null;
+    if (reqEpoch !== sessionEpoch || loggingOut) return;
+    if (toastId) undoStack.dismiss(toastId, 'replaced');
+    const saved = entries.filter((e) => e.state === 'undoable' && pendingReplies.get(e.qKey) === e);
+    const now = Date.now();
+    const expired = entries.filter((e) => !e.suppressedDismiss && Date.parse(e.holdUntil) <= now);
+    settleReplies(saved.filter((e) => Date.parse(e.holdUntil) <= now));
+    const active = saved.filter((e) => Date.parse(e.holdUntil) > now);
+    if (expired.length) showStatusError(fill('batchExpired', { n: expired.length }));
+    else if (bad.length === entries.length) showStatusError(t('batchNone'));
+    else if (active.length) pillApi?.dismiss();
+    if (active.length) {
+      const message = fill(bad.length ? 'batchSome' : 'batchDone', { n: active.length, bad: bad.length });
+      toastId = sayReplied(active, message, BATCH_TOAST_MS);
+    }
+    render({ animateFlip: true });
+  };
+  for (const entry of entries) {
+    entry.sendPromise = (async () => {
+      const r = await api('/owner/reply', entry.payload).catch(() => null);
+      if (reqEpoch !== sessionEpoch) return false;
+      if (r?.status === 401) { handleUnauthorized(reqEpoch); return false; }
+      if (pendingReplies.get(entry.qKey) !== entry) return true; // already undone on the card
+      if (r?.status === 200) {
+        replySaved(entry, r.data);
+      } else {
+        bad.push(entry);
+        pendingReplies.delete(entry.qKey);
+        replyNotes.set(entry.qKey, whyNotSent(r));
+        if (entry.cardId) ui.collapsedYou.delete(entry.cardId);
+      }
+      frame ??= requestAnimationFrame(announce);
+      return r?.status === 200;
+    })();
+  }
+  await Promise.all(entries.map((entry) => entry.sendPromise));
+  if (reqEpoch !== sessionEpoch || loggingOut) return;
+  if (frame != null) {
+    cancelAnimationFrame(frame);
+    announce();
+  }
+  await load({ preservePages: true, forceRender: Boolean(bad.length) });
+  if (reqEpoch !== sessionEpoch) return;
+  // A question the agent rewrote meanwhile is another one now: what is said about it moves along.
+  let moved = false;
+  for (const { qKey, cardId: id } of bad) {
+    const next = resolveSupersededOpenQuestion(qKey, id);
+    if (!next || next === qKey || !replyNotes.has(qKey)) continue;
+    replyNotes.set(next, replyNotes.get(qKey));
+    replyNotes.delete(qKey);
+    moved = true;
+  }
+  if (moved) render();
+}
+
+wireModalDialog($('batch-dialog'));
+$('batch-close').addEventListener('click', () => $('batch-dialog').close());
+$('batch-all').addEventListener('change', (ev) => {
+  for (const { box } of batch) box.checked = ev.target.checked;
+  syncBatch();
+});
+$('batch-form').addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  $('batch-dialog').close();
+  answerTogether(batch.filter(({ box }) => box.checked));
+});
 
 async function signInFromLink() {
   if (location.pathname !== '/login') return;
@@ -997,6 +1153,36 @@ function focusedReplyQuestionKey(newData) {
 let loadSeq = 0;
 let loadingMoreTasks = false;
 
+// What could not be read the last time it was asked for: the board, or the page that reads for itself. What was read
+// before stays, with a line that says so and a button that asks again; it goes with the first answer.
+const unread = new Set();
+function markRead(what, ok) {
+  if (ok) unread.delete(what);
+  else unread.add(what);
+  syncLoadError();
+}
+
+function syncLoadError() {
+  $('load-error').firstElementChild.textContent = t('loadFailed');
+  $('load-again').textContent = t('tryAgain');
+  $('load-error').hidden = !(unread.has('board') || unread.has(ui.view));
+}
+
+function readAgain() {
+  return Promise.all([
+    load({ preservePages: true, forceRender: true, userTriggered: true }),
+    ui.view === 'activity' && loadAudit(),
+    ui.view === 'speed' && loadSpeed(),
+  ]);
+}
+
+$('load-again').addEventListener('click', async (ev) => {
+  const button = ev.currentTarget;
+  if (button.ariaBusy === 'true') return;
+  button.ariaBusy = 'true'; // not disabled: that would take the focus off it
+  try { await readAgain(); } finally { button.ariaBusy = 'false'; }
+});
+
 // Only the displaced tab may recover this text. Never persist it or restore a recipient.
 let recoveredTask = null;
 function discardRecoveredTask() {
@@ -1035,9 +1221,11 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   cardUiState.clear();
   keptCards.clear();
   forgetTodos();
+  doneOpen.clear();
   ui.dirtyWhileSelecting = false;
   pendingReplies.clear();
   optimisticUndos.clear();
+  replyNotes.clear();
   undoStack.clear();
   if (sessionChanged) {
     session = null;
@@ -1045,6 +1233,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
     notifyPending = false;
   } else keepSession(null);
   ui.data = null;
+  unread.clear();
   ui.openTasks = [];
   ui.audit = [];
   ui.speed = null;
@@ -1057,6 +1246,8 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   if ($('cmdk-dialog')?.open) $('cmdk-dialog').close();
   if ($('shortcuts-dialog')?.open) $('shortcuts-dialog').close();
   if ($('projects-dialog')?.open) $('projects-dialog').close();
+  $('projects-sheet').close();
+  $('batch-dialog').close();
   render();
 }
 
@@ -1074,9 +1265,7 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
   try {
     res = await api(statePath());
   } catch {
-    if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
-    if (reportFailure) showStatusError(t('loadFailed'));
-    return;
+    res = { status: 0 }; // told below, as an answer that is no use
   }
   if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
   const { status, data } = res;
@@ -1085,11 +1274,12 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
     return;
   }
   if (status !== 200) {
-    ui.error = t('loadFailed');
+    markRead('board', false);
     if (reportFailure) showStatusError(t('loadFailed'));
-    if (forceRender || (!deferForSelection() && !focusedReplyQuestionKey(getDisplayData()).typing)) render();
+    if (forceRender || !ui.data) render();
     return;
   }
+  markRead('board', true);
   ui.error = null;
   let allTasks = [...(data.open_tasks ?? [])];
   const seenTaskIds = new Set(allTasks.map((tk) => tk.id_str));
@@ -1098,7 +1288,7 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
   const targetPages = preservePages ? Math.max(1, ui.taskPagesLoaded) : 1;
   let pagesFetched = 1;
   while (pagesFetched < targetPages && hasMore && nextAfter) {
-    const nextRes = await api(`/owner/state?tasks_after=${encodeURIComponent(nextAfter)}`);
+    const nextRes = await api(`/owner/state?tasks_after=${encodeURIComponent(nextAfter)}`).catch(() => ({ status: 0 }));
     if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
     if (nextRes.status === 401) {
       handleUnauthorized(reqEpoch);
@@ -1192,6 +1382,7 @@ async function loadAudit(more = false) {
     handleUnauthorized(reqEpoch);
     return;
   }
+  markRead('activity', status === 200);
   if (status !== 200) return;
   // Keep older pages when polling the head of the activity feed.
   const overlap = !more && ui.audit.length > 100 && data.entries.length === 100
@@ -1219,6 +1410,7 @@ async function loadSpeed() {
     return;
   }
   ui.speedFailed = status !== 200;
+  markRead('speed', !ui.speedFailed);
   if (!ui.speedFailed) ui.speed = data;
   if (ui.view === 'speed' && !deferForSelection()) render();
 }
@@ -1238,7 +1430,14 @@ function agentName(id) {
 }
 
 function actorName(actor) {
-  return actor?.startsWith('agent:') ? agentName(actor.slice(6)) : actor;
+  return actor?.startsWith('agent:') ? agentName(actor.slice(6)) : named('actor_', actor);
+}
+
+// The page's words for a code the server keeps, or the code itself when there are none.
+function named(prefix, code) {
+  const key = prefix + String(code).replace(/\W/g, '_');
+  const words = t(key);
+  return words === key ? String(code) : words;
 }
 
 function allowsPerm(rule, value) {
@@ -1279,12 +1478,6 @@ function projectCounts(projectName, d = getDisplayData(), attention = null) {
   return { you, look, stop, doing, queued, waiting, todo };
 }
 
-function renderBadges(counts) {
-  const pills = [['you', counts.you], ['look', counts.look], ['stop', counts.stop]].filter(([, n]) => n);
-  if (!pills.length && counts.doing) pills.push(['doing', counts.doing]);
-  return h('span', { class: 'pj-badges' }, ...pills.map(([key, n]) => h('span', { class: `pill pill-${key}`, text: String(n) })));
-}
-
 // A project's icon: a picture, one of the "p-*" symbols in index.html, or another Lucide icon the server draws, with an
 // optional colour ("rocket:blue"). A project without one gets the folder.
 const PROJECT_ICONS = [...document.querySelectorAll('symbol[id^="p-"]')].map((el) => el.id.slice(2));
@@ -1309,6 +1502,7 @@ function selectProject(proj) {
   remember('wb-tab', 'board');
   remember('wb-project', proj);
   render({ animateFlip: !changed });
+  if (changed) $('mobile-projects').querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
 }
 
 function selectView(view) {
@@ -1358,6 +1552,11 @@ function attentionBadge(counts) {
   };
 }
 
+function attentionPill(counts) {
+  const { count, tone } = attentionBadge(counts);
+  return count ? h('span', { class: `pill pill-${tone}`, text: String(count) }) : null;
+}
+
 function syncSideGlide() {
   const scrollEl = $('side-scroll');
   const layerEl = $('side-glide');
@@ -1392,6 +1591,7 @@ function renderChrome() {
   document.title = (attention ? '(' + attention + ') ' : '') + t('title');
   syncNotificationControls();
   syncUndoStackLabel();
+  syncLoadError();
   $('brand-name').textContent = t('title');
   $('brand-name-mobile').textContent = t('title');
   $('demo-badge-side').textContent = t('demoBadge');
@@ -1419,7 +1619,15 @@ function renderChrome() {
   $('update-message').textContent = t('newVersionAvailable');
   $('refresh-now').textContent = t('refreshNow');
   $('update-banner').hidden = !APP_VERSION || !ui.data?.asset_version || APP_VERSION === ui.data.asset_version;
-  $('cmdk-top').textContent = '\u2318K';
+  for (const [id, label] of [['cmdk-top', 'findCards'], ['all-projects', 'allProjects'], ['projects-sheet-close', 'close'],
+    ['side', 'projectsHeading'], ['plist', 'projectsHeading'], ['vlist', 'viewsLabel'], ['compose-project', 'composeProject'],
+    ['compose-agent', 'composeRecipient']]) {
+    $(id).setAttribute('aria-label', t(label));
+  }
+  $('projects-sheet-title').textContent = t('allProjects');
+  const [findName, findKeys] = $('find-side').children;
+  findName.textContent = t('findCards');
+  findKeys.textContent = /Mac|iP(?:hone|ad)/.test(navigator.platform) ? '\u2318K' : 'Ctrl K';
   $('pv-ext').textContent = t('openInNewTab');
   $('pv-close').textContent = t('close');
   $('compose-toggle').textContent = t('newTaskBtn');
@@ -1566,14 +1774,14 @@ function renderChrome() {
       'data-ds-instant': true,
       'aria-selected': ui.view === 'board' && ui.project === ALL_PROJECT ? 'true' : 'false',
       onclick: () => selectProject(ALL_PROJECT),
-    }, t('allFocus'), renderBadges(allCounts)),
+    }, t('allFocus'), attentionPill(allCounts)),
     ...visibleProjects.map((p) => h('button', {
       type: 'button',
       class: 'mtab',
       'data-ds-instant': true,
       'aria-selected': ui.view === 'board' && ui.project === p.name ? 'true' : 'false',
       onclick: () => selectProject(p.name),
-    }, p.display_name || p.name, renderBadges(projectCounts(p.name, d)))),
+    }, p.display_name || p.name, attentionPill(projectCounts(p.name, d)))),
   );
   $('mobile-views').replaceChildren(
     ...views.map(([id, label, count]) => h('button', {
@@ -1588,6 +1796,25 @@ function renderChrome() {
 
   syncSideGlide();
 }
+
+// Phones: every project on one sheet, so the last of a long row of tabs is one press away.
+function openProjectsSheet() {
+  const d = getDisplayData();
+  if (!d) return;
+  const sheet = $('projects-sheet');
+  const row = (name, label, icon) => h('button', {
+    type: 'button',
+    class: 'nav-row',
+    'aria-current': ui.view === 'board' && ui.project === name ? 'page' : 'false',
+    onclick: () => { closeSheet(sheet); selectProject(name); },
+  }, icon, h('span', { class: 'nav-l', text: label }), attentionPill(projectCounts(name, d)));
+  $('projects-sheet-list').replaceChildren(
+    row(ALL_PROJECT, t('allFocus'), svgIcon('i-focus', 'nav-i')),
+    ...d.projects.filter((p) => !p.hidden).map((p) => row(p.name, p.display_name || p.name, projectIcon(p.icon))));
+  openSheet(sheet, $('all-projects'));
+}
+$('all-projects').addEventListener('click', openProjectsSheet);
+$('projects-sheet-close').addEventListener('click', () => closeSheet($('projects-sheet')));
 
 // Preserve DOM identity and NEVER move an element containing document.activeElement (prevents focus/IME loss).
 function syncChildList(parent, nextNodes) {
@@ -1633,6 +1860,7 @@ function syncChildList(parent, nextNodes) {
 // Keyed board registries for persistent cards, 2-layer autoHeight, and decoupled FLIP.
 let boardHost = null;
 let boardLastProject = null;
+const switchingProject = () => boardLastProject !== null && boardLastProject !== ui.project;
 const sectionRegistry = new Map();
 const cardRegistry = new Map();
 const standaloneQRegistry = new Map();
@@ -1661,6 +1889,10 @@ function render({ animateFlip = false } = {}) {
   const d = getDisplayData();
   if (!d) {
     teardownBoardRegistry();
+    if (session && unread.has('board')) { // signed in, and the line above says what is wrong
+      main.replaceChildren();
+      return;
+    }
     main.replaceChildren(h('div', { class: 'panel sign-in-box' },
       h('img', { src: STATIC_DEMO ? './icon.svg' : '/icon.svg', alt: '', width: 48, height: 48 }),
       h('h2', { text: t('signInTitle') }),
@@ -1778,7 +2010,8 @@ function renderDecisionBox(c, q, cardEl) {
 
   if (!qKey) return box;
 
-  const statusEl = h('span', { class: 'reply-status' });
+  const note = replyNotes.get(qKey);
+  const statusEl = h('span', { class: note ? 'reply-status bad' : 'reply-status', role: 'status', text: note });
   const textarea = h('textarea', {
     placeholder: t('replyPlaceholder'),
     maxlength: 4000,
@@ -2257,7 +2490,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
   if (Number.isFinite(dueMs)) {
     subNodes.push(h('span', {
       class: overdue ? 'due-chip overdue' : 'due-chip',
-      text: `${overdue ? t('overdueLabel') : t('dueLabel')} \u00b7 ${when(c.due_at)}`,
+      text: `${overdue ? t('overdueLabel') : t('dueLabel')} \u00b7 ${when(c.due_at, true)}`,
     }));
   }
   subNodes.push(h('span', { text: `${agentName(c.holder)} \u00b7 ${when(c.updated_at)}` }));
@@ -2267,7 +2500,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
       class: 'badge warn',
       'data-agent-stale': '1',
       text: holder?.revoked_at ? t('agentRevokedBadge')
-        : holder?.last_seen_at ? fill('noContactSince', { time: when(holder.last_seen_at) }) : t('noContact'),
+        : holder?.last_seen_at ? fill('noContactSince', { time: when(holder.last_seen_at, true) }) : t('noContact'),
     }));
   }
   if (c.state === 'waiting' && c.reply_issue) {
@@ -2416,7 +2649,7 @@ function ensureSectionNode(secKey, titleText, count) {
     sectionRegistry.set(secKey, rec);
   }
   rec.titleSpan.textContent = titleText;
-  setFlowCount(rec.countSpan, count);
+  setFlowCount(rec.countSpan, count, switchingProject());
   const open = !rec.foldBtn || sectionOpen(secKey);
   rec.foldBtn?.setAttribute('aria-expanded', open ? 'true' : 'false');
   rec.listEl.hidden = !open;
@@ -2433,16 +2666,47 @@ function toggleSection(section) {
   if (sectionOpen(section)) listEl.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease' });
 }
 
+// Finished cards in the focus stream: a row a project, whose cards come when it is opened.
+const doneOpen = new Set(); // "section project"
+function doneRows(rec, section, list, makeCard) {
+  rec.groups ??= new Map();
+  const byProject = new Map();
+  for (const c of list) byProject.set(c.project, [...(byProject.get(c.project) ?? []), c]);
+  return [...byProject].map(([project, cards]) => {
+    let group = rec.groups.get(project);
+    if (!group) {
+      const name = h('span', { class: 'nav-l' });
+      const count = h('span', { class: 'sec-count num' });
+      const listEl = h('div', { class: 'done-cards' });
+      const btn = h('button', { type: 'button', class: 'done-row', onclick: () => {
+        const key = `${section} ${project}`;
+        if (!doneOpen.delete(key)) doneOpen.add(key);
+        render();
+        if (doneOpen.has(key)) listEl.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease' });
+      } }, name, count, svgIcon('i-chev'));
+      group = { el: h('div', { class: 'done-group' }, btn, listEl), name, count, btn, listEl };
+      rec.groups.set(project, group);
+    }
+    const open = doneOpen.has(`${section} ${project}`);
+    group.name.textContent = projectLabel(project);
+    group.count.textContent = String(cards.length);
+    group.btn.setAttribute('aria-expanded', String(open));
+    group.listEl.hidden = !open;
+    syncChildList(group.listEl, open ? cards.map(makeCard) : []);
+    return group.el;
+  });
+}
+
 // The section each card belongs in right now. Finished cards go by when they were last written, in the board's time zone.
 function sectionFinder(d, now = Date.now()) {
-  const day = new Intl.DateTimeFormat('en-CA', { timeZone: d.tz || 'UTC' });
-  const today = day.format(now);
+  const tz = boardTz(d);
+  const today = dayIn(tz, now);
   return (c) => {
     if (c.state !== 'done') return c.state;
     if (c.look && !c.seen_at) return 'look';
     const at = Date.parse(c.updated_at);
     if (now - at < 3_600_000) return 'done-hour';
-    return day.format(at) === today ? 'done-today' : 'done-before';
+    return dayIn(tz, at) === today ? 'done-today' : 'done-before';
   };
 }
 
@@ -2469,6 +2733,7 @@ const todoPresses = new Map(); // id -> { todo: as the board last had it, want, 
 const todoAdds = new Map(); // cid -> a to-do the board has not answered for yet
 const todoFolds = new Map(); // "project state" -> { open, items, next, count, stale, loading, error }
 const todoBoxes = new Map(); // project (or all) -> its section
+const todoAll = new Set(); // project (or all) whose whole list is open
 let todoOpenRow = '';
 let todoBatch = []; // ticked in one go; they share a message and its Undo
 let todoHoldTimer = null;
@@ -2477,12 +2742,12 @@ const todoToasts = new Map(); // toast id -> { list: what it says will be told, 
 
 function forgetTodos() {
   clearTimeout(todoHoldTimer);
-  for (const kept of [todoPresses, todoAdds, todoFolds, todoBoxes, todoToasts]) kept.clear();
+  for (const kept of [todoPresses, todoAdds, todoFolds, todoBoxes, todoToasts, todoAll]) kept.clear();
   todoBatch = [];
   todoOpenRow = '';
 }
 
-const todoToday = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: d.tz || 'UTC' }).format(Date.now());
+const todoToday = (d) => dayIn(boardTz(d));
 const byDay = (a, b) => String(a.date ?? '~').localeCompare(String(b.date ?? '~'))
   || String(a.word ?? '').localeCompare(String(b.word ?? ''))
   || String(a.created_at).localeCompare(String(b.created_at));
@@ -2497,10 +2762,6 @@ function openTodos(d) {
   return [...byId.values()].filter((item) => item.state === 'open' || item.held).sort(byDay);
 }
 
-function todoDayLabel(date) {
-  return new Intl.DateTimeFormat(currentLocale(), { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${date}T00:00:00Z`));
-}
-
 // Rows under the day they are for: now (today and overdue), each later day with its word, then the undated.
 function todoLines(items, today) {
   const lines = [];
@@ -2510,13 +2771,28 @@ function todoLines(items, today) {
     const group = rank(item) === 0 ? 'now' : item.date ? `${item.date} ${item.word ?? ''}` : 'later';
     if (group !== last) {
       const label = group === 'now' ? t('todoNow') : group === 'later' ? t('todoLater')
-        : [todoDayLabel(item.date), item.word].filter(Boolean).join(' \u00b7 ');
+        : [when(item.date), item.word].filter(Boolean).join(' \u00b7 ');
       lines.push({ key: `when ${group}`, label });
       last = group;
     }
     lines.push({ key: item.id, todo: item });
   }
   return lines;
+}
+
+// What a list shows before the rest is opened. The focus stream: overdue, today and the next two weeks. A project: all of
+// a short list, the first two days of a long one, or its first few when none has a day.
+const TODO_SOON_DAYS = 14;
+const TODO_LONG = 6;
+function todoNear(items, today, isAll) {
+  if (isAll) {
+    const last = new Date(Date.parse(today) + TODO_SOON_DAYS * 86_400_000).toISOString().slice(0, 10);
+    return items.filter((item) => item.date && item.date <= last);
+  }
+  if (items.length < TODO_LONG) return items;
+  const dayOf = (item) => item.date && (item.date <= today ? today : item.date);
+  const days = [...new Set(items.map(dayOf).filter(Boolean))].slice(0, 2);
+  return days.length ? items.filter((item) => days.includes(dayOf(item))) : items.slice(0, TODO_LONG - 1);
 }
 
 // A snapshot asked for after a press was answered is the truth again, whatever has happened elsewhere since.
@@ -2651,6 +2927,7 @@ function addTodo(project, input) {
   if (!title) return;
   const cid = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   input.value = '';
+  todoAll.add(project); // it has no day yet, so it stands among the rest
   const item = {
     id: `new:${cid}`, cid, project, title, state: 'open', date: null, rev: 0, by: 'owner', added_by: 'owner',
     created_at: new Date().toISOString(), pending: true,
@@ -2736,12 +3013,13 @@ function makeTodoRow(key) {
   const ck = h('button', { type: 'button', class: 'todo-ck', role: 'checkbox' }, ring);
   const titleText = h('span');
   const mark = h('small', { class: 'todo-mark' });
+  const proj = h('small', { class: 'todo-proj' });
   const tx = h('button', { type: 'button', class: 'todo-tx' },
-    h('span', { class: 'todo-words' }, h('span', { class: 'todo-title' }, titleText), mark), svgIcon('i-chev'));
+    h('span', { class: 'todo-words' }, h('span', { class: 'todo-title' }, titleText), mark), proj, svgIcon('i-chev'));
   const detail = h('div', { class: 'todo-detail-in' });
   const el = h('div', { class: 'todo-it' },
     h('div', { class: 'todo-clip' }, h('div', { class: 'todo-row' }, ck, tx), h('div', { class: 'todo-detail' }, detail)));
-  const row = { el, ck, ring, tx, titleText, mark, detail, sig: '', todo: null };
+  const row = { el, ck, ring, tx, titleText, mark, proj, detail, sig: '', todo: null };
   ck.addEventListener('click', () => tickTodo(row.todo));
   tx.addEventListener('click', () => {
     if (row.todo.failed) return sendTodoAdd(row.todo);
@@ -2751,7 +3029,7 @@ function makeTodoRow(key) {
   return row;
 }
 
-function updateTodoRow(row, key, todo) {
+function updateTodoRow(row, key, todo, project) {
   row.todo = todo;
   const done = todo.state === 'done';
   const open = todoOpenRow === key;
@@ -2766,6 +3044,7 @@ function updateTodoRow(row, key, todo) {
   if (todo.pending) row.tx.removeAttribute('aria-expanded');
   else row.tx.setAttribute('aria-expanded', String(open));
   row.titleText.textContent = todo.title;
+  row.proj.textContent = project ?? '';
   const problem = todo.failed ? 'todoRetryAdd' : todo.problem === 'no_agent' ? 'todoNoAgent' : todo.problem === 'not_delivered' ? 'todoNotDelivered' : null;
   row.mark.textContent = problem ? t(problem) : done && todo.by === 'agent' ? t('todoByAgent') : '';
   row.mark.classList.toggle('bad', Boolean(problem));
@@ -2792,6 +3071,15 @@ function leaveTodoRow(el, list) {
   setTimeout(() => el.remove(), prefersReducedMotion() ? 0 : 400);
 }
 
+function makeTodoRest(scope) {
+  const label = h('span');
+  const button = h('button', { type: 'button', onclick: () => {
+    if (!todoAll.delete(scope)) todoAll.add(scope);
+    render();
+  } }, label, svgIcon('i-chev'));
+  return { el: h('div', { class: 'todo-rest' }, button), label, button, todo: null };
+}
+
 function syncTodoList(list, rows, lines) {
   const wanted = new Set(lines.map((line) => line.key));
   for (const [key, row] of rows) {
@@ -2805,11 +3093,15 @@ function syncTodoList(list, rows, lines) {
   for (const line of lines) {
     let row = rows.get(line.key);
     if (!row) {
-      row = line.todo ? makeTodoRow(line.key) : { el: h('div', { class: 'todo-when' }), todo: null };
+      row = line.todo ? makeTodoRow(line.key) : line.rest ? makeTodoRest(line.scope) : { el: h('div', { class: 'todo-when' }), todo: null };
       rows.set(line.key, row);
     }
-    if (line.todo) updateTodoRow(row, line.key, line.todo);
-    else row.el.textContent = line.label;
+    if (line.todo) updateTodoRow(row, line.key, line.todo, line.project);
+    else if (line.rest) {
+      const all = todoAll.has(line.scope);
+      row.label.textContent = all ? t('showFewer') : fill('moreCount', { n: line.rest });
+      row.button.setAttribute('aria-expanded', String(all));
+    } else row.el.textContent = line.label;
     while (next?.classList.contains('gone')) next = next.nextElementSibling;
     if (row.el === next) next = next.nextElementSibling;
     else list.insertBefore(row.el, next);
@@ -2888,7 +3180,7 @@ function drawTodoFold(d, project, part) {
   syncTodoList(part.list, part.rows, shown.map((item) => ({ key: `${part.state} ${item.id}`, todo: item })));
   part.say.textContent = fold.error ? t('loadFailed') : fold.loading && !fold.items.length ? t('todoLoading') : '';
   part.say.hidden = !part.say.textContent;
-  part.more.textContent = t(fold.error ? 'todoRetry' : 'todoMore');
+  part.more.textContent = t(fold.error ? 'tryAgain' : 'todoMore');
   part.more.hidden = !(fold.error || fold.next);
 }
 
@@ -2913,31 +3205,21 @@ function makeTodoBox(scope) {
   return { sec, head, title, count, card, list, input, folds, rows: new Map(), empty: true };
 }
 
-// A project's page lists all that is open there; the focus stream only what is for today, project by project.
+// What is open, by day: on a project's page its own, in the focus stream every project's with the name at the end.
 // Returns null when there is nothing to draw.
 function todoSection(d) {
   if (!d.todos) return null;
   const scope = ui.project;
   const isAll = scope === ALL_PROJECT;
+  const visible = visibleProjectSet(d);
   const today = todoToday(d);
-  const open = openTodos(d);
-  let lines;
-  let shown;
-  if (isAll) {
-    lines = [];
-    shown = [];
-    for (const project of d.projects.filter((p) => !p.hidden)) {
-      const due = open.filter((item) => item.project === project.name && item.date && item.date <= today);
-      if (!due.length) continue;
-      shown.push(...due);
-      lines.push({ key: `project ${project.name}`, label: project.display_name || project.name },
-        ...due.map((item) => ({ key: item.id, todo: item })));
-    }
-    if (!shown.length) return null;
-  } else {
-    shown = open.filter((item) => item.project === scope);
-    lines = todoLines(shown, today);
-  }
+  const shown = openTodos(d).filter((item) => (isAll ? visible.has(item.project) : item.project === scope));
+  if (isAll && !shown.length) return null;
+  const near = todoNear(shown, today, isAll);
+  const rest = shown.length - near.length;
+  const lines = todoLines(rest && todoAll.has(scope) ? shown : near, today);
+  if (isAll) for (const line of lines) if (line.todo) line.project = projectLabel(line.todo.project);
+  if (rest) lines.push({ key: 'rest', rest, scope });
   let box = todoBoxes.get(scope);
   if (!box) todoBoxes.set(scope, box = makeTodoBox(scope));
   box.title.textContent = t('secTodos');
@@ -2996,18 +3278,29 @@ function syncBoardView(d, main) {
     const rec = ensureSectionNode(section, t(titleKey), total);
     const childNodes = [];
     if (!rec.listEl.hidden) {
-      for (const c of list) {
+      const byProject = isAll && ['done-today', 'done-before'].includes(section);
+      const makeCard = (c) => {
         liveCardIds.add(cardId(c));
-        childNodes.push(ensureCardNode(c, { section, inCalm: Boolean(rec.foldBtn), showProject: isAll, displayData: d }));
-      }
+        return ensureCardNode(c, { section, inCalm: Boolean(rec.foldBtn), showProject: isAll && !byProject, displayData: d });
+      };
+      childNodes.push(...(byProject ? doneRows(rec, section, list, makeCard) : list.map(makeCard)));
     }
     for (const q of extraQs) {
       liveQIds.add(qIdStr(q));
       childNodes.push(ensureStandaloneQuestionNode(q, isAll));
     }
+    if (section === 'you') {
+      const n = suggestedAnswers(d).length;
+      rec.batchRow ??= h('button', { type: 'button', class: 'batch-row', 'aria-haspopup': 'dialog', onclick: openBatch }, h('span'), svgIcon('i-chev'));
+      rec.batchRow.firstElementChild.textContent = fill('batchRow', { n });
+      if (n > 1) childNodes.unshift(rec.batchRow);
+    }
     syncChildList(rec.listEl, childNodes);
     nextSections.push(rec.secEl);
   };
+
+  // What waits for a day is read by its day, the nearest first; what waits for no day comes after.
+  inSection.get('waiting')?.sort((a, b) => (Date.parse(a.due_at) || Infinity) - (Date.parse(b.due_at) || Infinity) || 0);
 
   mountCardSection('secYou', 'you', standaloneQs);
   mountCardSection('secLook', 'look');
@@ -3033,7 +3326,7 @@ function syncBoardView(d, main) {
       sectionRegistry.set('tasks', tasksRec);
     }
     tasksRec.titleSpan.textContent = t('openTasks');
-    setFlowCount(tasksRec.countSpan, projTasks.length);
+    setFlowCount(tasksRec.countSpan, projTasks.length, switchingProject());
     tasksRec.panelEl.replaceChildren(
       ...(projTasks.length ? projTasks.map(openTaskRow) : [h('p', { class: 'muted', text: t('noTasks') })]),
       ...(d.has_more_open_tasks
@@ -3120,7 +3413,7 @@ function openTaskRow(task) {
   return h('div', { class: 'q-item' },
     h('div', { class: 'q-meta' },
       metaLine(task),
-      h('span', { class: isWarn ? 'badge warn' : 'badge', text: task.status })),
+      h('span', { class: isWarn ? 'badge warn' : 'badge', text: t(`receipt_${task.status}`) })),
     h('div', { class: 'q-body' }, saidText(task.body, task.project)),
     h('div', { class: 'task-actions' },
       targetSelect,
@@ -3180,9 +3473,10 @@ function syncRows(host, rows, makeRow, dependencies) {
   const previous = listView.rows.get(host) ?? new Map();
   const next = new Map();
   let changed = rows.length !== previous.size;
+  const today = dayIn(boardTz()); // after midnight a clock alone would name the wrong day
   for (const [index, row] of rows.entries()) {
     const key = qIdStr(row);
-    const signature = JSON.stringify([row, dependencies?.(row)]);
+    const signature = JSON.stringify([row, dependencies?.(row), today]);
     const old = previous.get(key);
     const node = old?.signature === signature ? old.node : makeRow(row);
     if (node !== host.children[index]) changed = true;
@@ -3273,7 +3567,7 @@ function accessControls(a) {
     box.addEventListener('change', () => set({ on: box.checked }));
     if (state.on) {
       until = h('select', { class: 'task-select', 'data-until': name, 'aria-label': `${t('accessEnds')} ${label} ${a.id}` },
-        state.until ? h('option', { value: 'keep', text: fill('accessUntil', { time: when(state.until) }) }) : null,
+        state.until ? h('option', { value: 'keep', text: fill('accessUntil', { time: when(state.until, true) }) }) : null,
         [['', 'accessNoEnd'], ['1', 'accessHour'], ['24', 'accessDay'], ['168', 'accessWeek']]
           .map(([value, key]) => h('option', { value, text: t(key) })));
       until.value = state.until ? 'keep' : '';
@@ -3282,7 +3576,7 @@ function accessControls(a) {
       });
     }
     controls.push(...[box, until].filter(Boolean));
-    const note = state.partial ? t('accessPartial') : state.expired_at ? fill('accessEnded', { time: when(state.expired_at) }) : null;
+    const note = state.partial ? t('accessPartial') : state.expired_at ? fill('accessEnded', { time: when(state.expired_at, true) }) : null;
     return h('div', { class: 'access-row' },
       h('label', { class: 'access-switch' }, box, h('span', { text: label })),
       until, note ? h('span', { class: 'muted', text: note }) : null);
@@ -3302,16 +3596,17 @@ function accessControls(a) {
     off);
 }
 
+const accessState = (state) => `${t(state.on ? 'accessOn' : state.partial ? 'accessPartial' : 'accessOff')}${state.until ? ` ${fill('accessUntil', { time: when(state.until, true) })}` : ''}`;
+
 function accessChangeRow(c) {
-  const read = (state) => `${t(state.on ? 'accessOn' : state.partial ? 'accessPartial' : 'accessOff')}${state.until ? ` ${fill('accessUntil', { time: when(state.until) })}` : ''}`;
   let undo = null;
   if (c.undo) {
     undo = h('button', { type: 'button', class: 'ghost-btn', 'data-access-undo': c.id, text: t('undo') });
     undo.addEventListener('click', () => ownerWrite('change:' + c.id, [undo], '/owner/agents/access/undo', { change_id: c.id }));
   }
   return h('div', { class: 'access-change' },
-    h('span', { class: 'muted', text: when(c.at) }),
-    h('span', { text: `${agentName(c.agent)} \u00b7 ${t(c.switch === 'read' ? 'accessRead' : 'accessWrite')}: ${read(c.before)} \u2192 ${read(c.after)}` }),
+    h('span', { class: 'muted', text: when(c.at, true) }),
+    h('span', { text: `${agentName(c.agent)} \u00b7 ${t(c.switch === 'read' ? 'accessRead' : 'accessWrite')}: ${accessState(c.before)} \u2192 ${accessState(c.after)}` }),
     undo);
 }
 
@@ -3335,18 +3630,30 @@ function agentRow(a) {
     h('td', { class: 'agent-action' }, a.revoked_at ? null : revoke));
 }
 
+function detailValue(key, value) {
+  if (typeof value === 'boolean') return t(value ? 'yes' : 'no');
+  if (key === 'state' || key === 'prev_state') return named(CARD_WORDS.has(value) ? 'state_' : 'was_', value);
+  if (key === 'status' || key === 'receipt') return named('receipt_', value);
+  if (key === 'agent') return agentName(value);
+  if (key.endsWith('_at') || key.endsWith('_until')) return when(value, true);
+  if (typeof value === 'string') return value;
+  if (typeof value.on === 'boolean') return accessState(value);
+  return Array.isArray(value) && value.every((x) => typeof x === 'string') ? value.join(', ') : JSON.stringify(value);
+}
+
 function summary(detail) {
   if (!detail || typeof detail !== 'object') return '';
-  const text = Object.entries(detail).filter(([, v]) => v !== null && v !== undefined)
-    .map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join(' \u00b7 ');
+  // An id is kept twice, as a number and as text; once is enough to read.
+  const text = Object.entries(detail).filter(([k, v]) => v !== null && v !== undefined && !k.endsWith('_id_str'))
+    .map(([k, v]) => `${named('f_', k)}: ${detailValue(k, v)}`).join(' \u00b7 ');
   return text.length > 300 ? `${text.slice(0, 300)}\u2026` : text;
 }
 
 function activityRow(e) {
   return h('tr', {},
-    h('td', { text: when(e.at) }),
+    h('td', { text: when(e.at, true) }),
     h('td', { text: actorName(e.actor) }),
-    h('td', { text: e.action }),
+    h('td', { text: named('act_', e.action) }),
     h('td', { text: [e.project ? projectLabel(e.project) : null, e.target].filter(Boolean).join(' \u00b7 ') }),
     h('td', { class: 'detail', text: summary(e.detail) }));
 }
@@ -3410,7 +3717,7 @@ function speedView() {
     head.hidden = list.hidden = !rows.length;
     empty.hidden = Boolean(rows.length) || !(ui.speed || ui.speedFailed);
     empty.textContent = empty.hidden ? '' : t(ui.speed ? 'speedEmpty' : 'loadFailed');
-    at.textContent = ui.speed?.at ? fill('speedUpdated', { time: when(ui.speed.at) }) : '';
+    at.textContent = ui.speed?.at ? fill('speedUpdated', { time: when(ui.speed.at, true) }) : '';
     const most = Math.max(...rows.map((r) => r.speed ?? 0));
     list.replaceChildren(...rows.map((r) => {
       const item = h('li', {}, h('span', { class: 'speed-name', text: r.name }));
@@ -3711,8 +4018,7 @@ more.addEventListener('click', () => showMenu(menu.hidden));
 $('shortcuts-top').addEventListener('click', openShortcuts);
 $('find-top').addEventListener('click', () => {
   showMenu(false);
-  more.focus();   // closing the search goes back here
-  openCmdk();
+  openCmdk(more);
 });
 document.addEventListener('click', ev => {
   if (compactTop.matches && !menu.hidden && !more.contains(ev.target)) showMenu(false);
@@ -3752,6 +4058,7 @@ async function resetDemo() {
   ui.dirtyWhileSelecting = false;
   pendingReplies.clear();
   optimisticUndos.clear();
+  replyNotes.clear();
   undoStack.clear();
   ui.drafts.clear();
   ui.openCards.clear();
@@ -3766,6 +4073,8 @@ async function resetDemo() {
   ui.taskPagesLoaded = 1;
   ui.dirtyWhileTyping = false;
   ui.folds = {};
+  doneOpen.clear();
+  forgetTodos();
   ui.othersOpen = false;
   ui.error = null;
   closePreview({ restoreFocus: false });
@@ -3845,9 +4154,10 @@ $('manage-projects').addEventListener('click', openProjectsDialog);
 $('agents-side').addEventListener('click', () => selectView('agents'));
 $('activity-side').addEventListener('click', () => selectView('activity'));
 $('speed-side').addEventListener('click', () => selectView('speed'));
-for (const id of ['agents-side', 'activity-side', 'speed-side', 'shortcuts-side', 'logout-side']) {
+for (const id of ['find-side', 'agents-side', 'activity-side', 'speed-side', 'shortcuts-side', 'logout-side']) {
   $(id).addEventListener('click', () => $('side-menu').hidePopover());
 }
+$('find-side').addEventListener('click', () => openCmdk($('side-settings')));
 
 // Task Composer ("New task" / POST /owner/task) powered by single-surface ds.morphTray.
 // Explicit recipient state machine so background refreshes never silently substitute a disappeared agent.
@@ -4237,9 +4547,10 @@ function renderCmdkList() {
   list.querySelector('.ds-cmd__item[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' });
 }
 
-function openCmdk() {
+function openCmdk(trigger = document.activeElement) {
   if (!ui.data) return;
-  cmdkTriggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  cmdkTriggerEl = trigger instanceof HTMLElement ? trigger : null;
+  cmdkTriggerEl?.focus({ preventScroll: true }); // a tap does not focus a button everywhere, and Escape goes back to what had it
   const dlg = $('cmdk-dialog');
   $('cmdk-input').value = '';
   cmdkActive = 0;
@@ -4268,7 +4579,7 @@ wireModalDialog($('cmdk-dialog'), () => {
   if (cmdkTriggerEl?.isConnected) cmdkTriggerEl.focus({ preventScroll: true });
   cmdkTriggerEl = null;
 });
-$('cmdk-top').addEventListener('click', openCmdk);
+$('cmdk-top').addEventListener('click', () => openCmdk($('cmdk-top')));
 $('cmdk-close').addEventListener('click', () => closeCmdk({ restoreFocus: true }));
 $('cmdk-input').addEventListener('input', () => {
   cmdkActive = 0;
@@ -4351,7 +4662,7 @@ document.addEventListener('keydown', (ev) => {
       more.focus();
       return;
     }
-    if ($('cmdk-dialog')?.open || $('projects-dialog')?.open || $('shortcuts-dialog')?.open) return;
+    if (document.querySelector('dialog[open]:not(#pv-drawer)')) return;
     if ($('pv-drawer')?.open) { closePreview({ restoreFocus: true }); return; }
     if (composerOpen && !$('compose-dock').contains(document.activeElement)) {
       requestCloseComposer();
@@ -4361,7 +4672,7 @@ document.addEventListener('keydown', (ev) => {
   }
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable) return;
-  if ($('projects-dialog').open || $('cmdk-dialog').open || $('shortcuts-dialog').open || $('pv-drawer').open) return;
+  if (document.querySelector('dialog[open]')) return;
   if (!ui.data || ev.metaKey || ev.ctrlKey || ev.altKey) return;
   if (ev.key === '?') {
     ev.preventDefault();
@@ -4371,8 +4682,7 @@ document.addEventListener('keydown', (ev) => {
     openComposer();
   } else if (ev.key.toLowerCase() === 'r') {
     ev.preventDefault();
-    load({ preservePages: true, forceRender: true, userTriggered: true });
-    if (ui.view === 'speed') loadSpeed();
+    readAgain();
   } else if (ev.key.toLowerCase() === 't') {
     ev.preventDefault();
     cycleTheme();
@@ -4423,7 +4733,7 @@ if (ui.view === 'activity' && ui.data) loadAudit();
 if (ui.view === 'speed' && ui.data) loadSpeed();
 if (!IS_DEMO) {
   setInterval(() => {
-    if (document.visibilityState === 'visible' && ui.data && !loadingMoreTasks && !loggingOut) {
+    if (document.visibilityState === 'visible' && (ui.data || unread.has('board')) && !loadingMoreTasks && !loggingOut) {
       const staleSpeed = ui.view === 'speed' && (ui.speedFailed || Date.now() - speedReadAt > 300_000);
       return Promise.all([load({ preservePages: true }), ui.view === 'activity' && loadAudit(), staleSpeed && loadSpeed()]);
     }
