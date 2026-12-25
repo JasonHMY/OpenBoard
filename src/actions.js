@@ -261,7 +261,8 @@ export async function runAction(ctx, name, input) {
     return await action.run(ctx, input);
   } catch (e) {
     if (!(e instanceof TodoRefused)) throw e;
-    const shown = e.row && allows(ctx.agent.permissions?.actions, 'list_todos') ? { todo: e.row } : {};
+    const { actions } = ctx.agent.permissions ?? {};
+    const shown = e.row && allows(actions, 'list_todos') ? { todo: seenBy(actions, e.row) } : {};
     throw new Rejection(e.why, e.message, shown);
   }
 }
@@ -1027,17 +1028,21 @@ const todoWriter = ({ agent, adminKey }, action) => ({
   agentId: agent.id, adminKey, authorize: (c) => lockLiveAgent(c, agent.id, action),
 });
 
+// The source card's title is card content: only an agent that may read cards sees it.
+const seenBy = (actions, todo) => (allows(actions, 'read_card') ? todo : { ...todo, card_title: null });
+
 // An agent allowed to write but not to read gets no text back.
 function todoResult({ permissions, todo, ...rest }) {
   const { id, project, state, rev } = todo;
-  return { ok: true, status: 'adopted', ...rest, todo: allows(permissions.actions, 'list_todos') ? todo : { id, project, state, rev } };
+  const shown = allows(permissions.actions, 'list_todos') ? seenBy(permissions.actions, todo) : { id, project, state, rev };
+  return { ok: true, status: 'adopted', ...rest, todo: shown };
 }
 
-async function listTodoItems({ pool }, input) {
+async function listTodoItems({ pool, agent }, input) {
   const project = await existingProject(pool, input.project);
   const state = optionalEnum(input, 'state', TODO_STATES) ?? 'open';
   const { todos, next } = await listTodos(pool, project.name, state, input.cursor);
-  return { todos, next_cursor: next };
+  return { todos: todos.map((todo) => seenBy(agent.permissions?.actions, todo)), next_cursor: next };
 }
 
 async function addTodoItem(ctx, input) {

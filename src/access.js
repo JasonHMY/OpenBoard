@@ -18,9 +18,10 @@ export function allows(rule, value) {
 }
 
 // Actions added later, for lists made before them: whoever may do the first may do these too. Search is a way of
-// listing; a to-do is listed like a card and written like one.
+// listing. A to-do carries text like a card's body, so it is read by who reads cards and written by who writes them.
 const COMES_WITH = Object.freeze({
-  list_cards: ['search_cards', 'list_todos'],
+  list_cards: ['search_cards'],
+  read_card: ['list_todos'],
   write_card: ['add_todo', 'edit_todo', 'complete_todo'],
 });
 

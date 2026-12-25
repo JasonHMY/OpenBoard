@@ -2416,10 +2416,11 @@ let todoOpenRow = '';
 let todoBatch = []; // ticked in one go; they share a message and its Undo
 let todoHoldTimer = null;
 let todoToast = 0;
+const todoToasts = new Map(); // toast id -> { list: what it says will be told, said: its words for a list }
 
 function forgetTodos() {
   clearTimeout(todoHoldTimer);
-  for (const kept of [todoPresses, todoAdds, todoFolds, todoBoxes]) kept.clear();
+  for (const kept of [todoPresses, todoAdds, todoFolds, todoBoxes, todoToasts]) kept.clear();
   todoBatch = [];
   todoOpenRow = '';
 }
@@ -2499,9 +2500,9 @@ async function sendTodo(press) {
       again = false;
       continue;
     }
+    unsayTodo(press, press.want);
     press.want = press.todo.state;
     press.held = false;
-    todoBatch = todoBatch.filter((x) => x.id !== had.id);
     showStatusError(tKnown(r?.data?.error) || t('todoFailed'));
   }
   press.sending = false;
@@ -2532,9 +2533,30 @@ function undoTodos(list) {
   render();
 }
 
-const todoUndo = (message, list) => undoStack.push(message, {
-  duration: UNDO_WINDOW_MS, action: { label: t('undo'), run: () => undoTodos(list) },
-});
+function sayTodos(list, said) {
+  const id = undoStack.push(said(list), {
+    duration: UNDO_WINDOW_MS, action: { label: t('undo'), run: () => undoTodos(list) },
+    onDismiss: () => todoToasts.delete(id),
+  });
+  todoToasts.set(id, { list, said });
+  return id;
+}
+
+const saidTicked = (list) => (list.length > 1 ? fill('todoWillTellMany', { n: list.length }) : t('todoWillTell'));
+
+// A press that was not taken leaves the message that says it will be told; the last one takes the message along.
+function unsayTodo(press, state) {
+  const lost = (entry) => entry.press === press && entry.state === state;
+  todoBatch = todoBatch.filter((entry) => !lost(entry));
+  for (const [id, { list, said }] of [...todoToasts]) {
+    const left = list.filter((entry) => !lost(entry));
+    if (left.length === list.length) continue;
+    undoStack.dismiss(id, 'replaced');
+    if (!left.length) continue;
+    const next = sayTodos(left, said);
+    if (id === todoToast) { todoToast = next; todoBatch = left; }
+  }
+}
 
 function settleTodos() {
   for (const press of todoPresses.values()) press.held = false;
@@ -2550,9 +2572,9 @@ function tickTodo(todo) {
     render();
     return;
   }
-  todoBatch = [...todoBatch, { id: todo.id, was: current, press: pressTodo(todo, 'done', true) }];
+  todoBatch = [...todoBatch, { id: todo.id, was: current, state: 'done', press: pressTodo(todo, 'done', true) }];
   if (todoToast) undoStack.dismiss(todoToast, 'replaced');
-  todoToast = todoUndo(todoBatch.length > 1 ? fill('todoWillTellMany', { n: todoBatch.length }) : t('todoWillTell'), todoBatch);
+  todoToast = sayTodos(todoBatch, saidTicked);
   clearTimeout(todoHoldTimer);
   todoHoldTimer = setTimeout(settleTodos, TODO_HOLD_MS);
   render();
@@ -2563,7 +2585,7 @@ function moveTodo(todo, state) {
   todoOpenRow = '';
   todoBatch = todoBatch.filter((x) => x.id !== todo.id);
   const press = pressTodo(todo, state);
-  todoUndo(t(TODO_MOVED[state]), [{ id: todo.id, was, press }]);
+  sayTodos([{ id: todo.id, was, state, press }], () => t(TODO_MOVED[state]));
   render();
 }
 

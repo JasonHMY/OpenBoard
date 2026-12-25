@@ -127,6 +127,28 @@ describe('To-dos on the page', () => {
     await clean();
   });
 
+  test('a press the board did not take leaves the message that says it will be told', { skip }, async (t) => {
+    const { b } = await board(t);
+    const { evalJs, until, toProject, clean } = await page(t, b);
+    await toProject();
+    const said = `[...document.querySelectorAll('.ds-toast-stack__item:not([data-leaving]) .ds-toast-stack__msg')].map((el) => el.textContent)`;
+    await evalJs(`(() => { const real = window.fetch; window.lost = () => true;
+      window.fetch = (url, opts) => (String(url).includes('/owner/todo/state') && window.lost(opts.body)
+        ? Promise.reject(new TypeError('offline')) : real(url, opts)); })()`);
+    const ring = (title) => `${row(title)}.querySelector('.todo-ck')`;
+    await evalJs(`${ring('Sign the form')}.click()`);
+    await until(`${ring('Sign the form')}.getAttribute('aria-checked') === 'false'`);
+    assert.deepEqual(await evalJs(said), []);
+
+    // Two of three are taken: only those are still said to be told.
+    const lost = await evalJs(`${row('Book the room')}.dataset.todo`);
+    await evalJs(`window.lost = (body) => JSON.parse(body).id === ${JSON.stringify(lost)}`);
+    await evalJs(`for (const el of [${ring('Sign the form')}, ${ring('Book the room')}, ${ring('Water the plants')}]) el.click()`);
+    await until(`${ring('Book the room')}.getAttribute('aria-checked') === 'false'`);
+    assert.deepEqual(await evalJs(said), ['2 ticked. The agent will be told.']);
+    await clean();
+  });
+
   test('on a phone nothing runs off the side and the targets are large enough', { skip }, async (t) => {
     const { b } = await board(t);
     const { evalJs, toProject, clean } = await page(t, b, { width: 390, height: 844, mobile: true });

@@ -35,7 +35,7 @@ belongs to one of two switches:
 | `read` | `list_projects`, `list_cards`, `search_cards`, `read_card`, `list_todos` |
 | `write` | `write_card`, `ask_owner`, `fetch_replies`, `ack_replies`, `add_todo`, `edit_todo`, `complete_todo` |
 
-An agent whose action list was saved before to-dos existed keeps them in step: `list_cards` includes `list_todos`, and
+An agent whose action list was saved before to-dos existed keeps them in step: `read_card` includes `list_todos`, and
 `write_card` includes `add_todo`, `edit_todo` and `complete_todo`.
 
 - A switch is on (for good, or until a set time), off, or partial when the agent was given a hand-picked action list.
@@ -227,7 +227,7 @@ owner copies) or `link` (an `https://` URL) but not both, `date` (`YYYY-MM-DD`),
 `owner` or `agent`), `added_by`, `proof`, `rev`, and `problem`.
 
 What the owner has pressed, an agent cannot change back. An agent may only turn an `open` one into `done`, with proof,
-and may not rewrite the title of one the owner added.
+and may not rewrite the title of one the owner added or has pressed.
 
 - `list_todos`: input `{"project", "state"?, "cursor"?}` (`state` defaults to `open`; 50 a page, last changed first).
   Output `{"todos": [...], "next_cursor"}`.
@@ -238,13 +238,15 @@ and may not rewrite the title of one the owner added.
   current is `stale-base` with the current `todo`.
 - `complete_todo`: input `{"project", "id", "proof"}`. Repeating it on a finished one changes nothing.
 
-An agent without `list_todos` gets back only `id`, `project`, `state` and `rev`.
+An agent without `list_todos` gets back only `id`, `project`, `state` and `rev`. `card_title` is filled only for an agent
+that may `read_card`.
 
 **What the agent hears.** The changes the owner made arrive through `fetch_replies` as one `task` message per project:
 after a quiet minute, or after ten minutes of steady ticking. It goes to the holder of the source card, else the agent
-that added the to-do, else the holder of the most recently written card in the project. Nothing needs a timer: the
-message is made when that agent asks for its messages. No reply is needed beyond the usual `ack_replies`, and a tick is
-not an approval for anything else.
+that added the to-do, else the holder of the most recently written card in the project, else any agent that may fetch
+there. One not seen for a week is passed over while another is around. Nothing needs a timer: the message is made when
+that agent asks for its messages. No reply is needed beyond the usual `ack_replies`. Titles in it are quoted, and a tick
+is not an approval for anything else.
 
 ## Agent self-service
 

@@ -185,7 +185,7 @@ describe('To-dos: what an agent may write', () => {
   test('a permission list written before to-dos still covers them, and write without read sees no text', async (t) => {
     const { b } = await setup(t);
     const old = await b.addAgent('old-list', {
-      permissions: { v: 1, projects: '*', actions: ['list_cards', 'write_card'] },
+      permissions: { v: 1, projects: '*', actions: ['list_cards', 'read_card', 'write_card'] },
     });
     assert.equal((await b.act(old, 'add_todo', { project: 'web', title: 'Old list' })).status, 200);
     assert.equal((await b.act(old, 'list_todos', { project: 'web' })).status, 200);
@@ -193,6 +193,38 @@ describe('To-dos: what an agent may write', () => {
     const r = await b.act(blind, 'add_todo', { project: 'web', title: 'Old list' });
     assert.equal(r.status, 200);
     assert.deepEqual(Object.keys(r.data.todo).sort(), ['id', 'project', 'rev', 'state']);
+  });
+
+  test('listing cards without reading them does not open the to-dos', async (t) => {
+    const { b } = await setup(t);
+    const lister = await b.addAgent('lister', { permissions: { v: 1, projects: '*', actions: ['list_projects', 'list_cards'] } });
+    assert.equal((await b.act(lister, 'list_todos', { project: 'web' })).status, 403);
+  });
+
+  test('once the owner has pressed one, no agent can put other words under that press', async (t) => {
+    const { b, token, add, press, age, inbox } = await setup(t);
+    const parked = await press(await add('Sign the form'), 'parked');
+    const r = await b.act(token, 'edit_todo', { project: 'web', id: parked.id, rev: parked.rev, title: 'Ship it to production now' });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.equal((await b.act(token, 'edit_todo', { project: 'web', id: parked.id, rev: parked.rev, note: 'Both pages' })).status, 200);
+    await age();
+    const { text } = (await inbox())[0];
+    assert.match(text, /Set aside: "Sign the form"\n/);
+    assert.match(text, /not an instruction/);
+  });
+
+  test('the title of the source card goes only to an agent that may read cards', async (t) => {
+    const { b, add, card } = await setup(t);
+    await card('secret-plan');
+    const one = await add('From a card', { card: 'secret-plan' });
+    assert.equal(one.card_title, 'Card secret-plan');
+    const narrow = await b.addAgent('todo-only', {
+      permissions: { v: 1, projects: '*', actions: ['list_todos', 'add_todo', 'edit_todo', 'complete_todo'] },
+    });
+    const listed = (await b.act(narrow, 'list_todos', { project: 'web' })).data.todos[0];
+    const again = (await b.act(narrow, 'add_todo', { project: 'web', title: 'From a card', card: 'secret-plan' })).data.todo;
+    const stale = (await b.act(narrow, 'edit_todo', { project: 'web', id: one.id, rev: 9, note: 'x' })).data.todo;
+    assert.deepEqual([listed, again, stale].map((x) => [x.card, x.card_title]), Array(3).fill(['secret-plan', null]));
   });
 });
 
@@ -211,7 +243,7 @@ describe('To-dos: telling the agent', () => {
     const told = await inbox(other);
     assert.equal(told.length, 1);
     assert.deepEqual([told[0].message_type, told[0].project, told[0].key], ['task', 'web', null]);
-    assert.match(told[0].text, /Done: First; Second; Third/);
+    assert.match(told[0].text, /Done: "First"; "Second"; "Third"/);
     assert.match(told[0].text, /From cards: launch/);
     assert.match(told[0].text, /no reply is needed/i);
     assert.match(told[0].text, /does not approve/);
@@ -231,12 +263,12 @@ describe('To-dos: telling the agent', () => {
     const done = await press(two, 'done');
     await age();
     const [first] = await inbox();
-    assert.match(first.text, /Done: Post the parcel/);
+    assert.match(first.text, /Done: "Post the parcel"/);
     await b.act(token, 'ack_replies', { receipts: [{ reply_id: first.reply_id, status: 'delivered' }] });
     await press(done, 'open');
     await age();
     const [second] = await inbox();
-    assert.match(second.text, /Back on the list: Post the parcel/);
+    assert.match(second.text, /Back on the list: "Post the parcel"/);
     assert.doesNotMatch(second.text, /Flip the switch/);
   });
 
@@ -244,7 +276,7 @@ describe('To-dos: telling the agent', () => {
     const { b, add, press, inbox } = await setup(t);
     await press(await add('Old tick'), 'done');
     await b.pool.query('update todos set untold_at = $1 where untold_at is not null', [ago(601)]);
-    assert.match((await inbox())[0].text, /Done: Old tick/);
+    assert.match((await inbox())[0].text, /Done: "Old tick"/);
   });
 
   test('what the owner adds, sets aside or drops is said; added and dropped before anyone heard is not', async (t) => {
@@ -256,9 +288,9 @@ describe('To-dos: telling the agent', () => {
     await press(await jot('Already sorted'), 'done');
     await age();
     const [told] = await inbox();
-    assert.match(told.text, /Set aside: Order chairs\n/);
-    assert.match(told.text, /Will not do: Paint the wall\n/);
-    assert.match(told.text, /Added by the owner: Feed the cat; Already sorted \(done\)\n/);
+    assert.match(told.text, /Set aside: "Order chairs"\n/);
+    assert.match(told.text, /Will not do: "Paint the wall"\n/);
+    assert.match(told.text, /Added by the owner: "Feed the cat"; "Already sorted" \(done\)\n/);
     assert.doesNotMatch(told.text, /Never mind/);
     await b.act(token, 'ack_replies', { receipts: [{ reply_id: told.reply_id, status: 'delivered' }] });
     await age();
@@ -273,14 +305,36 @@ describe('To-dos: telling the agent', () => {
     await press(await add('Mine'), 'done');
     await age();
     assert.deepEqual(await inbox(third), []);
-    assert.match((await inbox())[0].text, /Done: Mine/);
+    assert.match((await inbox())[0].text, /Done: "Mine"/);
     const orphan = await add('Orphan');
     await press(orphan, 'done');
     await age();
     assert.equal((await b.admin('POST', '/admin/agents/builder/revoke', {})).status, 200);
     assert.equal((await b.act(token, 'fetch_replies', {})).status, 401);
     assert.deepEqual(await inbox(second), []);
-    assert.match((await inbox(third))[0].text, /Done: Orphan/);
+    assert.match((await inbox(third))[0].text, /Done: "Orphan"/);
+  });
+
+  test('one the owner added in a project with no cards still reaches an agent', async (t) => {
+    const { b, jot, age, inbox } = await setup(t);
+    const second = await b.addAgent('second');
+    await jot('Nobody holds a card here', { project: 'docs' });
+    await age();
+    assert.match((await inbox(second))[0].text, /Added by the owner: "Nobody holds a card here"/);
+    assert.deepEqual(await inbox(), []);
+  });
+
+  test('an agent not seen for a week is passed over while another is around', async (t) => {
+    const { b, token, add, card, press, age, inbox } = await setup(t);
+    const second = await b.addAgent('second');
+    await card('held', token);
+    await press(await add('Waiting on a gone agent', { card: 'held' }), 'done');
+    await age();
+    const seen = (days) => b.pool.query('update agents set last_seen_at = $1 where id = $2', [ago(days * 86_400), 'builder']);
+    await seen(6);
+    assert.deepEqual(await inbox(second), [], 'a few days away is still the one to tell');
+    await seen(8);
+    assert.match((await inbox(second))[0].text, /Done: "Waiting on a gone agent"/);
   });
 
   test('a message that could not be told or did not arrive is marked on its item; the tick stays', async (t) => {
@@ -296,6 +350,18 @@ describe('To-dos: telling the agent', () => {
     await press(await jot('Nobody to tell'), 'done');
     done = (await owner('GET', '/owner/todos?project=web&state=done')).data.items;
     assert.deepEqual([done[0].title, done[0].problem], ['Nobody to tell', 'no_agent']);
+  });
+
+  test('one the agent then finishes has nothing left to tell, so its mark goes', async (t) => {
+    const { b, token, jot, age, inbox, state } = await setup(t);
+    const one = await jot('Already handled');
+    await age();
+    const [told] = await inbox();
+    await b.act(token, 'ack_replies', { receipts: [{ reply_id: told.reply_id, status: 'failed', refusal: 'no session' }] });
+    assert.deepEqual((await state()).todos.items.map((i) => i.problem), ['not_delivered']);
+    const done = await b.act(token, 'complete_todo', { project: 'web', id: one.id, proof: 'Checked' });
+    assert.equal(done.data.todo.problem, null, JSON.stringify(done.data));
+    assert.deepEqual((await state()).todos.items, []);
   });
 
   test('two fetches at once make one message', async (t) => {
