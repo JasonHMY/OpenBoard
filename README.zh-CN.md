@@ -79,6 +79,8 @@
 
 > **一句话让 Agent 自动装好：** 把本仓库（或 [SKILL.md](SKILL.md) / [AGENT_INSTALL.md](AGENT_INSTALL.md)）交给你的 AI 编程 Agent，然后说：*"我想使用 OpenBoard。"*
 
+默认注册和邀请会开放所有助手操作，覆盖现有和今后新建的项目。说明文件放在哪个目录不影响权限。以下示例用 `--projects general` 把范围限定在 `general`，邀请时也可用 `./bin/board invite --projects general`。需要限制操作时再加 `--actions`。
+
 公开项目请用 `--preset generic`，不加 `--entry`，让客户端读取安装时生成的独立说明。即使用全局命令，写进项目的说明也可能在提交时公开本机路径、看板地址和令牌文件位置。提交前请检查差异。
 
 ### 方案 A：零服务器本地模式（推荐用于个人电脑）
@@ -89,7 +91,7 @@
 git clone https://github.com/<owner>/OpenBoard.git && cd OpenBoard
 ./bin/board detect                                                               # 只读环境检测（零写入）
 ./bin/board up                                                                   # 启动本机 SQLite 看板（http://127.0.0.1:8080）并输出登录链接
-./bin/board agent add my-agent --preset claude-code --entry /path/to/your-project/CLAUDE.md
+./bin/board agent add my-agent --projects general --preset claude-code --entry /path/to/your-project/CLAUDE.md
 ./bin/board status                                                               # 查看运行模式、健康状态、地址、数据库路径与进程号
 ```
 
@@ -112,7 +114,7 @@ git clone https://github.com/<owner>/OpenBoard.git && cd OpenBoard
 ./bin/board setup                                                                # 生成含随机密钥的 .env
 docker compose up -d --build --wait --wait-timeout 600                           # 启动看板服务（http://127.0.0.1:8080）
 ./bin/board init                                                                 # 创建首个项目并生成一次性登录链接
-./bin/board agent add my-agent --preset claude-code --entry /path/to/your-project/CLAUDE.md
+./bin/board agent add my-agent --projects general --preset claude-code --entry /path/to/your-project/CLAUDE.md
 ```
 
 移除单个 Agent 使用 `./bin/board agent remove <id>`，彻底卸载使用 `./bin/board uninstall`（默认核验受控路径与常见客户端配置零残留 `Residue: 0`，如需全盘扫描 `$HOME` 可加 `--deep`；本地模式卸载前会先执行 SQLite WAL checkpoint，并将 `board.db` 移入 macOS `~/.Trash` 或 Linux XDG 废纸篓）。**没有废纸篓或移动失败时，数据库都会永久删除。** 如果日志无法合入主文件，卸载会停止。请关闭正在读取数据库的程序后重试。需要机器可读的结果时使用 `./bin/board uninstall --local --json`。
