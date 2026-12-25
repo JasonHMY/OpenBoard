@@ -1270,7 +1270,7 @@ Owner and setup:
   board audit [--limit 50] [--before ID] [--json]
   board sessions revoke                 sign the owner out everywhere
   board doctor <agent_id> [--deep]      zero-residue check for one agent (exit 0 only on zero hits)
-  board uninstall [--check] [--force] [--deep] [--local|--docker]
+  board uninstall [--check] [--force] [--deep] [--local|--docker] [--json (local uninstall only)]
                                         remove agents, server/containers, volumes, images and files
 
 Agents (--as <id>, or BOARD_AGENT):
@@ -1431,11 +1431,10 @@ export async function main(argv, env = process.env) {
       return 0;
     }
     case '_clean-local-files': {
-      const cleaned = cleanupLocalFiles({ home: s.home, env: s.env });
-      if (!cleaned.ok) throw new CliError(1, cleaned.note);
-      if (cleaned.trashedTo) out(`   moved database to Trash: ${cleaned.trashedTo}`);
-      else if (cleaned.deletedDbPath) out(`   permanently removed database (Trash unavailable): ${cleaned.deletedDbPath}`);
-      return 0;
+      const cleaned = cleanupLocalFiles({ home: s.home, env: s.env, checkOnly: flags['dry-run'] });
+      if (flags.json) json(cleaned);
+      else if (cleaned.note) out(cleaned.note);
+      return cleaned.ok ? 0 : 1;
     }
     case 'init': {
       const projects = must(await admin(s, 'GET', '/admin/projects'), 'Listing projects').projects;

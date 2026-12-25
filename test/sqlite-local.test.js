@@ -8,7 +8,8 @@ import { describe, test } from 'node:test';
 import { createPool, migrate, tx } from '../src/db.js';
 import { openSqliteDbForHealthCheck, parseSqliteUrl, pgToSqliteSql, registerSqliteFunctions } from '../src/db-sqlite.js';
 import { acquireLocalServerLock, probeLocalServerLock } from '../src/local-lock.js';
-import { isPidAlive } from '../src/install.js';
+import { cleanupLocalFiles } from '../src/local-server.js';
+import { isPidAlive, manifestPath, newManifest, saveManifest } from '../src/install.js';
 import { REPO, freePort, run, setNextSeq, startBoard, tempDir } from './helpers.js';
 
 function cleanEnv(extra = {}) {
@@ -514,6 +515,104 @@ describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards
     const uninst = await run(path.join(REPO, 'bin', 'board'), ['uninstall'], { cwd: home, env });
     assert.equal(uninst.code, 0, uninst.all);
     assert.match(uninst.out, /Residue: 0/);
+  });
+
+  for (const fault of ['missing', 'move', 'copy', 'sidecar']) {
+    test(`archive stops misreporting the database outcome on ${fault}`, (t) => {
+      const home = tempDir('archive');
+      if (fault !== 'missing') fs.mkdirSync(path.join(home, '.Trash'));
+      const db = path.join(home, 'board.db');
+      const writer = new DatabaseSync(db);
+      writer.exec('create table sample(n integer); insert into sample values (1),(2)');
+      writer.close();
+      const rename = fs.renameSync;
+      if (fault === 'sidecar') {
+        const unlink = fs.unlinkSync;
+        t.mock.method(fs, 'unlinkSync', (file) => {
+          if (file === db + '-wal') throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+          return unlink(file);
+        });
+      } else if (fault !== 'missing') {
+        t.mock.method(fs, 'renameSync', (src, dest) => {
+          if (src === db) throw Object.assign(new Error('move failed'), { code: fault === 'copy' ? 'EXDEV' : 'ENOSPC' });
+          return rename(src, dest);
+        });
+        if (fault === 'copy') {
+          const read = fs.readFileSync;
+          t.mock.method(fs, 'readFileSync', (file, ...args) => {
+            if (file === db) throw new Error('copy failed');
+            return read(file, ...args);
+          });
+        }
+      }
+      const result = cleanupLocalFiles({ home, env: { HOME: home }, platform: fault === 'copy' ? 'linux' : 'darwin' });
+      assert.equal(fs.existsSync(db), false);
+      if (fault === 'sidecar') {
+        assert.ok(fs.existsSync(result.trashedTo));
+        assert.equal(result.deletedDbPath, null);
+        assert.match(result.note, /-wal.*locked/);
+      } else {
+        assert.equal(result.deletedDbPath, db);
+        assert.equal(result.trashedTo, null);
+        assert.match(result.note, /permanently deleted.*not moved to Trash/i);
+      }
+    });
+  }
+
+  test('archive stops before removing agents when WAL is busy and retry preserves all records', async () => {
+    const home = tempDir('busy-archive');
+    const root = path.join(home, 'data');
+    fs.mkdirSync(path.join(home, '.Trash'));
+    fs.mkdirSync(path.join(root, 'agents'), { recursive: true });
+    const db = path.join(root, 'board.db');
+    const settings = path.join(root, 'local.env');
+    fs.writeFileSync(settings, `MODE=local-sqlite\nDATABASE_URL=sqlite:${db}\n`, { mode: 0o600 });
+    const env = cleanEnv({ HOME: home, BOARD_HOME: root, BOARD_SCAN_DIRS: home });
+    const uninstall = (...args) => run(path.join(REPO, 'bin', 'board'), ['uninstall', '--local', ...args], { cwd: home, env });
+    saveManifest(root, newManifest('sample-agent', env));
+    const writer = new DatabaseSync(db);
+    writer.exec('pragma journal_mode=wal; create table sample(n integer); insert into sample values (1),(2)');
+    const reader = new DatabaseSync(db);
+    reader.exec('begin; select * from sample');
+    writer.exec('insert into sample values (3),(4),(5)');
+    writer.close();
+    const stopped = await uninstall();
+    const kept = [db, db + '-wal', settings, manifestPath(root, 'sample-agent')].every((file) => fs.existsSync(file));
+    reader.close();
+    assert.ok(kept);
+    assert.notEqual(stopped.code, 0);
+    assert.match(stopped.all, /close.*retry/i);
+    const again = await uninstall('--json');
+    assert.equal(again.code, 0, again.all);
+    const result = JSON.parse(again.out);
+    assert.equal(result.deletedDbPath, null);
+    const recovered = new DatabaseSync(result.trashedTo, { readOnly: true });
+    try {
+      assert.deepEqual(recovered.prepare('select n from sample order by n').all().map((r) => r.n), [1, 2, 3, 4, 5]);
+    } finally { recovered.close(); }
+  });
+
+  test('archive stops hiding permanent deletion in text and JSON', async () => {
+    for (const args of [[], ['--json']]) {
+      const home = tempDir('missing-trash');
+      const root = path.join(home, 'data');
+      fs.mkdirSync(root);
+      const db = path.join(root, 'board.db');
+      new DatabaseSync(db).close();
+      fs.writeFileSync(path.join(root, 'local.env'), `MODE=local-sqlite\nDATABASE_URL=sqlite:${db}\n`, { mode: 0o600 });
+      const env = cleanEnv({ HOME: home, BOARD_HOME: root, BOARD_SCAN_DIRS: home, XDG_DATA_HOME: path.join(home, 'blocked') });
+      fs.writeFileSync(env.XDG_DATA_HOME, 'unavailable');
+      const result = await run(path.join(REPO, 'bin', 'board'), ['uninstall', '--local', ...args], { cwd: home, env });
+      assert.equal(result.code, 0, result.all);
+      assert.match(result.out, /permanently deleted.*not moved to Trash/i);
+      assert.equal(fs.existsSync(db), false);
+      if (args.length) {
+        const report = JSON.parse(result.out);
+        assert.equal(report.ok, true);
+        assert.equal(report.deletedDbPath, db);
+        assert.equal(report.trashedTo, null);
+      }
+    }
   });
 
   test('R1 regressions: shell DATABASE_URL cannot hijack local up, SIGKILL + uninstall checkpoints WAL into recoverable Trash DB, BOARD_SQLITE_SYNC propagates, stale PID refused, systemd quoted', async (t) => {

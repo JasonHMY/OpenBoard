@@ -1,0 +1,1 @@
+- Fixed: Local uninstall stops on a busy database and distinguishes Trash from permanent deletion.

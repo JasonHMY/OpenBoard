@@ -113,7 +113,7 @@ docker compose up -d --build --wait --wait-timeout 600                          
 ./bin/board agent add my-agent --preset claude-code --entry /path/to/your-project/CLAUDE.md
 ```
 
-移除单个 Agent 使用 `./bin/board agent remove <id>`，彻底卸载使用 `./bin/board uninstall`（默认核验受控路径与常见客户端配置零残留 `Residue: 0`，如需全盘扫描 `$HOME` 可加 `--deep`；本地模式卸载前会先执行 SQLite WAL checkpoint，并将 `board.db` 移入 macOS `~/.Trash` 或 Linux XDG 废纸篓，废纸篓不可用时再退回直接删除）。
+移除单个 Agent 使用 `./bin/board agent remove <id>`，彻底卸载使用 `./bin/board uninstall`（默认核验受控路径与常见客户端配置零残留 `Residue: 0`，如需全盘扫描 `$HOME` 可加 `--deep`；本地模式卸载前会先执行 SQLite WAL checkpoint，并将 `board.db` 移入 macOS `~/.Trash` 或 Linux XDG 废纸篓）。**没有废纸篓或移动失败时，数据库都会永久删除。** 如果日志无法合入主文件，卸载会停止。请关闭正在读取数据库的程序后重试。需要机器可读的结果时使用 `./bin/board uninstall --local --json`。
 
 ## 系统架构
 

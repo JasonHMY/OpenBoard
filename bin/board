@@ -606,6 +606,11 @@ cmd_uninstall_local() {
   fi
   say '1. Stop local OpenBoard server and background service'
   run_cli_host _stop-local ${force_args[@]+"${force_args[@]}"} || die 'could not stop the local OpenBoard server; aborting uninstall before touching agents or data.'
+  if ((json)); then
+    cleanup_result=$(run_cli_host _clean-local-files --dry-run --json) || die 'database is not ready for removal; no agents or data removed'
+  else
+    run_cli_host _clean-local-files --dry-run || die 'database is not ready for removal; no agents or data removed'
+  fi
   say '2. Undo every agent installed on this machine'
   if [[ -d $board_home/agents ]] && [[ -n $(ls -A "$board_home/agents") ]]; then
     manifest_paths=$(run_cli_host _list-manifest-paths 2>/dev/null || true)
@@ -617,7 +622,11 @@ cmd_uninstall_local() {
   if [[ -e $board_home/relay-service.json || -e $board_home/relay.pid || -e $board_home/relay.lock || -e $board_home/relay-state.json || -e $board_home/relay-targets.json || -e $board_home/relay.log ]]; then
     run_cli_host _clean-relay-files || die 'could not clean shared relay files'
   fi
-  run_cli_host _clean-local-files || die 'could not clean local OpenBoard files'
+  if ((json)); then
+    cleanup_result=$(run_cli_host _clean-local-files --json) || die 'could not clean local OpenBoard files'
+  else
+    run_cli_host _clean-local-files || die 'could not clean local OpenBoard files'
+  fi
   if [[ -d $board_home/hooks ]]; then rmdir -- "$board_home/hooks" 2>/dev/null || say "   $board_home/hooks is not empty; left in place"; fi
   if [[ -d $board_home/agents ]]; then rmdir -- "$board_home/agents" 2>/dev/null || say "   $board_home/agents is not empty; left in place"; fi
   if [[ -d $board_home ]]; then rmdir -- "$board_home" 2>/dev/null || say "   $board_home is not empty; left in place"; fi
@@ -701,18 +710,34 @@ cmd_uninstall_docker() {
   residue_check "$before" "$env_created" docker "$deep" "$manifest_paths"
 }
 
+finish_uninstall_json() {
+  node -e '
+    const report = JSON.parse(process.argv[1] || "{}");
+    report.ok = process.argv[2] === "0";
+    console.log(JSON.stringify(report));
+  ' "$cleanup_result" "$1" >&3
+}
+
 cmd_uninstall() {
-  local check=0 force=0 deep=0 want_mode='' arg
+  local check=0 force=0 deep=0 json=0 want_mode='' arg
   for arg in "$@"; do
     case $arg in
       --check) check=1 ;;
+      --json) json=1 ;;
       --force) force=1 ;;
       --deep) deep=1 ;;
       --local) [[ -z $want_mode ]] || die 'use only one of --local or --docker'; want_mode=local ;;
       --docker) [[ -z $want_mode ]] || die 'use only one of --local or --docker'; want_mode=docker ;;
-      *) die 'usage: board uninstall [--check] [--force] [--deep] [--local|--docker]' ;;
+      *) die 'usage: board uninstall [--check] [--force] [--deep] [--local|--docker] [--json (local uninstall only)]' ;;
     esac
   done
+  if ((json)); then
+    ((check == 0)) && [[ $want_mode != docker ]] && has_local_mode || die '--json requires a local uninstall'
+    # Keep progress on stderr. Include the final residue check in the exit status.
+    cleanup_result=''
+    exec 3>&1 >&2
+    trap 'finish_uninstall_json "$?"' EXIT
+  fi
   if ((check == 1)); then
     say 'Residue check:'
     if [[ $want_mode == local ]] || [[ -z $want_mode && -f $board_home/local.env && ! -f $board_home/install.env && ! -f $root/.env ]]; then

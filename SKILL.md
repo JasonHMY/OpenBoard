@@ -113,4 +113,4 @@ Tell the user:
 - Check board status anytime with `./bin/board status`; stop or restart local mode with `./bin/board down` and `./bin/board up`.
 - Repeat step 3 for each additional local agent, or invite remote agents with `./bin/board invite`.
 - Remove one agent with `./bin/board agent remove <id>`. Check the exit code and the final `doctor` result. If it reports hits, follow [the uninstall checks](AGENT_INSTALL.md#6-hand-over-the-uninstall-commands) before claiming success.
-- Remove everything from this machine: `./bin/board uninstall` (stops any shared relay and local server first, checkpoints WAL and moves `board.db` to `~/.Trash` when available on the same volume or removes it otherwise, and ends with `Residue: 0`), then delete the checkout folder.
+- Remove everything from this machine: `./bin/board uninstall` (stops any shared relay and local server first, checkpoints WAL and moves `board.db` to Trash or permanently deletes it if Trash is unavailable or the move fails, and ends with `Residue: 0`), then delete the checkout folder.
