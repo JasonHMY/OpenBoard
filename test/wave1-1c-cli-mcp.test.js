@@ -28,10 +28,22 @@ async function runCli(argv, env) {
 }
 
 describe('Wave 1 Batch 1C: Quick Start guard, targeted uninstall + Linux XDG Trash, hook --cli, and stdio MCP bridge', () => {
-  test('README.md and README.zh-CN.md include clone step, explicit --entry path, and stdio MCP command', () => {
+  test('both quick starts have runnable clone commands, an entry path and stdio MCP', () => {
     for (const file of ['README.md', 'README.zh-CN.md']) {
       const text = fs.readFileSync(path.join(ROOT, file), 'utf8');
-      assert.match(text, /git clone https:\/\/github\.com\/<owner>\/OpenBoard\.git && cd OpenBoard/);
+      const clones = text.match(/^git clone .+$/gm);
+      assert.equal(clones.length, 2);
+      const cwd = tempDir('clone');
+      fs.mkdirSync(path.join(cwd, 'OpenBoard'));
+      for (const line of clones) {
+        assert.match(line, /^git clone https:\/\/github\.com\/[\w-]+\/OpenBoard\.git && cd OpenBoard$/);
+        for (const shell of ['bash', 'zsh']) {
+          const result = spawnSync(shell, ['-c', `git() { printf '%s\\n' "$@"; }\n${line}`], { cwd, encoding: 'utf8' });
+          if (shell === 'zsh' && result.error?.code === 'ENOENT') continue;
+          assert.equal(result.status, 0, result.stderr);
+          assert.match(result.stdout, /^clone\nhttps:\/\/github\.com\/[\w-]+\/OpenBoard\.git\n$/);
+        }
+      }
       assert.match(text, /--entry \/path\/to\/your-project\/CLAUDE\.md/);
       assert.match(text, /\.\/bin\/board --as my-agent mcp/);
     }

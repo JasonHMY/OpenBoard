@@ -83,12 +83,14 @@
 
 公开项目请用 `--preset generic`，不加 `--entry`，让客户端读取安装时生成的独立说明。即使用全局命令，写进项目的说明也可能在提交时公开本机路径、看板地址和令牌文件位置。提交前请检查差异。
 
+克隆命令里的 `OWNER` 请换成仓库或分叉仓库所在的 GitHub 账号。注册助手前，请把示例项目路径改为自己的路径。
+
 ### 方案 A：零服务器本地模式（推荐用于个人电脑）
 
 仅需 **Node 24+**（使用 Node 内置 `node:sqlite` —— 无需 Docker、无需 PostgreSQL、无需 `npm ci`）：
 
 ```sh
-git clone https://github.com/<owner>/OpenBoard.git && cd OpenBoard
+git clone https://github.com/OWNER/OpenBoard.git && cd OpenBoard
 ./bin/board detect                                                               # 只读环境检测（零写入）
 ./bin/board up                                                                   # 启动本机 SQLite 看板（http://127.0.0.1:8080）并输出登录链接
 ./bin/board agent add my-agent --projects general --preset claude-code --entry /path/to/your-project/CLAUDE.md
@@ -116,7 +118,7 @@ git clone https://github.com/<owner>/OpenBoard.git && cd OpenBoard
 需要 Docker 与 Compose v2（纯拉取模式下宿主机 Node 24 可选）：
 
 ```sh
-git clone https://github.com/<owner>/OpenBoard.git && cd OpenBoard
+git clone https://github.com/OWNER/OpenBoard.git && cd OpenBoard
 ./bin/board detect                                                               # 只读环境检测（零写入）
 ./bin/board doctor                                                               # 检查 Docker 与 8080 端口
 ./bin/board setup                                                                # 生成含随机密钥的 .env
