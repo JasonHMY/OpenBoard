@@ -243,10 +243,10 @@ that may `read_card`.
 
 **What the agent hears.** The changes the owner made arrive through `fetch_replies` as one `task` message per project:
 after a quiet minute, or after ten minutes of steady ticking. It goes to the holder of the source card, else the agent
-that added the to-do, else the holder of the most recently written card in the project, else any agent that may fetch
-there. One not seen for a week is passed over while another is around. Nothing needs a timer: the message is made when
-that agent asks for its messages. No reply is needed beyond the usual `ack_replies`. Titles in it are quoted, and a tick
-is not an approval for anything else.
+that added the to-do, else the holder of the most recently written card in the project, else any other agent there.
+Only an agent that may `list_todos` and fetch messages hears it. One not seen for a week is passed over while another is
+around. Nothing needs a timer: the message is made when that agent asks for its messages. No reply is needed beyond the
+usual `ack_replies`. Titles in it are quoted, and a tick is not an approval for anything else.
 
 ## Agent self-service
 

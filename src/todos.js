@@ -86,11 +86,15 @@ function content(input, names, adminKey) {
 
 // ---- who can hear about it
 
+// A notice carries titles, so it goes only to who may read to-dos, besides fetching and acknowledging messages.
+const canHear = (permissions) => ['list_todos', 'fetch_replies', 'ack_replies']
+  .every((action) => allows(permissions?.actions, action));
+
 // Per project, the agents that could hear it, the one seen last first.
 async function eligibleAgents(c) {
   const { rows } = await c.query('select id, permissions, last_seen_at from agents where revoked_at is null order by id');
   const list = rows.map((a) => ({ id: a.id, seen: ms(a.last_seen_at) || 0, permissions: effectivePermissions(a.permissions) }))
-    .filter((a) => allows(a.permissions?.actions, 'fetch_replies') && allows(a.permissions?.actions, 'ack_replies'))
+    .filter((a) => canHear(a.permissions))
     .sort((a, b) => b.seen - a.seen);
   const byProject = new Map();
   return (project) => {
@@ -401,8 +405,9 @@ export async function sendTodoNotices(pool, agentId) {
     if (!due(rows, Date.now())) continue;
     await tx(pool, async (c) => {
       // Lock order: agents, then to-dos, then messages.
-      const agent = await c.query('select 1 from agents where id = $1 and revoked_at is null for share', [agentId]);
-      if (!agent.rows.length) return;
+      const agent = await c.query('select permissions from agents where id = $1 and revoked_at is null for share', [agentId]);
+      const permissions = agent.rows.length ? effectivePermissions(agent.rows[0].permissions) : null;
+      if (!canHear(permissions) || !allows(permissions.projects, project)) return;
       const locked = await c.query(
         `select ${COLS} ${FROM} where t.id in (${idList(rows)}) and ${UNTOLD} order by t.id for update of t`,
         rows.map((row) => row.id),

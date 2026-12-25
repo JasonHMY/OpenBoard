@@ -364,6 +364,16 @@ describe('To-dos: telling the agent', () => {
     assert.deepEqual((await state()).todos.items, []);
   });
 
+  test('an agent whose reading is off is told nothing, even when it is the only one around', async (t) => {
+    const { b, token, add, press, age, inbox, state } = await setup(t);
+    await press(await add('Private wording'), 'done');
+    await age();
+    const writer = await b.addAgent('write-only', { permissions: { v: 1, projects: '*', actions: ['write_card', 'fetch_replies', 'ack_replies'] } });
+    assert.equal((await b.admin('POST', '/admin/agents/builder/revoke', {})).status, 200);
+    assert.deepEqual(await inbox(writer), []);
+    assert.deepEqual((await state()).todos.items.map((i) => i.problem), ['no_agent']);
+  });
+
   test('two fetches at once make one message', async (t) => {
     const { add, press, age, inbox } = await setup(t);
     await press(await add('Once'), 'done');
