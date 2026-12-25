@@ -466,6 +466,14 @@ function cardId(c) {
   return `${c.project}/${c.key}`;
 }
 
+// A card that a question or a task is about, by its title. Its key is not words to read: it goes in the tooltip.
+function aboutCard({ project, key }) {
+  return ui.data?.cards.find((c) => c.project === project && c.key === key)?.title || t('anotherCard');
+}
+function metaLine({ agent_id, project, key, created_at }) {
+  return h('span', { title: key || null, text: `${agentName(agent_id)} \u00b7 ${projectLabel(project)}${key ? ` \u00b7 ${t('about')} ${aboutCard({ project, key })}` : ''} \u00b7 ${when(created_at)}` });
+}
+
 function getDisplayData() {
   const d = ui.data;
   if (!d) return null;
@@ -2319,7 +2327,7 @@ function renderStandaloneQuestionCard(q, showProject) {
       h('div', { class: 'card-head-main', 'data-ds-flip-keep': true },
         h('div', { class: 'card-title-row' },
           showProject ? h('span', { class: 'card-proj', text: projectLabel(q.project) }) : null,
-          h('span', { class: 'card-title', text: q.key ? `${t('askLabel')} \u00b7 ${q.key}` : t('askLabel') })),
+          h('span', { class: 'card-title', title: q.key || null, text: q.key ? `${t('askLabel')} \u00b7 ${aboutCard(q)}` : t('askLabel') })),
         h('div', { class: 'card-sub-row' },
           h('span', { text: `${agentName(q.agent_id)} \u00b7 ${when(q.created_at)}` })))),
     h('div', { class: 'card-body-wrap' }, renderDecisionBox({ project: q.project, key: q.key, ask: q.body, suggest: q.suggest, options: q.options }, q, cardEl)),
@@ -2558,7 +2566,7 @@ function openTaskRow(task) {
   const isWarn = task.status === 'failed' || task.status === 'returned' || task.status === 'checking';
   return h('div', { class: 'q-item' },
     h('div', { class: 'q-meta' },
-      h('span', { text: `${agentName(task.agent_id)} \u00b7 ${projectLabel(task.project)}${task.key ? ` \u00b7 ${t('about')} ${task.key}` : ''} \u00b7 ${when(task.created_at)}` }),
+      metaLine(task),
       h('span', { class: isWarn ? 'badge warn' : 'badge', text: task.status })),
     h('div', { class: 'q-body', text: task.body }),
     h('div', { class: 'task-actions' },
@@ -2659,7 +2667,7 @@ function questionPanel(title, empty, className) {
 function answeredRow(q) {
   return h('div', { class: 'q-item' },
     h('div', { class: 'q-meta' },
-      h('span', { text: `${agentName(q.agent_id)} \u00b7 ${projectLabel(q.project)}${q.key ? ` \u00b7 ${t('about')} ${q.key}` : ''} \u00b7 ${when(q.created_at)}` }),
+      metaLine(q),
       receiptBadge(q)),
     h('div', { class: 'q-body', text: q.body }),
     q.reply_id ? h('div', { class: 'q-reply', text: q.reply }) : null,
