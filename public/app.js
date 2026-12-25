@@ -921,23 +921,13 @@ const BATCH_UNDO_MS = 15_000; // the longest the server holds a reply
 const BATCH_TOAST_MS = 10_000;
 const replyNotes = new Map(); // question -> why its answer did not go through
 
-// The option a suggestion starts with ("Ship it, then watch"), if it names no other one further on.
+// Leave explanations and ambiguous matches for the individual card. Send the option as written.
 function suggestedOption({ suggest, options }) {
-  const said = (suggest ?? '').trim().toLowerCase();
-  // After an ASCII word there must be an end to it: "Ship" is not what "Ship-shape" says.
-  const ends = (name, after) => !/[a-z0-9]$/.test(name) || /^(?:$|\s|[^\0-\x7f]|[,;:.!?)]+(?:\s|$))/.test(after);
-  const named = (options ?? []).map((option) => ({ option, name: option.trim().toLowerCase() })).filter(({ name }) => name);
-  const [first] = named.filter(({ name }) => said.startsWith(name) && ends(name, said.slice(name.length)))
-    .sort((a, b) => b.name.length - a.name.length);
-  if (!first) return null;
-  const rest = said.slice(first.name.length);
-  const again = ({ name }) => {
-    for (let at = rest.indexOf(name); at >= 0; at = rest.indexOf(name, at + 1)) {
-      if (!(/[a-z0-9]$/.test(rest.slice(0, at)) && /^[a-z0-9]/.test(name)) && ends(name, rest.slice(at + name.length))) return true;
-    }
-    return false;
-  };
-  return named.some((other) => other.name !== first.name && again(other)) ? null : first.option;
+  const unmark = (text) => text.replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, '');
+  const said = unmark(suggest ?? '');
+  if (!said) return null;
+  const matches = (options ?? []).filter((option) => unmark(option) === said);
+  return matches.length === 1 ? matches[0] : null;
 }
 
 function suggestedAnswers(d) {
@@ -964,11 +954,13 @@ function openBatch() {
   $('batch-title').textContent = t('batchTitle');
   $('batch-close').textContent = t('close');
   $('batch-all').nextElementSibling.textContent = t('batchAll');
-  $('batch-list').replaceChildren(...batch.map(({ q, option, box }) => h('label', { class: 'batch-item' }, box,
+  $('batch-list').replaceChildren(...batch.map(({ q, box }) => h('label', { class: 'batch-item' }, box,
     h('span', { class: 'batch-what' },
       h('span', { class: 'batch-title', text: aboutCard(q) }),
       h('span', { class: 'batch-proj', text: projectLabel(q.project) }),
-      h('span', { class: 'batch-pick', text: option })))));
+      h('span', { class: 'batch-question', text: q.body }),
+      h('span', {}, h('span', { class: 'suggest-lab', text: t('suggestLabel') }),
+        h('span', { class: 'batch-pick', text: q.suggest }))))));
   syncBatch();
   $('batch-dialog').showModal();
 }

@@ -1147,6 +1147,7 @@ dialog.modal::backdrop { background: rgb(0 0 0 / 48%); }
 .batch-what { flex: 1; min-width: 0; display: grid; gap: 2px; overflow-wrap: anywhere; }
 .batch-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-weight: var(--w-strong); }
 .batch-proj { color: var(--muted); font-size: 13px; }
+.batch-question, .batch-pick { white-space: pre-wrap; }
 .batch-pick { color: var(--accent-text); font-size: 14px; }
 .reply-status.bad { flex-basis: 100%; color: var(--stop); }
 .proj-edit-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }

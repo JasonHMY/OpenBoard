@@ -40,11 +40,17 @@ const rows = `all('#batch-list label').map((x) => [x.querySelector('.batch-title
 const toasts = `all('.ds-toast-stack__item:not([data-leaving]) .ds-toast-stack__msg').map((x) => x.textContent)`;
 
 describe('Decide together', () => {
-  test('only a suggestion that names one option is listed, and nothing is ticked beforehand', { skip }, async (t) => {
+  test('only an exact suggestion for one option is listed, and nothing is ticked beforehand', { skip }, async (t) => {
     const { b, act, ask } = await board(t);
     await ask('web', 'same', 'Ship it', ['Hold', 'Ship it']);
     await ask('web', 'reason', 'Tag v2.0-rc.1 first, then watch it for a day', ['Tag v2.0', 'Tag v2.0-rc.1']);
     await ask('api', 'zh', '\u5148\u53d1\u5019\u9009\u7248\u518d\u770b\u4e00\u5929', ['\u5148\u53d1\u5019\u9009\u7248', '\u76f4\u63a5\u53d1']);
+    await ask('web', 'tag', 'Tag v2.0-rc.1', ['Tag v2.0', 'Tag v2.0-rc.1']);
+    await ask('api', 'exact', '\u300c\u53d1\u5e03\u300d\u3002', ['\u53d1\u5e03', '\u53d6\u6d88']);
+    await ask('web', 'negative', 'Yes is a bad idea', ['Yes', 'No']);
+    await ask('api', 'negative', '\u53d1\u5e03\u4e0d\u5408\u9002', ['\u53d1\u5e03', '\u53d6\u6d88']);
+    await ask('api', 'case', 'yes', ['Yes', 'No']);
+    await ask('api', 'ambiguous', 'Yes', ['Yes', 'Yes!']);
     await ask('api', 'none', null, ['Yes', 'No']);
     await ask('api', 'other', 'Ask the designer', ['Yes', 'No']);
     await ask('api', 'part', 'Ship-shape comes first', ['Ship', 'Hold']);
@@ -56,9 +62,9 @@ describe('Decide together', () => {
     await evalJs(`el('.batch-row').click()`);
     await until(`el('#batch-dialog').open`);
     assert.deepEqual((await evalJs(rows)).sort(), [
-      ['Card reason', 'web', 'Tag v2.0-rc.1', false],
+      ['Card exact', 'api', '\u300c\u53d1\u5e03\u300d\u3002', false],
       ['Card same', 'web', 'Ship it', false],
-      ['Card zh', 'api', '\u5148\u53d1\u5019\u9009\u7248', false],
+      ['Card tag', 'web', 'Tag v2.0-rc.1', false],
     ]);
     const all = `el('#batch-all')`;
     assert.deepEqual(await evalJs(`[el('#batch-send').disabled, ${all}.checked]`), [true, false]);
@@ -71,6 +77,27 @@ describe('Decide together', () => {
     // On the page of one project only its own; a single one needs no list.
     await evalJs(`all('#plist .nav-row').find((x) => x.textContent.startsWith('web')).click()`);
     await until(`el('.batch-row')?.textContent === '2 have a suggestion'`);
+    await clean();
+  });
+
+  test('matching titles still show each question and the full suggestion on a phone', { skip }, async (t) => {
+    const { b, act, states } = await board(t);
+    for (const key of ['one', 'two']) {
+      await act('write_card', { project: 'web', key, base: null, title: 'Release', state: 'you',
+        ask: `Publish report ${key}?`, suggest: 'Yes!', options: ['Yes', 'No'] });
+    }
+    const { evalJs, until, clean } = await openBoardPage(t, b, { width: 390, height: 844, mobile: true });
+    await evalJs(`el('.batch-row').click()`);
+    await until(`el('#batch-dialog').open`);
+    const lines = await evalJs(`all('#batch-list label').map((row) => row.innerText)`);
+    for (const key of ['one', 'two']) {
+      assert.ok(lines.some((line) => line.includes(`Publish report ${key}?`) && line.includes('Yes!')), lines.join(' | '));
+    }
+    assert.equal(await evalJs(`el('#batch-list').scrollWidth <= el('#batch-list').clientWidth`), true);
+    assert.equal(await evalJs(`all('#batch-list input:checked').length`), 0);
+    await evalJs(`el('#batch-all').click(); el('#batch-send').click()`);
+    await until(`${toasts}.includes('2 answered as suggested')`);
+    assert.deepEqual(await states(), { one: 'waiting Yes', two: 'waiting Yes' });
     await clean();
   });
 
