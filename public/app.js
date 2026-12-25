@@ -565,49 +565,39 @@ function hasActiveUndoToastForReply(replyIdStr) {
   return false;
 }
 
-async function undoReplyEntry(entry) {
-  if (!entry || entry.state !== 'undoable' || entry.sessionEpoch !== sessionEpoch || loggingOut) return;
-  const reqEpoch = entry.sessionEpoch;
-  entry.state = 'undoing';
-  entry.suppressedDismiss = true;
-  pendingReplies.delete(entry.qKey);
-  optimisticUndos.set(entry.qKey, entry);
-  if (entry.draftBackup) {
-    ui.drafts.set(entry.qKey, entry.draftBackup);
-    persistDrafts();
+// Takes back every reply one message was about.
+async function undoReplies(entries) {
+  const list = entries.filter((entry) => entry.state === 'undoable' && entry.sessionEpoch === sessionEpoch);
+  if (!list.length || loggingOut) return;
+  const reqEpoch = sessionEpoch;
+  for (const entry of list) {
+    entry.state = 'undoing';
+    entry.suppressedDismiss = true;
+    pendingReplies.delete(entry.qKey);
+    optimisticUndos.set(entry.qKey, entry);
+    if (entry.draftBackup) ui.drafts.set(entry.qKey, entry.draftBackup);
   }
+  persistDrafts();
   render({ animateFlip: true });
 
-  let r;
-  try {
-    r = await api('/owner/reply/undo', { reply_id: entry.replyIdStr });
-  } catch {
-    if (reqEpoch !== sessionEpoch) return;
-    optimisticUndos.delete(entry.qKey);
-    showStatusError(t('undoFailed'));
-    await load({ preservePages: true, forceRender: true });
-    return;
-  }
+  const answers = await Promise.all(list.map((entry) => api('/owner/reply/undo', { reply_id: entry.replyIdStr }).catch(() => null)));
   if (reqEpoch !== sessionEpoch) return;
-  optimisticUndos.delete(entry.qKey);
-  if (r.status === 401) {
+  for (const entry of list) optimisticUndos.delete(entry.qKey);
+  if (answers.some((r) => r?.status === 401)) {
     handleUnauthorized(reqEpoch);
     return;
   }
-  if (r.status === 200) {
-    showStatusDone(t('undone'));
-    await load({ preservePages: true, forceRender: true });
-    return;
-  }
-  if (r.status === 409 && r.data?.error === 'undo_expired') {
-    if (entry.draftBackup && ui.drafts.get(entry.qKey) === entry.draftBackup) {
-      ui.drafts.delete(entry.qKey);
-      persistDrafts();
-    }
-    showStatusError(t('undoExpired'));
-  } else {
-    showStatusError(tKnown(r.data?.error) || r.data?.message || r.data?.error || t('undoFailed'));
-  }
+  const expired = (r) => r?.status === 409 && r.data?.error === 'undo_expired';
+  answers.forEach((r, i) => {
+    const { qKey, draftBackup } = list[i];
+    if (expired(r) && draftBackup && ui.drafts.get(qKey) === draftBackup) ui.drafts.delete(qKey);
+  });
+  persistDrafts();
+  const bad = answers.filter((r) => r?.status !== 200);
+  if (!bad.length) showStatusDone(t('undone'));
+  else if (bad.length < list.length) showStatusError(fill('undoneSome', { n: list.length - bad.length, bad: bad.length }));
+  else if (expired(bad[0])) showStatusError(t('undoExpired'));
+  else showStatusError(tKnown(bad[0]?.data?.error) || bad[0]?.data?.message || bad[0]?.data?.error || t('undoFailed'));
   await load({ preservePages: true, forceRender: true });
 }
 
@@ -682,42 +672,54 @@ async function retryOrReopenReply({ replyIdStr, action, btnEl, peerBtns = [], st
   await load({ preservePages: true, forceRender: true });
 }
 
-function flushOldestUndoableIfAtCap() {
-  const undoables = [...pendingReplies.values()].filter((e) => e.state === 'undoable');
-  while (undoables.length >= MAX_PENDING_UNDOS) {
-    const oldest = undoables.shift();
-    if (!oldest) break;
-    oldest.suppressedDismiss = true;
-    if (oldest.toastId) undoStack.dismiss(oldest.toastId, 'flush');
-    if (oldest.serverSynced) pendingReplies.delete(oldest.qKey);
-    else oldest.state = 'committed_awaiting_sync';
+// What a message's replies become once it can no longer take them back.
+function settleReplies(entries) {
+  for (const entry of entries) {
+    if (entry.state !== 'undoable') continue;
+    if (entry.serverSynced) pendingReplies.delete(entry.qKey);
+    else entry.state = 'committed_awaiting_sync';
   }
 }
 
-async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl, cardEl }) {
-  if (!qKey || loggingOut || pendingReplies.has(qKey) || optimisticUndos.has(qKey)) return;
+function flushOldestUndoableIfAtCap() {
+  const messages = new Map(); // replies sent together share one
+  for (const entry of pendingReplies.values()) {
+    if (entry.state === 'undoable') messages.set(entry.group, [...(messages.get(entry.group) ?? []), entry]);
+  }
+  for (const entries of [...messages.values()].slice(0, Math.max(0, messages.size - MAX_PENDING_UNDOS + 1))) {
+    for (const entry of entries) entry.suppressedDismiss = true;
+    if (entries[0].toastId) undoStack.dismiss(entries[0].toastId, 'flush');
+    settleReplies(entries);
+  }
+}
 
-  // 1. Keep draft intact until the server durably persists the reply with a 5-second undo hold window.
-  const reqEpoch = sessionEpoch;
-  const draftBackup = ui.drafts.get(qKey) ?? (typeof payload.text === 'string' ? payload.text : '');
+function sayReplied(entries, message, longest) {
+  const left = Math.min(...entries.map((entry) => Date.parse(entry.holdUntil) - Date.now()));
+  const toastId = undoStack.push(message, {
+    duration: Number.isFinite(left) ? Math.max(1500, Math.min(longest, left)) : longest,
+    action: { label: t('undo'), run: () => undoReplies(entries) },
+    onDismiss: (reason) => {
+      if (reason === 'action' || !entries.some((entry) => entry.state === 'undoable' && !entry.suppressedDismiss)) return;
+      settleReplies(entries);
+      if (!loggingOut) load({ preservePages: true, forceRender: false });
+    },
+  });
+  for (const entry of entries) entry.toastId = toastId;
+}
+
+function newReply({ qKey, card = null, payload, answerPreview, group = null, undoMs = UNDO_WINDOW_MS }) {
   const questionSnapshot = (ui.data?.questions ?? []).find((q) => qIdStr(q) === qKey) ?? null;
-  if (cardEl) {
-    cardEl.querySelectorAll('.decision-box button, .decision-box textarea').forEach((el) => { el.disabled = true; });
-  }
-  if (buttonEl) {
-    buttonEl.classList.add('is-confirmed');
-    if (payload.option) buttonEl.textContent = `\u2713 ${payload.option}`;
-  }
-
+  const id = ++replyEntrySeq;
   const entry = {
-    id: ++replyEntrySeq,
-    sessionEpoch: reqEpoch,
+    id,
+    group: group ?? id,
+    sessionEpoch,
     qKey,
     cardId: card ? cardId(card) : (questionSnapshot?.source === 'card_you' && questionSnapshot?.key ? `${questionSnapshot.project}/${questionSnapshot.key}` : null),
     questionSnapshot,
-    payload: { question_id: qKey, ...payload, undo_window_ms: UNDO_WINDOW_MS },
+    payload: { question_id: qKey, ...payload, undo_window_ms: undoMs },
     answerPreview,
-    draftBackup,
+    draftBackup: ui.drafts.get(qKey) ?? (typeof payload.text === 'string' ? payload.text : ''),
     replyIdStr: null,
     holdUntil: null,
     committedLoadSeq: null,
@@ -727,7 +729,35 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
     toastId: 0,
     sendPromise: null,
   };
+  replyNotes.delete(qKey);
   pendingReplies.set(qKey, entry);
+  return entry;
+}
+
+function replySaved(entry, data) {
+  ui.drafts.delete(entry.qKey);
+  persistDrafts();
+  entry.replyIdStr = String(data.reply_id_str ?? data.reply_id);
+  entry.holdUntil = data.hold_until ?? null;
+  entry.committedLoadSeq = loadSeq;
+  entry.state = 'undoable';
+}
+
+async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl, cardEl }) {
+  if (!qKey || loggingOut || pendingReplies.has(qKey) || optimisticUndos.has(qKey)) return;
+
+  // 1. Keep draft intact until the server durably persists the reply with a 5-second undo hold window.
+  const reqEpoch = sessionEpoch;
+  if (cardEl) {
+    cardEl.querySelectorAll('.decision-box button, .decision-box textarea').forEach((el) => { el.disabled = true; });
+  }
+  if (buttonEl) {
+    buttonEl.classList.add('is-confirmed');
+    if (payload.option) buttonEl.textContent = `\u2713 ${payload.option}`;
+  }
+
+  const entry = newReply({ qKey, card, payload, answerPreview });
+  const { draftBackup } = entry;
 
   const restoreDraftOnFailure = () => {
     pendingReplies.delete(qKey);
@@ -790,13 +820,8 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
     }
 
     // 2. Server durably saved the reply inside its 5s hold_until window -> clear draft and show Undo toast.
-    ui.drafts.delete(qKey);
-    persistDrafts();
-    entry.replyIdStr = String(r.data.reply_id_str ?? r.data.reply_id);
-    entry.holdUntil = r.data.hold_until ?? null;
-    entry.committedLoadSeq = loadSeq;
     flushOldestUndoableIfAtCap();
-    entry.state = 'undoable';
+    replySaved(entry, r.data);
 
     if (!prefersReducedMotion() && !loggingOut) {
       await sleep(160);
@@ -811,22 +836,7 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
 
     if (!loggingOut) {
       render({ animateFlip: true });
-      const toastMsg = payload.option ? fill('repliedChoice', { choice: payload.option }) : t('repliedText');
-      const holdMs = entry.holdUntil ? Math.max(1500, Math.min(UNDO_WINDOW_MS, Date.parse(entry.holdUntil) - Date.now())) : UNDO_WINDOW_MS;
-      entry.toastId = undoStack.push(toastMsg, {
-        duration: Number.isFinite(holdMs) ? holdMs : UNDO_WINDOW_MS,
-        action: {
-          label: t('undo'),
-          run: () => undoReplyEntry(entry),
-        },
-        onDismiss: (reason) => {
-          if (reason !== 'action' && !entry.suppressedDismiss && entry.state === 'undoable') {
-            if (entry.serverSynced) pendingReplies.delete(entry.qKey);
-            else entry.state = 'committed_awaiting_sync';
-            if (!loggingOut) load({ preservePages: true, forceRender: false });
-          }
-        },
-      });
+      sayReplied([entry], payload.option ? fill('repliedChoice', { choice: payload.option }) : t('repliedText'), UNDO_WINDOW_MS);
       load({ preservePages: true, forceRender: false });
     }
     return true;
@@ -834,6 +844,128 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
 
   await entry.sendPromise;
 }
+
+// ---- Decide together: the open questions whose suggestion names one of their options, in one list. Nothing is ticked
+// beforehand, since the board cannot tell which answers are easy to take back. Each goes as its own reply.
+const BATCH_UNDO_MS = 15_000; // the longest the server holds a reply, so the first is still held when the last is in
+const BATCH_TOAST_MS = 10_000;
+const replyNotes = new Map(); // question -> why its answer did not go through
+
+// The option a suggestion starts with ("Ship it, then watch"), if it names no other one further on.
+function suggestedOption({ suggest, options }) {
+  const said = (suggest ?? '').trim().toLowerCase();
+  // After an ASCII word there must be an end to it: "Ship" is not what "Ship-shape" says.
+  const ends = (name, after) => !/[a-z0-9]$/.test(name) || /^(?:$|\s|[^\0-\x7f]|[,;:.!?)]+(?:\s|$))/.test(after);
+  const named = (options ?? []).map((option) => ({ option, name: option.trim().toLowerCase() })).filter(({ name }) => name);
+  const [first] = named.filter(({ name }) => said.startsWith(name) && ends(name, said.slice(name.length)))
+    .sort((a, b) => b.name.length - a.name.length);
+  if (!first) return null;
+  const rest = said.slice(first.name.length);
+  const again = ({ name }) => {
+    for (let at = rest.indexOf(name); at >= 0; at = rest.indexOf(name, at + 1)) {
+      if (!(/[a-z0-9]$/.test(rest.slice(0, at)) && /^[a-z0-9]/.test(name)) && ends(name, rest.slice(at + name.length))) return true;
+    }
+    return false;
+  };
+  return named.some((other) => other.name !== first.name && again(other)) ? null : first.option;
+}
+
+function suggestedAnswers(d) {
+  const visible = visibleProjectSet(d);
+  return (d?.questions ?? [])
+    .filter((q) => (ui.project === ALL_PROJECT ? visible.has(q.project) : q.project === ui.project) && !pendingReplies.has(qIdStr(q)))
+    .map((q) => ({ q, option: suggestedOption(q) }))
+    .filter(({ option }) => option);
+}
+
+let batch = []; // what the open list shows: { q, option, box }
+
+function syncBatch() {
+  const n = batch.filter(({ box }) => box.checked).length;
+  $('batch-all').checked = n === batch.length;
+  $('batch-all').indeterminate = n > 0 && n < batch.length;
+  $('batch-send').textContent = fill('batchSend', { n });
+  $('batch-send').disabled = !n;
+}
+
+function openBatch() {
+  batch = suggestedAnswers(getDisplayData()).map((row) => ({ ...row, box: h('input', { type: 'checkbox', onchange: syncBatch }) }));
+  if (!batch.length) return;
+  $('batch-title').textContent = t('batchTitle');
+  $('batch-close').textContent = t('close');
+  $('batch-all').nextElementSibling.textContent = t('batchAll');
+  $('batch-list').replaceChildren(...batch.map(({ q, option, box }) => h('label', { class: 'batch-item' }, box,
+    h('span', { class: 'batch-what' },
+      h('span', { class: 'batch-title', text: aboutCard(q) }),
+      h('span', { class: 'batch-proj', text: projectLabel(q.project) }),
+      h('span', { class: 'batch-pick', text: option })))));
+  syncBatch();
+  $('batch-dialog').showModal();
+}
+
+function whyNotSent(r) {
+  if (r?.data?.error === 'question_superseded') return t('questionSuperseded');
+  if (r?.data?.error === 'agent_revoked') return t('agentRevokedReply');
+  return tKnown(r?.data?.error) || r?.data?.message || t('batchNotSent');
+}
+
+async function answerTogether(rows) {
+  const reqEpoch = sessionEpoch;
+  const group = `batch ${++replyEntrySeq}`;
+  const entries = rows.filter(({ q }) => !pendingReplies.has(qIdStr(q)) && !optimisticUndos.has(qIdStr(q)))
+    .map(({ q, option }) => newReply({ qKey: qIdStr(q), payload: { option }, answerPreview: option, group, undoMs: BATCH_UNDO_MS }));
+  if (!entries.length || loggingOut) return;
+  flushOldestUndoableIfAtCap();
+  render();
+  pillApi?.busy(t('saving'));
+  for (const entry of entries) {
+    entry.sendPromise = (async () => {
+      const r = await api('/owner/reply', entry.payload).catch(() => null);
+      if (reqEpoch !== sessionEpoch) return false;
+      if (r?.status === 401) { handleUnauthorized(reqEpoch); return false; }
+      if (r?.status === 200) { replySaved(entry, r.data); return true; }
+      pendingReplies.delete(entry.qKey);
+      replyNotes.set(entry.qKey, whyNotSent(r));
+      if (entry.cardId) ui.collapsedYou.delete(entry.cardId);
+      return false;
+    })();
+  }
+  const went = await Promise.all(entries.map((entry) => entry.sendPromise));
+  if (reqEpoch !== sessionEpoch || loggingOut) return;
+  const sent = entries.filter((_, i) => went[i]);
+  const bad = entries.filter((_, i) => !went[i]);
+  render({ animateFlip: true });
+  if (sent.length) {
+    pillApi?.dismiss();
+    sayReplied(sent, fill(bad.length ? 'batchSome' : 'batchDone', { n: sent.length, bad: bad.length }), BATCH_TOAST_MS);
+  } else {
+    showStatusError(t('batchNone'));
+  }
+  await load({ preservePages: true, forceRender: Boolean(bad.length) });
+  if (reqEpoch !== sessionEpoch) return;
+  // A question the agent rewrote meanwhile is another one now: what is said about it moves along.
+  let moved = false;
+  for (const { qKey, cardId: id } of bad) {
+    const next = resolveSupersededOpenQuestion(qKey, id);
+    if (!next || next === qKey || !replyNotes.has(qKey)) continue;
+    replyNotes.set(next, replyNotes.get(qKey));
+    replyNotes.delete(qKey);
+    moved = true;
+  }
+  if (moved) render();
+}
+
+wireModalDialog($('batch-dialog'));
+$('batch-close').addEventListener('click', () => $('batch-dialog').close());
+$('batch-all').addEventListener('change', (ev) => {
+  for (const { box } of batch) box.checked = ev.target.checked;
+  syncBatch();
+});
+$('batch-form').addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  $('batch-dialog').close();
+  answerTogether(batch.filter(({ box }) => box.checked));
+});
 
 async function signInFromLink() {
   if (location.pathname !== '/login') return;
@@ -1008,6 +1140,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   ui.dirtyWhileSelecting = false;
   pendingReplies.clear();
   optimisticUndos.clear();
+  replyNotes.clear();
   undoStack.clear();
   if (sessionChanged) {
     session = null;
@@ -1029,6 +1162,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   if ($('shortcuts-dialog')?.open) $('shortcuts-dialog').close();
   if ($('projects-dialog')?.open) $('projects-dialog').close();
   $('projects-sheet').close();
+  $('batch-dialog').close();
   render();
 }
 
@@ -1781,7 +1915,8 @@ function renderDecisionBox(c, q, cardEl) {
 
   if (!qKey) return box;
 
-  const statusEl = h('span', { class: 'reply-status' });
+  const note = replyNotes.get(qKey);
+  const statusEl = h('span', { class: note ? 'reply-status bad' : 'reply-status', role: 'status', text: note });
   const textarea = h('textarea', {
     placeholder: t('replyPlaceholder'),
     maxlength: 4000,
@@ -3050,6 +3185,12 @@ function syncBoardView(d, main) {
       liveQIds.add(qIdStr(q));
       childNodes.push(ensureStandaloneQuestionNode(q, isAll));
     }
+    if (section === 'you') {
+      const n = suggestedAnswers(d).length;
+      rec.batchRow ??= h('button', { type: 'button', class: 'batch-row', 'aria-haspopup': 'dialog', onclick: openBatch }, h('span'), svgIcon('i-chev'));
+      rec.batchRow.firstElementChild.textContent = fill('batchRow', { n });
+      if (n > 1) childNodes.unshift(rec.batchRow);
+    }
     syncChildList(rec.listEl, childNodes);
     nextSections.push(rec.secEl);
   };
@@ -3800,6 +3941,7 @@ async function resetDemo() {
   ui.dirtyWhileSelecting = false;
   pendingReplies.clear();
   optimisticUndos.clear();
+  replyNotes.clear();
   undoStack.clear();
   ui.drafts.clear();
   ui.openCards.clear();

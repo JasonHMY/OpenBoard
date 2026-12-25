@@ -202,6 +202,18 @@
     <p id="invite-error" role="alert" class="form-err"></p>
   </dialog>
 
+  <dialog id="batch-dialog" class="modal" aria-labelledby="batch-title">
+    <form id="batch-form">
+      <div class="modal-head">
+        <h2 id="batch-title"></h2>
+        <button id="batch-close" type="button" class="util-btn" data-ds-instant></button>
+      </div>
+      <label class="batch-item batch-every"><input id="batch-all" type="checkbox"><span></span></label>
+      <div id="batch-list"></div>
+      <button id="batch-send" type="submit" class="pri-btn"></button>
+    </form>
+  </dialog>
+
   <dialog id="projects-dialog" class="modal" aria-labelledby="projects-dialog-title">
     <div class="modal-head">
       <h2 id="projects-dialog-title"></h2>

@@ -1,0 +1,1 @@
+- Added: When two or more decisions come with a suggestion that names one of their options, "Needs you" offers them in one list. Tick the ones you agree with; one message can undo them all.
