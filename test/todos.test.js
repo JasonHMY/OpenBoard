@@ -379,6 +379,38 @@ describe('To-dos: telling the agent', () => {
     assert.deepEqual([done[0].title, done[0].problem], ['Nobody to tell', 'no_agent']);
   });
 
+  test('a failed retry marks every linked item but leaves a newer notice alone', async (t) => {
+    const { b, token, owner, jot, press, age, inbox, state } = await setup(t);
+    const receipt = async (reply, status) => {
+      const info = { reply_id: reply.reply_id, status, ...(status === 'failed' ? { refusal: 'offline' } : {}) };
+      assert.equal((await b.act(token, 'ack_replies', { receipts: [info] })).status, 200);
+    };
+    const retry = async (reply) => {
+      const { status, data } = await owner('POST', '/owner/task/retry', { task_id: reply.reply_id });
+      assert.equal(status, 200);
+      const [next] = await inbox();
+      assert.equal(String(next.reply_id), data.task_id_str);
+      return next;
+    };
+    const marks = async () => (await state()).todos.items.filter((x) => x.problem === 'not_delivered').map((x) => x.title).sort();
+    await jot('First');
+    await jot('Second');
+    const third = await jot('Third');
+    await age();
+    const [first] = await inbox();
+    await receipt(first, 'failed');
+    assert.deepEqual(await marks(), ['First', 'Second', 'Third']);
+    await press(third, 'done');
+    await age();
+    await receipt((await inbox())[0], 'delivered');
+    const second = await retry(first);
+    assert.deepEqual(await marks(), []);
+    await receipt(second, 'failed');
+    assert.deepEqual(await marks(), ['First', 'Second']);
+    await receipt(await retry(second), 'delivered');
+    assert.deepEqual(await marks(), []);
+  });
+
   test('one the agent then finishes has nothing left to tell, so its mark goes', async (t) => {
     const { b, token, jot, age, inbox, state } = await setup(t);
     const one = await jot('Already handled');
