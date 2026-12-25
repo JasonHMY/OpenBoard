@@ -79,6 +79,8 @@
 
 > **一句话让 Agent 自动装好：** 把本仓库（或 [SKILL.md](SKILL.md) / [AGENT_INSTALL.md](AGENT_INSTALL.md)）交给你的 AI 编程 Agent，然后说：*"我想使用 OpenBoard。"*
 
+公开项目请用 `--preset generic`，不加 `--entry`，让客户端读取安装时生成的独立说明。即使用全局命令，写进项目的说明也可能在提交时公开本机路径、看板地址和令牌文件位置。提交前请检查差异。
+
 ### 方案 A：零服务器本地模式（推荐用于个人电脑）
 
 仅需 **Node 24+**（使用 Node 内置 `node:sqlite` —— 无需 Docker、无需 PostgreSQL、无需 `npm ci`）：

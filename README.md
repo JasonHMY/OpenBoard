@@ -79,6 +79,8 @@ Local mode requires **Node 24+**. Run directly on macOS or Linux. On **Windows v
 
 > **One-sentence agent setup:** give your coding agent this repository (or [SKILL.md](SKILL.md) / [AGENT_INSTALL.md](AGENT_INSTALL.md)) and say *"I want to use OpenBoard."*
 
+For a public project, use `--preset generic` without `--entry` and point the client at the standalone instructions. A project file can expose local paths, the board URL and the token file location in Git, even with a global command. Review the diff before committing.
+
 ### Option A: Local Zero-Server Mode (recommended for laptops and desktops)
 
 Requires only **Node 24+** (uses built-in `node:sqlite` -- no Docker, no PostgreSQL, no `npm ci`):
