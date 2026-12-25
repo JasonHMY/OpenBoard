@@ -5,3 +5,4 @@
 - Fixed: Restricted agents can finish installation without being granted additional actions.
 - Fixed: Setup warns about pre-rename installations without suggesting uninstall as an upgrade step.
 - Fixed: Generated instructions and removal commands work with spaces and quotes in the installation path.
+- Fixed: The privacy scan and demo build run when called through symbolic links.

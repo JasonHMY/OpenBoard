@@ -107,3 +107,31 @@ if (process.platform === 'darwin') {
     assert.ok(fs.existsSync(path.join('/private' + dir, 'index.html')));
   });
 }
+
+for (const script of ['privacy-scan.js', 'build-static-demo.mjs']) {
+  test(`direct and symlinked ${script} run, importing it does not`, () => {
+    const cwd = tempDir('cli');
+    assert.equal(spawnSync('git', ['init', '-q'], { cwd }).status, 0);
+    fs.writeFileSync(path.join(cwd, 'sample'), 'example');
+    const deny = path.join(tempDir('terms'), 'list');
+    fs.writeFileSync(deny, 'absent-word');
+    const source = path.resolve(REPO, 'scripts', script);
+    const alias = path.join(tempDir('alias'), script);
+    fs.symlinkSync(source, alias);
+    const invoke = (args) => {
+      const result = spawnSync(process.execPath, args, { cwd, encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout;
+    };
+    for (const entry of [alias, path.relative(cwd, alias), source]) {
+      if (script === 'privacy-scan.js') {
+        assert.match(invoke([entry, '--deny-list', deny]), /privacy-scan: 1 terms, 1 files/);
+      } else {
+        const out = path.join(tempDir('output'), 'site');
+        assert.match(invoke([entry, '--out', out]), /static-demo: built/);
+        assert.ok(fs.existsSync(path.join(out, 'index.html')));
+      }
+    }
+    assert.equal(invoke(['-e', `import(${JSON.stringify(alias)})`]), '');
+  });
+}
