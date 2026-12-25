@@ -232,8 +232,9 @@ and may not rewrite the title of one the owner added or has pressed.
 - `list_todos`: input `{"project", "state"?, "cursor"?}` (`state` defaults to `open`; 50 a page, last changed first).
   Output `{"todos": [...], "next_cursor"}`.
 - `add_todo`: input `{"project", "title", "note"?, "copy"?, "link"?, "date"?, "word"?, "card"?}`. Output
-  `{"ok": true, "status": "adopted", "todo"}`. Adding the same title for the same card again returns the one that is
-  there (`status: "exists"`), including one the owner dropped or set aside.
+  `{"ok": true, "status": "adopted", "existing": false, "todo": {...}}` for a new item. Adding the same title in
+  the same project for the same card (or both without a card) returns the existing `open`, `parked` or `dropped` item
+  with `"existing": true` and the same status. If all matches are `done`, the action creates a new open item.
 - `edit_todo`: input `{"project", "id", "rev", ...fields}` for an `open` or `parked` one. A `rev` that is no longer
   current is `stale-base` with the current `todo`.
 - `complete_todo`: input `{"project", "id", "proof"}`. Repeating it on a finished one changes nothing.

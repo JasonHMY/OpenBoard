@@ -2897,35 +2897,41 @@ function moveTodo(todo, state) {
   render();
 }
 
-async function addTodo(project, input) {
+function addTodo(project, input) {
   const title = input.value.trim();
   if (!title) return;
-  const epoch = sessionEpoch;
   const cid = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   input.value = '';
   todoAll.add(project); // it has no day yet, so it stands among the rest
-  todoAdds.set(cid, {
-    id: `new:${cid}`, project, title, state: 'open', date: null, rev: 0, by: 'owner', added_by: 'owner',
+  const item = {
+    id: `new:${cid}`, cid, project, title, state: 'open', date: null, rev: 0, by: 'owner', added_by: 'owner',
     created_at: new Date().toISOString(), pending: true,
-  });
+  };
+  todoAdds.set(cid, item);
+  sendTodoAdd(item);
+}
+
+async function sendTodoAdd(item) {
+  const epoch = sessionEpoch;
+  const { project, title, cid } = item;
+  item.failed = false;
   render();
   let r = null;
   try {
     r = await api('/owner/todo/add', { project, title, cid });
   } catch { /* told below */ }
   if (epoch !== sessionEpoch) return;
-  todoAdds.delete(cid);
   if (r?.status === 401) { handleUnauthorized(epoch); return; }
   if (r?.status === 200 && r.data.todo) {
+    todoAdds.delete(cid);
     const items = ui.data?.todos?.items;
     if (items && !items.some((item) => item.id === r.data.todo.id)) items.push(r.data.todo);
     render();
     load({ preservePages: true });
     return;
   }
-  // Give the words back unless the next one is already being typed.
-  if (!input.value) input.value = title;
-  showStatusError(tKnown(r?.data?.error) || t('todoFailed'));
+  item.failed = true;
+  if (r?.data?.error) showStatusError(tKnown(r.data.error) || t('todoFailed'));
   render();
 }
 
@@ -2991,6 +2997,7 @@ function makeTodoRow(key) {
   const row = { el, ck, ring, tx, titleText, mark, proj, detail, sig: '', todo: null };
   ck.addEventListener('click', () => tickTodo(row.todo));
   tx.addEventListener('click', () => {
+    if (row.todo.failed) return sendTodoAdd(row.todo);
     todoOpenRow = todoOpenRow === key ? '' : key;
     render();
   });
@@ -3008,10 +3015,12 @@ function updateTodoRow(row, key, todo, project) {
   row.ck.setAttribute('aria-checked', String(done));
   row.ck.setAttribute('aria-label', todo.title);
   row.ck.disabled = Boolean(todo.pending);
-  row.tx.setAttribute('aria-expanded', String(open));
+  row.tx.disabled = Boolean(todo.pending && !todo.failed);
+  if (todo.pending) row.tx.removeAttribute('aria-expanded');
+  else row.tx.setAttribute('aria-expanded', String(open));
   row.titleText.textContent = todo.title;
   row.proj.textContent = project ?? '';
-  const problem = todo.problem === 'no_agent' ? 'todoNoAgent' : todo.problem === 'not_delivered' ? 'todoNotDelivered' : null;
+  const problem = todo.failed ? 'todoRetryAdd' : todo.problem === 'no_agent' ? 'todoNoAgent' : todo.problem === 'not_delivered' ? 'todoNotDelivered' : null;
   row.mark.textContent = problem ? t(problem) : done && todo.by === 'agent' ? t('todoByAgent') : '';
   row.mark.classList.toggle('bad', Boolean(problem));
   row.detail.inert = !open;

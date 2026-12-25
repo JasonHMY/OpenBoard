@@ -15,7 +15,7 @@ export const TODO_FIELDS = Object.freeze(['title', 'note', 'copy', 'link', 'date
 const ONE_LINE = new Set(['title', 'word', 'link', 'proof']);
 const CARD_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const PAGE = 50;
-const SNAPSHOT = 1000;
+const NOTICE_PAGE = 1000;
 const QUIET_MS = 60_000;
 const LONGEST_MS = 10 * 60_000;
 const PER_MESSAGE = 100;
@@ -114,11 +114,7 @@ async function recipients(c, rows, asking) {
   const out = new Map();
   for (const row of rows) {
     const can = eligible(row.project);
-    let holder = null;
-    if (row.card_key) {
-      const card = await c.query('select holder from cards where project_id = $1 and key = $2', [row.project_id, row.card_key]);
-      holder = card.rows[0]?.holder ?? null;
-    }
+    if (!can.has(asking)) continue;
     const pid = String(row.project_id);
     if (!latest.has(pid)) {
       const cards = await c.query(
@@ -127,7 +123,7 @@ async function recipients(c, rows, asking) {
       );
       latest.set(pid, cards.rows.map((r) => r.holder));
     }
-    const inTurn = [holder, row.added_by, ...latest.get(pid), ...can.keys()].filter((id) => id && can.has(id));
+    const inTurn = [row.holder, row.added_by, ...latest.get(pid), ...can.keys()].filter((id) => id && can.has(id));
     const around = (id) => id === asking || Date.now() - can.get(id) < GONE_MS;
     out.set(String(row.id), inTurn.find(around) ?? inTurn[0] ?? null);
   }
@@ -341,7 +337,7 @@ export async function todoSnapshot(pool) {
     pool.query(
       `select ${COLS} ${FROM}
        where t.state = 'open' or ${UNTOLD} or m.receipt = 'failed' or m.withdrawn_at is not null
-       order by t.due_on asc nulls last, t.created_at, t.id limit ${SNAPSHOT}`,
+       order by t.due_on asc nulls last, t.created_at, t.id`,
     ),
     pool.query(`select p.name as project, t.state, cast(count(*) as integer) as n from todos t
       join projects p on p.id = t.project_id where t.state <> 'open' group by p.name, t.state`),
@@ -392,14 +388,24 @@ function due(rows, nowMs) {
 // due for this agent is queued as a task and marked told in one transaction, with the rows locked: a press made
 // meanwhile lands afterwards and is told next time.
 export async function sendTodoNotices(pool, agentId) {
-  const pending = await pool.query(`select ${COLS} ${FROM} where ${UNTOLD} order by t.id limit ${SNAPSHOT}`);
-  if (!pending.rows.length) return;
-  const to = await recipients(pool, pending.rows, agentId);
   const groups = new Map();
-  for (const row of pending.rows) {
-    if (to.of(row) !== agentId) continue;
-    if (!groups.has(row.project)) groups.set(row.project, []);
-    if (groups.get(row.project).length < PER_MESSAGE) groups.get(row.project).push(row);
+  let after = '0';
+  for (;;) {
+    const { rows } = await pool.query(
+      `select t.id, t.project_id, p.name as project, t.added_by, c.holder, t.pressed_at, t.untold_at
+       from todos t join projects p on p.id = t.project_id
+       left join cards c on c.project_id = t.project_id and c.key = t.card_key
+       where ${UNTOLD} and t.id > cast($1 as bigint) order by t.id limit ${NOTICE_PAGE}`, [after]);
+    if (!rows.length) break;
+    const to = await recipients(pool, rows, agentId);
+    for (const row of rows) {
+      if (to.of(row) !== agentId) continue;
+      if (!groups.has(row.project)) groups.set(row.project, []);
+      const group = groups.get(row.project);
+      if (group.length < PER_MESSAGE) group.push(row);
+    }
+    if (rows.length < NOTICE_PAGE) break;
+    after = rows.at(-1).id;
   }
   for (const [project, rows] of groups) {
     if (!due(rows, Date.now())) continue;

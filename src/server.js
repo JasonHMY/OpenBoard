@@ -1453,7 +1453,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     const targetAgentId = explicitAgent ?? pre.rows[0].agent_id;
 
     return tx(pool, async (c) => {
-      // Lock target agent first, then old task row (global lock order: agents -> cards -> messages).
+      // Match sendTodoNotices: agent, linked to-dos in id order, then message.
       const agRes = await c.query(
         'select id, revoked_at, permissions from agents where id = $1 for share',
         [targetAgentId],
@@ -1462,6 +1462,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       if (!ag) throw new HttpError(404, { error: 'no_agent', message: `No agent ${targetAgentId}` });
       if (ag.revoked_at) throw new HttpError(409, { error: 'agent_revoked', message: `Agent ${targetAgentId} is revoked; pick an active agent` });
 
+      const linked = await c.query('select id from todos where notice_id = cast($1 as bigint) order by id for update', [taskId]);
       const { rows } = await c.query(
         "select m.*, p.name as project from messages m join projects p on p.id = m.project_id where m.id = cast($1 as bigint) and m.kind = 'task' for update of m",
         [taskId],
@@ -1500,6 +1501,9 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
         'update messages set withdrawn_at = coalesce(withdrawn_at, now()), superseded_by = cast($2 as bigint) where id = cast($1 as bigint)',
         [taskId, newIdStr],
       );
+      if (linked.rows.length) {
+        await c.query('update todos set notice_id = cast($2 as bigint) where notice_id = cast($1 as bigint)', [taskId, newIdStr]);
+      }
       await audit(c, {
         actor: 'owner',
         action: 'task.retry',
