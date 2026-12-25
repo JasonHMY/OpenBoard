@@ -126,4 +126,21 @@ describe('Finding the way on a phone', () => {
     }
     await clean();
   });
+
+  test('switching project sets the section numbers at once; only a number that changes rolls', { skip }, async (t) => {
+    const { b, write } = await board(t, ['one', 'two']);
+    await write('one', 'a', 'doing');
+    await write('two', 'b', 'doing');
+    await write('two', 'c', 'doing');
+    const { evalJs, until, clean } = await openBoardPage(t, b, PHONE);
+    const count = `el('[data-section="doing"] .sec-count')`;
+    await evalJs(`all('.mtab')[1].click()`);
+    assert.deepEqual(await evalJs(`[${count}.textContent, ${count}.childElementCount]`), ['1', 0]);
+    await evalJs(`all('.mtab')[2].click()`);
+    assert.deepEqual(await evalJs(`[${count}.textContent, ${count}.childElementCount]`), ['2', 0]);
+    await write('two', 'd', 'doing');
+    await evalJs(`poll()`);
+    await until(`${count}.querySelector('number-flow')`);
+    await clean();
+  });
 });

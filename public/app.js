@@ -183,7 +183,7 @@ function showStatusError(msg, opts) {
 
 // Keyed NumberFlow helper preserving inner <number-flow> across updates and locale switches.
 const flowRegistry = new WeakMap();
-function setFlowCount(host, value) {
+function setFlowCount(host, value, still = false) {
   const num = Number(value) || 0;
   // Static exports cannot authorize NumberFlow's shadow stylesheet.
   if (!CSP_NONCE) {
@@ -192,12 +192,22 @@ function setFlowCount(host, value) {
   }
   const locales = currentLocale();
   const existing = flowRegistry.get(host);
-  if (existing && existing.el?.isConnected && host.contains(existing.el)) {
-    existing.update(num, { locales });
+  // A number rolls when it changes, not when another project's takes its place: rolling measures the page each time,
+  // which is most of what a switch costs on a slow phone.
+  if (still) {
+    existing?.api.destroy();
+    flowRegistry.delete(host);
+    host.textContent = String(num);
+    return;
+  }
+  if (existing && existing.api.el?.isConnected && host.contains(existing.api.el)) {
+    if (existing.num === num && existing.locales === locales) return;
+    existing.api.update(num, { locales });
+    Object.assign(existing, { num, locales });
     return;
   }
   const api = numberFlow(host, num, { nonce: CSP_NONCE, locales });
-  if (api) flowRegistry.set(host, api);
+  if (api) flowRegistry.set(host, { api, num, locales });
   else host.textContent = String(num);
 }
 
@@ -1776,6 +1786,7 @@ function syncChildList(parent, nextNodes) {
 // Keyed board registries for persistent cards, 2-layer autoHeight, and decoupled FLIP.
 let boardHost = null;
 let boardLastProject = null;
+const switchingProject = () => boardLastProject !== null && boardLastProject !== ui.project;
 const sectionRegistry = new Map();
 const cardRegistry = new Map();
 const standaloneQRegistry = new Map();
@@ -2564,7 +2575,7 @@ function ensureSectionNode(secKey, titleText, count) {
     sectionRegistry.set(secKey, rec);
   }
   rec.titleSpan.textContent = titleText;
-  setFlowCount(rec.countSpan, count);
+  setFlowCount(rec.countSpan, count, switchingProject());
   const open = !rec.foldBtn || sectionOpen(secKey);
   rec.foldBtn?.setAttribute('aria-expanded', open ? 'true' : 'false');
   rec.listEl.hidden = !open;
@@ -3232,7 +3243,7 @@ function syncBoardView(d, main) {
       sectionRegistry.set('tasks', tasksRec);
     }
     tasksRec.titleSpan.textContent = t('openTasks');
-    setFlowCount(tasksRec.countSpan, projTasks.length);
+    setFlowCount(tasksRec.countSpan, projTasks.length, switchingProject());
     tasksRec.panelEl.replaceChildren(
       ...(projTasks.length ? projTasks.map(openTaskRow) : [h('p', { class: 'muted', text: t('noTasks') })]),
       ...(d.has_more_open_tasks

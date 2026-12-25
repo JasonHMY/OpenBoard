@@ -1,0 +1,1 @@
+- Changed: Switching projects on a phone is about twice as fast: section numbers change at once and roll only when a number itself changes.
