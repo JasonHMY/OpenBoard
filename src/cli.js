@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { allows } from './access.js';
 import { parsePgBigInt } from './ids.js';
 import { containsBoardSecret } from './secrets.js';
 import {
@@ -437,12 +438,15 @@ async function installAgent(s, id, opts, register) {
         );
       }
     }
-    const projects = await call(s, 'POST', '/api/v1/list_projects', { token, body: {} });
-    if (projects.status !== 200) throw new Error(`smoke test list_projects answered ${projects.status}`);
-    const first = projects.data.projects[0]?.name;
-    if (first) {
-      const read = await call(s, 'POST', '/api/v1/read_card', { token, body: { project: first, key: 'wb-smoke-check' } });
-      if (read.status !== 200) throw new Error(`smoke test read_card answered ${read.status}`);
+    const me = must(await call(s, 'GET', '/api/v1/me', { token }), 'Checking the new agent').agent;
+    if (me?.id !== id) throw new Error('The board returned a different agent');
+    const actions = me.permissions.actions;
+    if (allows(actions, 'list_projects')) {
+      const projects = must(await call(s, 'POST', '/api/v1/list_projects', { token, body: {} }), 'Checking projects');
+      const project = projects.projects[0]?.name;
+      if (project && allows(actions, 'read_card')) {
+        must(await call(s, 'POST', '/api/v1/read_card', { token, body: { project, key: 'wb-smoke-check' } }), 'Checking card access');
+      }
     }
     await saveRemote(manifest);
   } catch (e) {
