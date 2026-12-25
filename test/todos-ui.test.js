@@ -127,6 +127,42 @@ describe('To-dos on the page', () => {
     await clean();
   });
 
+  test('an offline add and a lost response keep their own retry without touching the next draft', { skip }, async (t) => {
+    const { b, owner } = await board(t);
+    const { evalJs, until, toProject, clean } = await page(t, b);
+    await toProject();
+    await evalJs(`(() => {
+      const real = window.fetch;
+      window.adds = [];
+      window.fetch = async (url, opts) => {
+        if (!String(url).endsWith('/owner/todo/add')) return real(url, opts);
+        window.adds.push(JSON.parse(opts.body));
+        if (window.adds.length === 1) throw new TypeError('offline');
+        const response = await real(url, opts);
+        if (window.adds.length === 2) throw new TypeError('lost response');
+        return response;
+      };
+      const form = document.querySelector('.todo-add');
+      const input = form.querySelector('input');
+      for (const title of ['First', 'Second']) { input.value = title; form.requestSubmit(); }
+      input.value = 'Next draft';
+    })()`);
+    const retry = (title) => `${row(title)}?.querySelector('.todo-tx:has(.todo-mark.bad)')`;
+    await until(`${retry('Second')}`);
+    assert.equal(await evalJs(`document.querySelector('.todo-add input').value`), 'Next draft');
+    assert.ok(await evalJs(`Boolean(${retry('First')})`));
+    await evalJs(`${retry('Second')}.click(); ${retry('First')}.click()`);
+    await until(`!document.querySelector('.todo-it:not(.gone)[data-todo^="new:"]')`);
+    const requests = await evalJs('window.adds');
+    assert.deepEqual(requests.slice(2), [requests[1], requests[0]]);
+    assert.equal(await evalJs(`document.querySelector('.todo-add input').value`), 'Next draft');
+    await evalJs(`document.querySelector('.todo-add input').value = 'Second'; document.querySelector('.todo-add').requestSubmit()`);
+    await until(`!document.querySelector('.todo-it:not(.gone)[data-todo^="new:"]')`);
+    const items = (await owner('GET', '/owner/state')).data.todos.items;
+    assert.deepEqual(items.map((i) => i.title).filter((x) => ['First', 'Second'].includes(x)).sort(), ['First', 'Second', 'Second']);
+    await clean();
+  });
+
   test('a press the board did not take leaves the message that says it will be told', { skip }, async (t) => {
     const { b } = await board(t);
     const { evalJs, until, toProject, clean } = await page(t, b);

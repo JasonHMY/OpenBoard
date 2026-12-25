@@ -2,3 +2,4 @@
 - Added: Agent actions list_todos, add_todo, edit_todo and complete_todo, and board todo on the command line. What the owner pressed, an agent cannot change back.
 - Added: Agents hear what the owner ticked in one message through fetch_replies.
 - Changed: The card section called To do is now Not started, so that To-do means the new list.
+- Fixed: An unconfirmed to-do stays on the page. Retry it without adding a duplicate or losing your next draft.
