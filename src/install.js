@@ -507,7 +507,7 @@ function scanTomlDocument(src, fileLabel) {
   return { firstTableOffset };
 }
 
-function shellQuote(arg) {
+export function shellQuote(arg) {
   return /^[A-Za-z0-9_./:@%+=,-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, "'\\''")}'`;
 }
 

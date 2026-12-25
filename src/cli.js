@@ -14,7 +14,7 @@ import {
   LAUNCHD_PLIST_NAME, machineName, manifestPath, mask, newManifest, planHookConfigEntry, planHookFile,
   probeRelayLock, purgeAgentFromRelayStateIfUnlocked, readManifest, readRelayPid, readRelayService, readToken,
   removeAgentFromRelayTargets, relayLogPath, relayPidPath, relayServicePath, saveManifest, saveRelayService,
-  saveRelayTargets, scanForId, scanForToken, step, stopSharedRelay, SYSTEMD_UNIT_NAME, tokenPath, undoManifest,
+  saveRelayTargets, scanForId, scanForToken, shellQuote, step, stopSharedRelay, SYSTEMD_UNIT_NAME, tokenPath, undoManifest,
   writeStandalone, writeToken,
 } from './install.js';
 import { isAllowedUrlIp, loadRelayState, loadRelayTargets, relayLockPath, relayStatePath, relayTargetsPath, runRelayOnce, startRelayLoop } from './relay.js';
@@ -296,7 +296,7 @@ function entryCommand(s) {
 }
 
 function entryLines(s, id, publicUrl, channel = 'pull') {
-  const cli = `${entryCommand(s)} --as ${id}`;
+  const cli = `${shellQuote(entryCommand(s))} --as ${id}`;
   return [
     '## OpenBoard',
     '',
@@ -450,14 +450,14 @@ async function installAgent(s, id, opts, register) {
     }
     await saveRemote(manifest);
   } catch (e) {
-    throw new CliError(1, `Adding ${id} stopped: ${e.message}. Undo what was done with: ${path.join(s.root, 'bin', 'board')} agent remove ${id}`);
+    throw new CliError(1, `Adding ${id} stopped: ${e.message}. Undo what was done with: ${shellQuote(entryCommand(s))} agent remove ${id}`);
   }
   const entry = manifest.entries.find((e) => e.type === 'marker_block' || e.type === 'file_created');
   out(`Agent ${id} added.`);
   out(`Token ${fingerprint(token)} saved to ${tokenPath(s.home, id)} (0600); it is not shown anywhere else.`);
   out(`Instructions written to ${entry.path}${entry.type === 'file_created' ? ' (point your agent at this file)' : ''}.`);
   out(`Manifest: ${manifestPath(s.home, id)}`);
-  out(`Uninstall: ${path.join(s.root, 'bin', 'board')} agent remove ${id}`);
+  out(`Uninstall: ${shellQuote(entryCommand(s))} agent remove ${id}`);
   return 0;
 }
 
