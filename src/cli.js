@@ -234,10 +234,10 @@ async function speed(s, id, flags) {
   const since = asked !== null || !last ? today - (asked ?? 31) + 1
     : Math.max(today - 30, Math.min(today - 1, Date.parse(last) / 86_400_000));
   const { days, unread } = await collect(since);
+  if (unread.length) throw new CliError(1, `Could not read all ${unread.join(' or ')} logs. No speed data uploaded.`);
   let rejected = 0;
   for (const batch of batches(days)) rejected += (await send(batch)).rejected_rows;
   json({ ok: true, days: days.length, rows: days.reduce((n, d) => n + d.rows.length, 0), rejected_rows: rejected });
-  if (unread.length) throw new CliError(1, `No ${unread.join(' or ')} log file could be read`);
   return 0;
 }
 

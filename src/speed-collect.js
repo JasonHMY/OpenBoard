@@ -171,7 +171,9 @@ function* walk(dir, suffixes) {
   let entries;
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
+  } catch (e) {
+    // Missing optional log roots are normal. Other failures make this collection incomplete.
+    if (e.code !== 'ENOENT') yield null;
     return;
   }
   for (const entry of entries) {
@@ -212,25 +214,24 @@ const SOURCES = [
 ];
 
 // Every reply that ended since `since` (ms), as [{day, rows: [[epochHour, model, replies, samples, tokens, ms]]}].
-// `unread` names a tool none of whose files could be read.
+// `unread` names each tool with an incomplete scan. A preview may still show readable files.
 export async function collectSpeed({ env = process.env, since, now = Date.now() }) {
   const home = env.HOME || os.homedir();
   const hours = new Map();
   const unread = [];
   for (const source of SOURCES) {
     const replies = new Map();
-    let files = 0;
-    let failed = 0;
+    let failed = false;
     for (const file of source.files(env, home)) {
+      if (!file) { failed = true; continue; }
       try {
         if (fs.statSync(file).mtimeMs < since) continue;
-        files += 1;
         for (const [key, reply] of await source.read(file)) replies.set(key, replies.has(key) ? source.merge(replies.get(key), reply) : reply);
       } catch {
-        failed += 1;
+        failed = true;
       }
     }
-    if (failed && failed === files) unread.push(source.name);
+    if (failed) unread.push(source.name);
     for (const reply of replies.values()) {
       const { model, end, tokens, ms } = source.done(reply);
       if (end < since || end > now + 300_000) continue;

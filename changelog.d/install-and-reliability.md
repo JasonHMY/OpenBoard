@@ -1,3 +1,4 @@
 - Fixed: Local uninstall stops on a busy database and distinguishes Trash from permanent deletion.
 - Fixed: Residue checks show locations and match types without displaying file contents.
 - Fixed: Older decisions remain visible behind a large backlog of waiting cards.
+- Fixed: Incomplete local log reads no longer overwrite previously collected model speed totals.
