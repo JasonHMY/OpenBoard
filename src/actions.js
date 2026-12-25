@@ -1,10 +1,13 @@
 import crypto from 'node:crypto';
-import { accessOf, effectivePermissions, switchOf } from './access.js';
+import { accessOf, allows, effectivePermissions, switchOf } from './access.js';
 import { audit, isSqlite, tx } from './db.js';
 import { formatWireId, formatWireIdStr, parsePgBigInt } from './ids.js';
 import { containsBoardSecret } from './secrets.js';
+import {
+  TODO_LIMITS, TODO_STATES, TodoRefused, addTodo, completeTodo, editTodo, listTodos, sendTodoNotices,
+} from './todos.js';
 
-// The eight agent actions. HTTP (src/server.js) and MCP (src/mcp.js) both go through runAction().
+// The agent actions. HTTP (src/server.js) and MCP (src/mcp.js) both go through runAction().
 
 // A refused action. The body has the same shape on HTTP and in an MCP tool result.
 export class Rejection extends Error {
@@ -57,6 +60,8 @@ const HTTP_STATUS = Object.freeze({
   'stale-base': 409,
   conflict: 409,
   credential_blocked: 422,
+  owner_decided: 409,
+  not_open: 409,
 });
 
 export const CARD_STATES = Object.freeze(['todo', 'doing', 'queued', 'waiting', 'you', 'stopped', 'done']);
@@ -84,6 +89,16 @@ const LIMITS = Object.freeze({
 const projectArg = { type: 'string', description: 'Project name.' };
 const keyArg = { type: 'string', description: 'Card key, unique within the project (letters, digits, . _ -; up to 80).' };
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
+const todoId = { type: ['string', 'integer'], description: 'To-do id.' };
+const todoText = (name, description) => ({ type: ['string', 'null'], maxLength: TODO_LIMITS[name], description });
+const todoFields = {
+  title: { type: 'string', maxLength: TODO_LIMITS.title, description: 'One line saying what the owner has to do.' },
+  note: todoText('note', 'What the owner needs to know to do it.'),
+  copy: todoText('copy', 'Text the owner can copy with one press. Not together with link.'),
+  link: todoText('link', 'https:// page the owner can open. Not together with copy.'),
+  date: { type: ['string', 'null'], description: 'The day it is for, YYYY-MM-DD. Without one it is not urgent.' },
+  word: todoText('word', 'A short word beside the date, such as "at the office".'),
+};
 
 export const ACTIONS = Object.freeze([
   {
@@ -190,6 +205,38 @@ export const ACTIONS = Object.freeze([
     }, ['receipts']),
     run: ackReplies,
   },
+  {
+    name: 'list_todos',
+    title: 'List to-dos',
+    description: 'List one project\'s to-dos in one state (open unless said), last changed first. Pass next_cursor back as cursor for more.',
+    inputSchema: object({
+      project: projectArg,
+      state: { type: 'string', enum: TODO_STATES },
+      cursor: { type: 'string', description: 'next_cursor of the previous page.' },
+    }, ['project']),
+    run: listTodoItems,
+  },
+  {
+    name: 'add_todo',
+    title: 'Add a to-do',
+    description: 'Put something the owner has to do in person, and that no agent is waiting for, on the project\'s to-do list. A decision, or anything that blocks you, belongs on a you card or ask_owner; what you can do yourself does not belong here. The same title from the same card returns the one already there.',
+    inputSchema: object({ project: projectArg, ...todoFields, card: { type: 'string', description: 'Key of the card it came from.' } }, ['project', 'title']),
+    run: addTodoItem,
+  },
+  {
+    name: 'edit_todo',
+    title: 'Edit a to-do',
+    description: 'Change the text or date of an open or set-aside to-do. rev is the one you read; null clears a field. The title of a to-do the owner wrote cannot be changed.',
+    inputSchema: object({ project: projectArg, id: todoId, rev: { type: 'integer', minimum: 1 }, ...todoFields }, ['project', 'id', 'rev']),
+    run: editTodoItem,
+  },
+  {
+    name: 'complete_todo',
+    title: 'Mark a to-do done',
+    description: 'Mark an open to-do done when you can show it is, giving that proof. Once the owner has pressed it, only the owner changes it.',
+    inputSchema: object({ project: projectArg, id: todoId, proof: { type: 'string', maxLength: TODO_LIMITS.proof } }, ['project', 'id', 'proof']),
+    run: completeTodoItem,
+  },
 ]);
 
 const BY_NAME = new Map(ACTIONS.map((a) => [a.name, a]));
@@ -210,13 +257,17 @@ export async function runAction(ctx, name, input) {
   for (const k of Object.keys(input)) {
     if (!allowed.has(k)) throw new Rejection('invalid-input', `Unknown field: ${k}`);
   }
-  return action.run(ctx, input);
+  try {
+    return await action.run(ctx, input);
+  } catch (e) {
+    if (!(e instanceof TodoRefused)) throw e;
+    const { actions } = ctx.agent.permissions ?? {};
+    const shown = e.row && allows(actions, 'list_todos') ? { todo: seenBy(actions, e.row) } : {};
+    throw new Rejection(e.why, e.message, shown);
+  }
 }
 
-export function allows(rule, value) {
-  if (rule === '*') return true;
-  return Array.isArray(rule) && rule.includes(value);
-}
+export { allows };
 
 // write_base is "<version>.<mac>": opaque to agents, so a write must start from a read.
 export function writeBase(baseKey, project, key, version) {
@@ -766,6 +817,8 @@ async function askOwner({ pool, agent, adminKey }, input) {
 }
 
 async function fetchReplies({ pool, agent }, input) {
+  // What the owner changed on the to-do list goes out now. A notice that fails waits for the next fetch: replies do not.
+  await sendTodoNotices(pool, agent.id).catch((e) => process.emitWarning(`to-do notice not queued: ${e.message}`));
   const after = input.after === undefined ? '0' : parsePgBigInt(input.after, { allowZero: true });
   if (after === null) throw new Rejection('invalid-input', 'after must be 0 or a positive integer id');
   const limit = optionalInt(input, 'limit', 1, 20) ?? 20;
@@ -967,6 +1020,44 @@ async function ackReplies({ pool, agent, adminKey }, input) {
     }
     return { receipts: out };
   });
+}
+
+// ---- to-dos (the rules are in src/todos.js)
+
+const todoWriter = ({ agent, adminKey }, action) => ({
+  agentId: agent.id, adminKey, authorize: (c) => lockLiveAgent(c, agent.id, action),
+});
+
+// The source card's title is card content: only an agent that may read cards sees it.
+const seenBy = (actions, todo) => (allows(actions, 'read_card') ? todo : { ...todo, card_title: null });
+
+// An agent allowed to write but not to read gets no text back.
+function todoResult({ permissions, todo, ...rest }) {
+  const { id, project, state, rev } = todo;
+  const shown = allows(permissions.actions, 'list_todos') ? seenBy(permissions.actions, todo) : { id, project, state, rev };
+  return { ok: true, status: 'adopted', ...rest, todo: shown };
+}
+
+async function listTodoItems({ pool, agent }, input) {
+  const project = await existingProject(pool, input.project);
+  const state = optionalEnum(input, 'state', TODO_STATES) ?? 'open';
+  const { todos, next } = await listTodos(pool, project.name, state, input.cursor);
+  return { todos: todos.map((todo) => seenBy(agent.permissions?.actions, todo)), next_cursor: next };
+}
+
+async function addTodoItem(ctx, input) {
+  await existingProject(ctx.pool, input.project);
+  return todoResult(await addTodo(ctx.pool, todoWriter(ctx, 'add_todo'), input));
+}
+
+async function editTodoItem(ctx, input) {
+  await existingProject(ctx.pool, input.project);
+  return todoResult(await editTodo(ctx.pool, todoWriter(ctx, 'edit_todo'), input));
+}
+
+async function completeTodoItem(ctx, input) {
+  await existingProject(ctx.pool, input.project);
+  return todoResult(await completeTodo(ctx.pool, todoWriter(ctx, 'complete_todo'), input));
 }
 
 async function existingProject(pool, name) {

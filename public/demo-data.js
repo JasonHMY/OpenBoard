@@ -44,8 +44,8 @@ function allows(rule, item) {
 // The server's two switches (read and write), kept in memory for the demo: `actions` are the ones allowed for good,
 // `until` holds a switch that is on for a limited time.
 const SWITCHES = {
-  read: ['list_projects', 'list_cards', 'search_cards', 'read_card'],
-  write: ['write_card', 'ask_owner', 'fetch_replies', 'ack_replies'],
+  read: ['list_projects', 'list_cards', 'search_cards', 'read_card', 'list_todos'],
+  write: ['write_card', 'ask_owner', 'fetch_replies', 'ack_replies', 'add_todo', 'edit_todo', 'complete_todo'],
 };
 
 function switchState(agent, name) {
@@ -140,10 +140,40 @@ function buildInitialAudit() {
   return entries;
 }
 
+// The owner's own to-dos in the made-up projects: today's, dated, undated, one set aside and one done.
+function buildDemoTodos(tz) {
+  const day = (ahead) => new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(Date.now() + ahead * 86_400_000);
+  const todo = (id, project, title, fields = {}) => ({
+    id: String(id), project, title, note: null, copy: null, link: null, date: null, word: null, card: null,
+    card_title: null, state: 'open', by: 'agent', added_by: 'claude-code', proof: null, rev: 1, problem: null,
+    created_at: isoOffset(300 - id), updated_at: isoOffset(300 - id), ...fields,
+  });
+  return [
+    todo(1, 'api-server', 'Approve the new OAuth scopes in the provider console', {
+      date: day(0), card: 'oauth-rollout', card_title: 'Approve OAuth refresh-token rotation window',
+      note: 'Only the account owner can press Approve there.',
+    }),
+    todo(2, 'web-app', 'Send the release note to the design channel', {
+      date: day(0), added_by: 'codex-worker', copy: 'Version 2.4 is ready: motion and contrast checks passed.',
+    }),
+    todo(3, 'web-app', 'Renew the preview domain', {
+      date: day(3), word: 'due', link: 'https://example.com/domains', added_by: 'codex-worker',
+    }),
+    todo(4, 'web-app', 'Pick a name for the dark theme', { by: 'owner', added_by: 'owner' }),
+    todo(5, 'cli-tools', 'Try the installer on a clean machine', { by: 'owner', added_by: 'owner' }),
+    todo(6, 'web-app', 'Draft the changelog headline', { state: 'parked', by: 'owner' }),
+    todo(7, 'web-app', 'Turn on the preview build', {
+      state: 'done', proof: 'The preview build finished', rev: 2, added_by: 'codex-worker',
+    }),
+  ];
+}
+
 function buildInitialState() {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   return {
-    tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    tz,
     preview_origins: [],
+    todos: buildDemoTodos(tz),
     projects: [
       { name: 'api-server', display_name: 'API Server', sort_order: 10, in_others: false, hidden: false, icon: 'server', created_at: isoOffset(4200) },
       { name: 'web-app', display_name: 'Web App', sort_order: 20, in_others: false, hidden: false, icon: 'globe', created_at: isoOffset(4100) },
@@ -183,7 +213,7 @@ function buildInitialState() {
         label: 'Gemini CLI',
         kind: 'gemini-cli',
         channel: 'pull',
-        permissions: { v: 1, projects: ['cli-tools', 'infra-ops'], actions: ['list_projects', 'list_cards', 'search_cards', 'read_card'] },
+        permissions: { v: 1, projects: ['cli-tools', 'infra-ops'], actions: ['list_projects', 'list_cards', 'search_cards', 'read_card', 'list_todos'] },
         last_seen_at: isoOffset(200),
         revoked_at: null,
       },
@@ -702,6 +732,68 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
     return { status: 200, data: { ok: true, agent: structuredClone(agentView(agent)) } };
   }
 
+  // To-dos, with the server's answers. No agent hears anything here.
+  function todoSnapshot() {
+    const counts = {};
+    for (const item of db.todos) {
+      if (item.state === 'open') continue;
+      counts[item.project] ??= { parked: 0, done: 0, dropped: 0 };
+      counts[item.project][item.state] += 1;
+    }
+    return { items: db.todos.filter((item) => item.state === 'open'), counts };
+  }
+
+  const todoInvalid = (message) => ({ status: 400, data: { error: 'invalid_input', message } });
+  const todoMissing = { status: 404, data: { error: 'not_found' } };
+  const hasProject = (name) => db.projects.some((x) => x.name === name);
+
+  function listTodos(params) {
+    const state = params.get('state');
+    if (!['parked', 'done', 'dropped'].includes(state)) return todoInvalid('state must be parked, done or dropped');
+    if (!hasProject(params.get('project'))) return todoMissing;
+    const items = db.todos.filter((item) => item.project === params.get('project') && item.state === state)
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || Number(b.id) - Number(a.id));
+    const from = params.get('cursor') ? items.findIndex((item) => item.id === params.get('cursor')) + 1 : 0;
+    const shown = items.slice(from, from + 50);
+    return { status: 200, data: { items: structuredClone(shown), next: items.length > from + 50 ? shown.at(-1).id : null } };
+  }
+
+  const addedByCid = new Map();
+
+  function addTodo(body) {
+    const title = typeof body?.title === 'string' ? body.title.trim() : '';
+    if (!title || title.length > 80 || /[\n\r]/.test(title)) return todoInvalid('title must be 1-80 characters on one line');
+    if (CREDENTIAL.test(title)) return { status: 422, data: { error: 'credential_blocked' } };
+    if (!hasProject(body.project)) return todoMissing;
+    let item = db.todos.find((x) => x.id === addedByCid.get(body.cid));
+    if (!item) {
+      const at = new Date().toISOString();
+      item = {
+        id: String(++db.nextId), project: body.project, title, note: null, copy: null, link: null, date: null,
+        word: null, card: null, card_title: null, state: 'open', by: 'owner', added_by: 'owner', proof: null, rev: 1,
+        problem: null, created_at: at, updated_at: at,
+      };
+      db.todos.push(item);
+      if (body.cid) addedByCid.set(body.cid, item.id);
+      recordAudit('owner', 'todo.add', item.project, `todo:${item.id}`, { title });
+    }
+    return { status: 200, data: { todo: structuredClone(item) } };
+  }
+
+  function setTodo(body) {
+    const item = db.todos.find((x) => x.id === String(body?.id) && x.project === body.project);
+    if (!['open', 'done', 'parked', 'dropped'].includes(body?.state)) return todoInvalid('state is not one of the four');
+    if (!item) return todoMissing;
+    if (item.state !== body.state) {
+      if (item.rev !== body.rev) return { status: 409, data: { error: 'todo_changed', todo: structuredClone(item) } };
+      Object.assign(item, {
+        state: body.state, by: 'owner', proof: null, rev: item.rev + 1, updated_at: new Date().toISOString(),
+      });
+      recordAudit('owner', 'todo.state', item.project, `todo:${item.id}`, { title: item.title, state: item.state });
+    }
+    return { status: 200, data: { todo: structuredClone(item) } };
+  }
+
   async function handle(pathname, body) {
     const url = new URL(pathname, 'http://demo.invalid');
     const p = url.pathname;
@@ -799,11 +891,14 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
           recent_tasks: structuredClone(db.recent_tasks.slice(0, 50).map((tk) => mapTask(tk, agById))),
           agents: structuredClone(db.agents.map(agentView)),
           access_changes: structuredClone(accessChanges()),
+          todos: structuredClone(todoSnapshot()),
         },
       };
     }
 
     if (p === '/owner/speed' && body === undefined) return { status: 200, data: demoSpeed() };
+
+    if (p === '/owner/todos' && body === undefined) return listTodos(url.searchParams);
 
     if (p === '/owner/audit' && body === undefined) {
       const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 100, 1), 500);
@@ -824,6 +919,9 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
     }
 
     await wait();
+
+    if (p === '/owner/todo/add') return addTodo(body);
+    if (p === '/owner/todo/state') return setTodo(body);
 
     if (p === '/owner/reply') {
       const questionId = parsePosInt(body?.question_id, { allowZero: false });

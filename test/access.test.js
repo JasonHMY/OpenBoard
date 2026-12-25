@@ -9,8 +9,8 @@ import { writeToken } from '../src/install.js';
 import { REPO, setNextSeq, startBoard, tempDir } from './helpers.js';
 
 const execFileP = promisify(execFile);
-const READ = ['list_projects', 'list_cards', 'search_cards', 'read_card'];
-const WRITE = ['write_card', 'ask_owner', 'fetch_replies', 'ack_replies'];
+const READ = ['list_projects', 'list_cards', 'search_cards', 'read_card', 'list_todos'];
+const WRITE = ['write_card', 'ask_owner', 'fetch_replies', 'ack_replies', 'add_todo', 'edit_todo', 'complete_todo'];
 const soon = (ms) => new Date(Date.now() + ms).toISOString();
 
 describe('owner-managed read and write switches', () => {
@@ -225,7 +225,8 @@ describe('owner-managed read and write switches', () => {
     assert.equal((await board.act(token, 'ask_owner', { project: 'alpha', question: 'ok?' })).status, 200);
     const [on] = await changes(id);
     assert.equal((await owner('POST', '/owner/agents/access/undo', { change_id: on.id })).status, 200);
-    assert.deepEqual((await stored(id)).actions, ['write_card']);
+    // What was in effect comes back: write_card carries the to-do writes with it.
+    assert.deepEqual((await stored(id)).actions, ['write_card', 'add_todo', 'edit_todo', 'complete_todo']);
     assert.deepEqual((await row(id)).permissions.projects, ['alpha'], 'switches never widen the project list');
   });
 

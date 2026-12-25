@@ -103,6 +103,34 @@ create index if not exists messages_open_outbound on messages (agent_id, id)
 create index if not exists messages_open_tasks on messages (id)
   where kind = 'task' and cancelled_at is null and superseded_by is null and (acked_at is null or receipt in ('checking', 'failed'));
 
+-- What only the owner can do and no agent waits for (src/todos.js). told is the state an agent last heard of.
+create table if not exists todos (
+  id          integer primary key autoincrement,
+  project_id  bigint not null references projects(id),
+  title       text not null,
+  note        text,
+  copy_text   text,
+  link        text,
+  due_on      text,
+  word        text,
+  card_key    text,
+  added_by    text references agents(id),  -- null: the owner
+  state       text not null check (state in ('open', 'done', 'parked', 'dropped')),
+  changed_by  text not null check (changed_by in ('owner', 'agent')),
+  proof       text,
+  told        text,
+  untold_at   timestamptz,
+  pressed_at  timestamptz,
+  owner_at    timestamptz,
+  notice_id   bigint references messages(id),
+  cid         text unique,
+  rev         integer not null check (rev > 0),
+  created_at  timestamptz not null default (now()),
+  updated_at  timestamptz not null default (now())
+);
+create index if not exists todos_project on todos (project_id, state, updated_at);
+create index if not exists todos_untold on todos (id) where told is null or told <> state;
+
 -- One-time login links, owner sessions and agent invitations. Only sha256 of each secret is stored.
 create table if not exists owner_tokens (
   sha256      text primary key check (sha256 regexp '^[0-9a-f]{64}$'),

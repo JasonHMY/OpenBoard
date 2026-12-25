@@ -4,19 +4,32 @@
 
 // Every action belongs to exactly one switch.
 export const SWITCHES = Object.freeze({
-  read: Object.freeze(['list_projects', 'list_cards', 'search_cards', 'read_card']),
-  write: Object.freeze(['write_card', 'ask_owner', 'fetch_replies', 'ack_replies']),
+  read: Object.freeze(['list_projects', 'list_cards', 'search_cards', 'read_card', 'list_todos']),
+  write: Object.freeze(['write_card', 'ask_owner', 'fetch_replies', 'ack_replies', 'add_todo', 'edit_todo', 'complete_todo']),
 });
 
 const ALL = Object.freeze(Object.values(SWITCHES).flat());
 
 export const switchOf = (action) => Object.keys(SWITCHES).find((name) => SWITCHES[name].includes(action));
 
+export function allows(rule, value) {
+  if (rule === '*') return true;
+  return Array.isArray(rule) && rule.includes(value);
+}
+
+// Actions added later, for lists made before them: whoever may do the first may do these too. Search is a way of
+// listing. A to-do carries text like a card's body, so it is read by who reads cards and written by who writes them.
+const COMES_WITH = Object.freeze({
+  list_cards: ['search_cards'],
+  read_card: ['list_todos'],
+  write_card: ['add_todo', 'edit_todo', 'complete_todo'],
+});
+
 function permanentActions(p) {
   if (p?.actions === '*') return ALL;
   const list = Array.isArray(p?.actions) ? p.actions : [];
-  // Search is a way of listing: a list made before search_cards existed has it too.
-  return list.includes('list_cards') && !list.includes('search_cards') ? [...list, 'search_cards'] : list;
+  const more = Object.entries(COMES_WITH).flatMap(([first, rest]) => (list.includes(first) ? rest : []));
+  return [...list, ...more.filter((action) => !list.includes(action))];
 }
 
 function liveUntil(p, name, now) {

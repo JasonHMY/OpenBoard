@@ -62,8 +62,9 @@ When multiple AI coding agents work across repositories in parallel, decisions a
 
 - **Zero-server local mode or Docker + PostgreSQL** -- run directly on Node 24's built-in `node:sqlite` with no Docker, no PostgreSQL, and no `npm ci`, or deploy with Docker Compose and PostgreSQL 17. Only one production dependency (`pg`) and zero frontend build step.
 - **Single-column priority focus UI + login-free `/demo`** -- blocking questions (`Needs you`) and deliverables (`Done - look`) rise to the top automatically, with inline replies, a 5-second Top Layer Undo stack, structured step meters, a morphing Task Composer, `Cmd+K` quick jump, `?` shortcuts, light/dark themes, English/Chinese UI, and an offline interactive `/demo` showcase that needs no sign-in.
+- **A to-do list for what only you can do** -- tick, set aside or drop from each project, with Undo; agents add items and tick them with proof, never undo what you pressed, and hear what you did in one message.
 - **Parallel-safe optimistic concurrency** -- every card carries a signed `write_base` token (`<version>.<signature>`), so parallel agents never silently overwrite each other.
-- **Three transports, one contract** -- the same eight actions over CLI (`./bin/board`), plain JSON HTTP (`/api/v1/*`), and stateless Streamable HTTP MCP (`/mcp`).
+- **Three transports, one contract** -- the same actions over CLI (`./bin/board`), plain JSON HTTP (`/api/v1/*`), and stateless Streamable HTTP MCP (`/mcp`).
 - **Opt-in sandboxed Preview Drawer** -- inspect HTML reports or visual deliverables in an isolated `sandbox="allow-scripts"` side drawer (`frame-src 'none'` by default; allowlist exact HTTPS origins via `BOARD_PREVIEW_ORIGINS`).
 - **Reversible per-agent installs (`Residue: 0`)** -- each agent receives its own `0600` scoped token and reversible local manifest. Removing an agent revokes its token immediately, returns unfinished cards, reverts touched files, and verifies zero residue with `board doctor <id>`.
 - **Pull by default, optional host push wakeup** -- agents pull replies anywhere (including Docker-only hosts), or wake up via the built-in host relay (webhook or custom command) with strict destination allowlists, dual-layer SSRF checks, and snapshot-bound delivery permits.
@@ -185,7 +186,7 @@ Pass `--with-hook` (and optionally `--hook-config <settings.json|config.toml>`) 
 ./bin/board --as my-agent card write general fix-login --base <write_base> --state done --look
 ```
 
-The exact same eight actions (`list_projects`, `list_cards`, `search_cards`, `read_card`, `write_card`, `ask_owner`, `fetch_replies`, `ack_replies`) are exposed over plain JSON HTTP (`POST /api/v1/<action>` with `Authorization: Bearer <token>`) and Streamable HTTP MCP (`POST /mcp`). See [docs/api.md](docs/api.md) for schemas and error codes.
+The exact same actions (`list_projects`, `list_cards`, `search_cards`, `read_card`, `write_card`, `ask_owner`, `fetch_replies`, `ack_replies`, `list_todos`, `add_todo`, `edit_todo`, `complete_todo`) are exposed over plain JSON HTTP (`POST /api/v1/<action>` with `Authorization: Bearer <token>`) and Streamable HTTP MCP (`POST /mcp`). See [docs/api.md](docs/api.md) for schemas and error codes.
 
 ## Model Speed
 

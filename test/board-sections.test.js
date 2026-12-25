@@ -120,7 +120,7 @@ describe('Board sections, silent agents and phone cards', () => {
       ['doing', 'Doing', 'true', 'ab'],
       ['queued', 'Queued', 'true', 'c'],
       ['waiting', 'Waiting', 'true', 'd'],
-      ['todo', 'To do', 'true', 'e'],
+      ['todo', 'Not started', 'true', 'e'],
       ['done-hour', 'Done in the last hour', 'true', 'f'],
       ['done-today', 'Done earlier today', 'false', ''],
       ['done-before', 'Done before today', 'false', ''],
@@ -165,7 +165,8 @@ describe('Board sections, silent agents and phone cards', () => {
     await evalJs(`localStorage.setItem('wb-folds', '{"doing":"no","you":false,"x":1}')`);
     await send('Page.reload');
     await until(`document.querySelector('[data-section="doing"] .card')`);
-    assert.deepEqual(await sections(), start);
+    // Search left the page on the card's project, which has the line to add a to-do.
+    assert.deepEqual(await sections(), [...start.slice(0, 2), ['todos', 'To-do', null, ''], ...start.slice(2)]);
     await evalJs(`localStorage.setItem('wb-folds', 'not json')`);
     await send('Page.reload');
     await until(`document.querySelector('[data-section="doing"] .card')`);

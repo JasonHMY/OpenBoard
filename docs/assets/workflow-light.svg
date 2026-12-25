@@ -64,7 +64,7 @@
   <circle cx="67" cy="301" r="4" fill="#0B7285"/>
   <text x="80" y="305" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#0B1430">6. Waiting</text>
   <text x="192" y="305" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#52607A">Background follow-ups and answered cards awaiting pickup</text>
-  <text x="48" y="336" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#52607A">To do and archived Done fold quietly below the active stream.</text>
+  <text x="48" y="336" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#52607A">Not started and archived Done fold quietly below the active stream.</text>
 
   <!-- Right Panel: Parallel-Safe Optimistic Concurrency -->
   <g filter="url(#wshadow)">

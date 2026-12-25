@@ -30,11 +30,12 @@ describe('MCP at /mcp', () => {
     assert.equal(odd.data.result.protocolVersion, '2025-11-25');
   });
 
-  test('tools/list is the same eight actions as the HTTP API', async () => {
+  test('tools/list is the same actions as the HTTP API', async () => {
     const r = await call('tools/list');
     assert.deepEqual(r.data.result.tools.map((t) => t.name), ACTIONS.map((a) => a.name));
     assert.deepEqual(r.data.result.tools.map((t) => t.name),
-      ['list_projects', 'list_cards', 'search_cards', 'read_card', 'write_card', 'ask_owner', 'fetch_replies', 'ack_replies']);
+      ['list_projects', 'list_cards', 'search_cards', 'read_card', 'write_card', 'ask_owner', 'fetch_replies', 'ack_replies',
+        'list_todos', 'add_todo', 'edit_todo', 'complete_todo']);
     for (const t of r.data.result.tools) assert.equal(t.inputSchema.type, 'object');
   });
 
