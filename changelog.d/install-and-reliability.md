@@ -1,1 +1,2 @@
 - Fixed: Local uninstall stops on a busy database and distinguishes Trash from permanent deletion.
+- Fixed: Residue checks show locations and match types without displaying file contents.

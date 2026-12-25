@@ -101,6 +101,17 @@ describe('manifest, marker blocks and undo', () => {
     assert.equal(re.test('mycodex'), false);
   });
 
+  test('residue reports distinguish an ordinary mention from an install marker without printing either line', () => {
+    const file = path.join(tempDir('scan'), 'notes.md');
+    fs.writeFileSync(file, 'private sample for winter\n<!-- wb-agent:winter begin -->\n{"wb_hook_id":"wb-hook:winter"}\n');
+    const hits = scanForId([file], 'winter');
+    assert.deepEqual(hits, [
+      { path: file, line: 1, why: 'name match only' },
+      { path: file, line: 2, why: 'installation marker' },
+      { path: file, line: 3, why: 'installation marker' },
+    ]);
+  });
+
   test('the residue scan finds names and lines, and never shows a token', () => {
     const dir = tempDir('scan');
     const token = `wba_${'s'.repeat(43)}`;

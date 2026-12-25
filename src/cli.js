@@ -713,7 +713,7 @@ async function doctor(s, id, flags = {}) {
   const paths = new Set([s.home, ...files]);
   const homeHits = scanForId([s.home], id, { isHistory: localHistoryMatcher(s) });
   for (const h of [...homeHits, ...scanForId([...files], id, { filesOnly: true })]) {
-    hits.push(`file: ${h.path}${h.line ? `:${h.line}` : ''} (${h.why ?? 'mentions the id'})${h.excerpt ? `  ${h.excerpt}` : ''}`);
+    hits.push(`file: ${h.path}${h.line ? `:${h.line}` : ''} (${h.why})`);
   }
   // A copy of the token in a file that does not name the agent (for example an MCP client config).
   if (tokenSha256) {
