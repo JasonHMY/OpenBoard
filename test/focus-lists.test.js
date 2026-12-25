@@ -125,3 +125,25 @@ describe('Lists on the focus page', () => {
     await clean();
   });
 });
+
+describe('The demo shows the lists', () => {
+  test('decisions, days, finished work by project, a long list and all projects', { skip }, async (t) => {
+    const b = await startBoard();
+    t.after(() => b.close());
+    const page = await openBoardPage(t, b, { demo: true });
+    const { evalJs, until, clean } = page;
+    assert.equal(await evalJs(`el('.batch-row').textContent`), '3 have a suggestion');
+    assert.match((await evalJs(shown)).at(-1), /^\+ \d more$/);
+    assert.ok((await evalJs(shown)).includes('# tomorrow'));
+    await evalJs(`el('[data-section="done-before"] .fold-head').click()`);
+    assert.ok(await evalJs(`all('[data-section="done-before"] .done-row').length >= 3`));
+    await goTo(page, 'Web App');
+    assert.match((await evalJs(shown)).at(-1), /^\+ \d more$/);
+    await evalJs(`all('#vlist .nav-row')[0].click(); el('.batch-row').click(); el('#batch-all').click(); el('#batch-send').click()`);
+    await until(`el('.ds-toast-stack__msg')?.textContent === '3 answered as suggested'`);
+    await evalJs(`el('.ds-toast-stack__action').click()`);
+    await until(`el('.batch-row')?.textContent === '3 have a suggestion'`);
+    assert.ok(await evalJs(`(el('#all-projects').click(), all('#projects-sheet .nav-row').length)`) >= 7);
+    await clean();
+  });
+});
