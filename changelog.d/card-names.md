@@ -1,0 +1,1 @@
+- Fixed: A question or a task says the title of the card it is about. The card's key is in the tooltip.
