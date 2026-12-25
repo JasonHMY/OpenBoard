@@ -228,6 +228,11 @@ export const STRINGS = {
     active: 'active',
     revoked: 'revoked',
     never: 'never',
+    today: 'today',
+    yesterday: 'yesterday',
+    tomorrow: 'tomorrow',
+    dateDay: '{day} {monthName}',
+    dateYear: '{day} {monthName} {year}',
     channelPull: 'pull: waits for the agent to fetch',
     noAgents: 'No agents yet.',
     when: 'When',
@@ -517,6 +522,11 @@ export const STRINGS = {
     active: '有效',
     revoked: '已撤销',
     never: '从未',
+    today: '今天',
+    yesterday: '昨天',
+    tomorrow: '明天',
+    dateDay: '{month} 月 {day} 日',
+    dateYear: '{year} 年 {month} 月 {day} 日',
     channelPull: 'pull：等它来取',
     noAgents: '还没有智能体。',
     when: '时间',
@@ -617,3 +627,38 @@ export const STRINGS = {
     tryDemo: '体验互动演示',
   },
 };
+
+// The one way a date is written, by the board's time zone: today is a clock, the day before and after a word and a
+// clock, any other day a day and a month (and a clock where it matters), with a year only from half a year away.
+// A value of the form YYYY-MM-DD is a day and never gets a clock.
+const HALF_YEAR_DAYS = 183;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const zones = new Map();
+function zone(tz) {
+  if (!zones.has(tz)) {
+    zones.set(tz, {
+      day: new Intl.DateTimeFormat('en-CA', { timeZone: tz }),
+      clock: new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit' }),
+    });
+  }
+  return zones.get(tz);
+}
+
+export const dayIn = (tz, at = Date.now()) => zone(tz).day.format(at);
+
+export function formatWhen(value, { lang, tz = 'UTC', now = Date.now(), clock = false }) {
+  const words = STRINGS[lang];
+  if (!value) return words.never;
+  const ms = Date.parse(value);
+  if (Number.isNaN(ms)) return String(value);
+  const dayOnly = /^\d{4}-\d\d-\d\d$/.test(value);
+  const day = dayOnly ? value : dayIn(tz, ms);
+  const time = dayOnly ? '' : zone(tz).clock.format(ms);
+  const away = Math.round((Date.parse(day) - Date.parse(dayIn(tz, now))) / 86_400_000);
+  if (away === 0) return time || words.today;
+  const [year, month, date] = day.split('-').map(Number);
+  const parts = { year, month, day: date, monthName: MONTHS[month - 1] };
+  const near = { [-1]: words.yesterday, 1: words.tomorrow }[away];
+  const text = near ?? words[Math.abs(away) < HALF_YEAR_DAYS ? 'dateDay' : 'dateYear'].replace(/\{(\w+)\}/g, (_, name) => parts[name]);
+  return time && (near || clock) ? `${text} ${time}` : text;
+}

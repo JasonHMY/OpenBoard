@@ -227,7 +227,7 @@ describe('Board sections, silent agents and phone cards', () => {
       return [card.querySelector('[data-agent-stale]').textContent, card.querySelector('.agent-away').textContent];
     })()`);
     const [chip, busy] = await says('busy');
-    assert.match(chip, /^No contact since \d+ \w+,? \d\d:\d\d$/);
+    assert.match(chip, /^No contact since \d\d:\d\d$/);
     assert.match(busy, /^Build Bot .*session may have ended.*asleep.*last thing it reported/);
     assert.match((await says('ask'))[1], /^Build Bot has not picked up your reply.*session may have ended.*asleep.*saved/);
     await evalJs(`document.getElementById('lang-side').click()`);

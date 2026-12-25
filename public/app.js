@@ -2,7 +2,7 @@ import {
   asyncPill, autoHeight, drawer, flip, glide, morphTray, numberFlow, toastStack,
 } from './design-system/ds.js';
 import { createDemoStore } from './demo-data.js';
-import { BODY_PATTERNS, BODY_TAG_CLASS, STRINGS } from './i18n.js';
+import { BODY_PATTERNS, BODY_TAG_CLASS, dayIn, formatWhen, STRINGS } from './i18n.js';
 import { createRichBodyRenderer, hydrateInteractiveBlocks, hydrateMeters } from './wb-body.js';
 
 // OpenBoard owner page. Untrusted card/question text is rendered via DOM textContent
@@ -200,21 +200,9 @@ function setFlowCount(host, value) {
   else host.textContent = String(num);
 }
 
-function when(value) {
-  if (!value) return t('never');
-  const tz = ui.data?.tz || 'UTC';
-  try {
-    return new Intl.DateTimeFormat(ui.lang === 'zh' ? 'zh-CN' : 'en-GB', {
-      timeZone: tz,
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date(value));
-  } catch {
-    return new Date(value).toISOString();
-  }
-}
+const boardTz = (d = ui.data) => d?.tz || 'UTC';
+// clock: the hour matters on any day. Without it only today, yesterday and tomorrow have one.
+const when = (value, clock = false) => formatWhen(value, { lang: ui.lang, tz: boardTz(), clock });
 
 function buildRichRenderer() {
   return createRichBodyRenderer({
@@ -2208,7 +2196,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
   if (Number.isFinite(dueMs)) {
     subNodes.push(h('span', {
       class: overdue ? 'due-chip overdue' : 'due-chip',
-      text: `${overdue ? t('overdueLabel') : t('dueLabel')} \u00b7 ${when(c.due_at)}`,
+      text: `${overdue ? t('overdueLabel') : t('dueLabel')} \u00b7 ${when(c.due_at, true)}`,
     }));
   }
   subNodes.push(h('span', { text: `${agentName(c.holder)} \u00b7 ${when(c.updated_at)}` }));
@@ -2218,7 +2206,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
       class: 'badge warn',
       'data-agent-stale': '1',
       text: holder?.revoked_at ? t('agentRevokedBadge')
-        : holder?.last_seen_at ? fill('noContactSince', { time: when(holder.last_seen_at) }) : t('noContact'),
+        : holder?.last_seen_at ? fill('noContactSince', { time: when(holder.last_seen_at, true) }) : t('noContact'),
     }));
   }
   if (c.state === 'waiting' && c.reply_issue) {
@@ -2386,14 +2374,14 @@ function toggleSection(section) {
 
 // The section each card belongs in right now. Finished cards go by when they were last written, in the board's time zone.
 function sectionFinder(d, now = Date.now()) {
-  const day = new Intl.DateTimeFormat('en-CA', { timeZone: d.tz || 'UTC' });
-  const today = day.format(now);
+  const tz = boardTz(d);
+  const today = dayIn(tz, now);
   return (c) => {
     if (c.state !== 'done') return c.state;
     if (c.look && !c.seen_at) return 'look';
     const at = Date.parse(c.updated_at);
     if (now - at < 3_600_000) return 'done-hour';
-    return day.format(at) === today ? 'done-today' : 'done-before';
+    return dayIn(tz, at) === today ? 'done-today' : 'done-before';
   };
 }
 
@@ -2433,7 +2421,7 @@ function forgetTodos() {
   todoOpenRow = '';
 }
 
-const todoToday = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: d.tz || 'UTC' }).format(Date.now());
+const todoToday = (d) => dayIn(boardTz(d));
 const byDay = (a, b) => String(a.date ?? '~').localeCompare(String(b.date ?? '~'))
   || String(a.word ?? '').localeCompare(String(b.word ?? ''))
   || String(a.created_at).localeCompare(String(b.created_at));
@@ -2448,10 +2436,6 @@ function openTodos(d) {
   return [...byId.values()].filter((item) => item.state === 'open' || item.held).sort(byDay);
 }
 
-function todoDayLabel(date) {
-  return new Intl.DateTimeFormat(currentLocale(), { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${date}T00:00:00Z`));
-}
-
 // Rows under the day they are for: now (today and overdue), each later day with its word, then the undated.
 function todoLines(items, today) {
   const lines = [];
@@ -2461,7 +2445,7 @@ function todoLines(items, today) {
     const group = rank(item) === 0 ? 'now' : item.date ? `${item.date} ${item.word ?? ''}` : 'later';
     if (group !== last) {
       const label = group === 'now' ? t('todoNow') : group === 'later' ? t('todoLater')
-        : [todoDayLabel(item.date), item.word].filter(Boolean).join(' \u00b7 ');
+        : [when(item.date), item.word].filter(Boolean).join(' \u00b7 ');
       lines.push({ key: `when ${group}`, label });
       last = group;
     }
@@ -3122,9 +3106,10 @@ function syncRows(host, rows, makeRow, dependencies) {
   const previous = listView.rows.get(host) ?? new Map();
   const next = new Map();
   let changed = rows.length !== previous.size;
+  const today = dayIn(boardTz()); // after midnight a clock alone would name the wrong day
   for (const [index, row] of rows.entries()) {
     const key = qIdStr(row);
-    const signature = JSON.stringify([row, dependencies?.(row)]);
+    const signature = JSON.stringify([row, dependencies?.(row), today]);
     const old = previous.get(key);
     const node = old?.signature === signature ? old.node : makeRow(row);
     if (node !== host.children[index]) changed = true;
@@ -3215,7 +3200,7 @@ function accessControls(a) {
     box.addEventListener('change', () => set({ on: box.checked }));
     if (state.on) {
       until = h('select', { class: 'task-select', 'data-until': name, 'aria-label': `${t('accessEnds')} ${label} ${a.id}` },
-        state.until ? h('option', { value: 'keep', text: fill('accessUntil', { time: when(state.until) }) }) : null,
+        state.until ? h('option', { value: 'keep', text: fill('accessUntil', { time: when(state.until, true) }) }) : null,
         [['', 'accessNoEnd'], ['1', 'accessHour'], ['24', 'accessDay'], ['168', 'accessWeek']]
           .map(([value, key]) => h('option', { value, text: t(key) })));
       until.value = state.until ? 'keep' : '';
@@ -3224,7 +3209,7 @@ function accessControls(a) {
       });
     }
     controls.push(...[box, until].filter(Boolean));
-    const note = state.partial ? t('accessPartial') : state.expired_at ? fill('accessEnded', { time: when(state.expired_at) }) : null;
+    const note = state.partial ? t('accessPartial') : state.expired_at ? fill('accessEnded', { time: when(state.expired_at, true) }) : null;
     return h('div', { class: 'access-row' },
       h('label', { class: 'access-switch' }, box, h('span', { text: label })),
       until, note ? h('span', { class: 'muted', text: note }) : null);
@@ -3245,14 +3230,14 @@ function accessControls(a) {
 }
 
 function accessChangeRow(c) {
-  const read = (state) => `${t(state.on ? 'accessOn' : state.partial ? 'accessPartial' : 'accessOff')}${state.until ? ` ${fill('accessUntil', { time: when(state.until) })}` : ''}`;
+  const read = (state) => `${t(state.on ? 'accessOn' : state.partial ? 'accessPartial' : 'accessOff')}${state.until ? ` ${fill('accessUntil', { time: when(state.until, true) })}` : ''}`;
   let undo = null;
   if (c.undo) {
     undo = h('button', { type: 'button', class: 'ghost-btn', 'data-access-undo': c.id, text: t('undo') });
     undo.addEventListener('click', () => ownerWrite('change:' + c.id, [undo], '/owner/agents/access/undo', { change_id: c.id }));
   }
   return h('div', { class: 'access-change' },
-    h('span', { class: 'muted', text: when(c.at) }),
+    h('span', { class: 'muted', text: when(c.at, true) }),
     h('span', { text: `${agentName(c.agent)} \u00b7 ${t(c.switch === 'read' ? 'accessRead' : 'accessWrite')}: ${read(c.before)} \u2192 ${read(c.after)}` }),
     undo);
 }
@@ -3286,7 +3271,7 @@ function summary(detail) {
 
 function activityRow(e) {
   return h('tr', {},
-    h('td', { text: when(e.at) }),
+    h('td', { text: when(e.at, true) }),
     h('td', { text: actorName(e.actor) }),
     h('td', { text: e.action }),
     h('td', { text: [e.project ? projectLabel(e.project) : null, e.target].filter(Boolean).join(' \u00b7 ') }),
@@ -3352,7 +3337,7 @@ function speedView() {
     head.hidden = list.hidden = !rows.length;
     empty.hidden = Boolean(rows.length) || !(ui.speed || ui.speedFailed);
     empty.textContent = empty.hidden ? '' : t(ui.speed ? 'speedEmpty' : 'loadFailed');
-    at.textContent = ui.speed?.at ? fill('speedUpdated', { time: when(ui.speed.at) }) : '';
+    at.textContent = ui.speed?.at ? fill('speedUpdated', { time: when(ui.speed.at, true) }) : '';
     const most = Math.max(...rows.map((r) => r.speed ?? 0));
     list.replaceChildren(...rows.map((r) => {
       const item = h('li', {}, h('span', { class: 'speed-name', text: r.name }));

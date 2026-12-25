@@ -1,0 +1,1 @@
+- Changed: Dates are written one way everywhere: a clock for today, "yesterday" and "tomorrow" by name, then day and month, with a year only from half a year away.
