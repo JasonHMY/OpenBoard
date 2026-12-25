@@ -229,6 +229,33 @@ describe('To-dos: what an agent may write', () => {
 });
 
 describe('To-dos: telling the agent', () => {
+  for (const [project, count] of [['docs', 999], ['docs', 1000], ['web', 1000]]) {
+    test(`a backlog of ${count} for another recipient in ${project} hides no open item or notice`, async (t) => {
+      const { b, card, jot, age, inbox, state } = await setup(t);
+      const other = await b.addAgent('other');
+      await card('recent', other);
+      await card('current');
+      await b.pool.query(
+        `with recursive seq(n) as (select 1 union all select n + 1 from seq where n < $1)
+         insert into todos (project_id, title, due_on, added_by, state, changed_by, rev, untold_at, pressed_at)
+         select p.id, 'Backlog', '2030-01-01', 'other', 'open', 'owner', 1, now(), now()
+         from projects p cross join seq where p.name = $2`, [count, project]);
+      const item = await jot('Undated');
+      await age();
+      const visible = async () => (await state()).todos.items.some((x) => x.id === item.id);
+      const first = await inbox();
+      const second = await inbox();
+      assert.deepEqual([await visible(), first.length, second.length], [true, 1, 1]);
+      assert.equal(first[0].reply_id, second[0].reply_id);
+      assert.match(first[0].text, /Undated/);
+      assert.doesNotMatch(first[0].text, /Backlog/);
+      await b.pool.query("update todos set state = 'done', told = 'done' where id = (select min(id) from todos)");
+      assert.equal(await visible(), true);
+      const [batch] = await inbox(other);
+      assert.equal(batch.text.match(/Backlog/g).length, 100);
+    });
+  }
+
   test('three ticks reach the card holder as one message, after a quiet minute', async (t) => {
     const { b, add, card, press, age, inbox, state } = await setup(t);
     const other = await b.addAgent('other');
