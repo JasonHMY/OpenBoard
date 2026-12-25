@@ -116,7 +116,9 @@ describe('Finding the way on a phone', () => {
     await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: at[0], y: at[1], button: 'left', clickCount: 1 });
     await press('Tab', 'Tab', 9);
     await evalJs(`el('[data-card="web/plain"] .card-top').focus()`);
-    assert.notEqual(await evalJs(`getComputedStyle(el('[data-card="web/plain"] .card-top')).outlineStyle`), 'none');
+    // The card cuts off what stands outside it, so the ring is drawn inside.
+    const ring = await evalJs(`(({ outlineStyle, outlineOffset }) => [outlineStyle, parseFloat(outlineOffset)])(getComputedStyle(el('[data-card="web/plain"] .card-top')))`);
+    assert.ok(ring[0] !== 'none' && ring[1] < 0, String(ring));
 
     for (const lang of ['en', 'zh']) {
       if (lang === 'zh') await evalJs(`el('#lang-top').click()`);

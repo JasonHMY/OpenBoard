@@ -1,3 +1,4 @@
 - Changed: The activity list, task results and screen-reader names follow the page language instead of showing stored codes.
 - Changed: Menus and text fields are at least 44 px high on phones and tablets.
 - Changed: Agent instructions ask for progress entries that start with a time, so a long card opens on the latest one.
+- Fixed: The keyboard focus ring of a card is whole; only its lower edge showed.
