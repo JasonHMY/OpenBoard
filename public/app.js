@@ -1874,7 +1874,11 @@ function teardownBoardRegistry() {
   sectionRegistry.clear();
   standaloneQRegistry.clear();
   activeAutoHeightCards.clear();
-  todoBoxes.clear();
+  // Keep only the project sections that still hold a draft, detached from the old board.
+  for (const [project, box] of todoBoxes) {
+    if (box.input?.value) box.sec.remove();
+    else todoBoxes.delete(project);
+  }
   boardHost = null;
   boardLastProject = null;
 }
@@ -4702,6 +4706,7 @@ function idleForUpdate() {
     && !document.querySelector('dialog[open]') && !composerOpen && !composeSubmitting && !recoveredTask
     && $('top-more').getAttribute('aria-expanded') === 'false'
     && !ui.drafts.size && !$('compose-text').value && !$('proj-new-slug').value && !$('proj-new-display').value
+    && !todoAdds.size && ![...todoBoxes.values()].some((box) => box.input?.value)
     && !pendingReplies.size && !optimisticUndos.size
     && !loggingOut && !imeComposing && window.getSelection()?.isCollapsed;
 }

@@ -5,3 +5,4 @@
 - Fixed: An unconfirmed to-do stays on the page. Retry it without adding a duplicate or losing your next draft.
 - Fixed: A backlog of 1,000 to-dos no longer hides later items or blocks notices for other agents.
 - Fixed: If a retried notice fails again, its to-dos show the delivery problem again.
+- Fixed: Unfinished to-dos stay with their project when switching views and prevent automatic update reloads.
