@@ -68,10 +68,10 @@ const titles = `[...document.querySelectorAll('[data-section="todos"] > .todo-ca
 const groups = `[...document.querySelectorAll('[data-section="todos"] > .todo-card .todo-when')].map((el) => el.textContent)`;
 
 describe('To-dos on the page', () => {
-  test('the focus stream shows only what is for today; a project lists everything, ticks and undoes', { skip }, async (t) => {
+  test('the focus stream shows the next two weeks; a project lists everything, ticks and undoes', { skip }, async (t) => {
     const { b, server } = await board(t);
     const { evalJs, until, toProject, clean } = await page(t, b);
-    assert.deepEqual(await evalJs(titles), ['Sign the form']);
+    assert.deepEqual(await evalJs(titles), ['Sign the form', 'Book the room']);
     assert.equal(await evalJs(`document.querySelectorAll('[data-section="todos"] .todo-add, [data-section="todos"] .todo-fold').length`), 0);
 
     await toProject();

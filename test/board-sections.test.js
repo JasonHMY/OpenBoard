@@ -144,10 +144,10 @@ describe('Board sections, silent agents and phone cards', () => {
     await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     assert.equal((await press('done-today')).moves, 0);
     const after = start.map(([key, title, open, cards]) => (key === 'doing' ? [key, title, 'false', '']
-      : key === 'done-today' ? [key, title, 'true', 'g'] : [key, title, open, cards]));
+      : key === 'done-today' ? [key, title, 'true', ''] : [key, title, open, cards]));
     assert.deepEqual(await sections(), after);
     await send('Page.reload');
-    await until(`document.querySelector('[data-section="done-today"] .card')`);
+    await until(`document.querySelector('[data-section="done-today"] .done-row')`); // its cards are behind their project's row
     assert.deepEqual(await sections(), after, 'kept after a reload');
 
     // Opening a card from search opens the section it is in.

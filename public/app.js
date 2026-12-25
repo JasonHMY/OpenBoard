@@ -974,6 +974,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   cardUiState.clear();
   keptCards.clear();
   forgetTodos();
+  doneOpen.clear();
   ui.dirtyWhileSelecting = false;
   pendingReplies.clear();
   optimisticUndos.clear();
@@ -2398,6 +2399,37 @@ function toggleSection(section) {
   if (sectionOpen(section)) listEl.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease' });
 }
 
+// Finished cards in the focus stream: a row a project, whose cards come when it is opened.
+const doneOpen = new Set(); // "section project"
+function doneRows(rec, section, list, makeCard) {
+  rec.groups ??= new Map();
+  const byProject = new Map();
+  for (const c of list) byProject.set(c.project, [...(byProject.get(c.project) ?? []), c]);
+  return [...byProject].map(([project, cards]) => {
+    let group = rec.groups.get(project);
+    if (!group) {
+      const name = h('span', { class: 'nav-l' });
+      const count = h('span', { class: 'sec-count num' });
+      const listEl = h('div', { class: 'done-cards' });
+      const btn = h('button', { type: 'button', class: 'done-row', onclick: () => {
+        const key = `${section} ${project}`;
+        if (!doneOpen.delete(key)) doneOpen.add(key);
+        render();
+        if (doneOpen.has(key)) listEl.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease' });
+      } }, name, count, svgIcon('i-chev'));
+      group = { el: h('div', { class: 'done-group' }, btn, listEl), name, count, btn, listEl };
+      rec.groups.set(project, group);
+    }
+    const open = doneOpen.has(`${section} ${project}`);
+    group.name.textContent = projectLabel(project);
+    group.count.textContent = String(cards.length);
+    group.btn.setAttribute('aria-expanded', String(open));
+    group.listEl.hidden = !open;
+    syncChildList(group.listEl, open ? cards.map(makeCard) : []);
+    return group.el;
+  });
+}
+
 // The section each card belongs in right now. Finished cards go by when they were last written, in the board's time zone.
 function sectionFinder(d, now = Date.now()) {
   const tz = boardTz(d);
@@ -2434,6 +2466,7 @@ const todoPresses = new Map(); // id -> { todo: as the board last had it, want, 
 const todoAdds = new Map(); // cid -> a to-do the board has not answered for yet
 const todoFolds = new Map(); // "project state" -> { open, items, next, count, stale, loading, error }
 const todoBoxes = new Map(); // project (or all) -> its section
+const todoAll = new Set(); // project (or all) whose whole list is open
 let todoOpenRow = '';
 let todoBatch = []; // ticked in one go; they share a message and its Undo
 let todoHoldTimer = null;
@@ -2442,7 +2475,7 @@ const todoToasts = new Map(); // toast id -> { list: what it says will be told, 
 
 function forgetTodos() {
   clearTimeout(todoHoldTimer);
-  for (const kept of [todoPresses, todoAdds, todoFolds, todoBoxes, todoToasts]) kept.clear();
+  for (const kept of [todoPresses, todoAdds, todoFolds, todoBoxes, todoToasts, todoAll]) kept.clear();
   todoBatch = [];
   todoOpenRow = '';
 }
@@ -2478,6 +2511,21 @@ function todoLines(items, today) {
     lines.push({ key: item.id, todo: item });
   }
   return lines;
+}
+
+// What a list shows before the rest is opened. The focus stream: overdue, today and the next two weeks. A project: all of
+// a short list, the first two days of a long one, or its first few when none has a day.
+const TODO_SOON_DAYS = 14;
+const TODO_LONG = 6;
+function todoNear(items, today, isAll) {
+  if (isAll) {
+    const last = new Date(Date.parse(today) + TODO_SOON_DAYS * 86_400_000).toISOString().slice(0, 10);
+    return items.filter((item) => item.date && item.date <= last);
+  }
+  if (items.length < TODO_LONG) return items;
+  const dayOf = (item) => item.date && (item.date <= today ? today : item.date);
+  const days = [...new Set(items.map(dayOf).filter(Boolean))].slice(0, 2);
+  return days.length ? items.filter((item) => days.includes(dayOf(item))) : items.slice(0, TODO_LONG - 1);
 }
 
 // A snapshot asked for after a press was answered is the truth again, whatever has happened elsewhere since.
@@ -2613,6 +2661,7 @@ async function addTodo(project, input) {
   const epoch = sessionEpoch;
   const cid = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   input.value = '';
+  todoAll.add(project); // it has no day yet, so it stands among the rest
   todoAdds.set(cid, {
     id: `new:${cid}`, project, title, state: 'open', date: null, rev: 0, by: 'owner', added_by: 'owner',
     created_at: new Date().toISOString(), pending: true,
@@ -2691,12 +2740,13 @@ function makeTodoRow(key) {
   const ck = h('button', { type: 'button', class: 'todo-ck', role: 'checkbox' }, ring);
   const titleText = h('span');
   const mark = h('small', { class: 'todo-mark' });
+  const proj = h('small', { class: 'todo-proj' });
   const tx = h('button', { type: 'button', class: 'todo-tx' },
-    h('span', { class: 'todo-words' }, h('span', { class: 'todo-title' }, titleText), mark), svgIcon('i-chev'));
+    h('span', { class: 'todo-words' }, h('span', { class: 'todo-title' }, titleText), mark), proj, svgIcon('i-chev'));
   const detail = h('div', { class: 'todo-detail-in' });
   const el = h('div', { class: 'todo-it' },
     h('div', { class: 'todo-clip' }, h('div', { class: 'todo-row' }, ck, tx), h('div', { class: 'todo-detail' }, detail)));
-  const row = { el, ck, ring, tx, titleText, mark, detail, sig: '', todo: null };
+  const row = { el, ck, ring, tx, titleText, mark, proj, detail, sig: '', todo: null };
   ck.addEventListener('click', () => tickTodo(row.todo));
   tx.addEventListener('click', () => {
     todoOpenRow = todoOpenRow === key ? '' : key;
@@ -2705,7 +2755,7 @@ function makeTodoRow(key) {
   return row;
 }
 
-function updateTodoRow(row, key, todo) {
+function updateTodoRow(row, key, todo, project) {
   row.todo = todo;
   const done = todo.state === 'done';
   const open = todoOpenRow === key;
@@ -2718,6 +2768,7 @@ function updateTodoRow(row, key, todo) {
   row.ck.disabled = Boolean(todo.pending);
   row.tx.setAttribute('aria-expanded', String(open));
   row.titleText.textContent = todo.title;
+  row.proj.textContent = project ?? '';
   const problem = todo.problem === 'no_agent' ? 'todoNoAgent' : todo.problem === 'not_delivered' ? 'todoNotDelivered' : null;
   row.mark.textContent = problem ? t(problem) : done && todo.by === 'agent' ? t('todoByAgent') : '';
   row.mark.classList.toggle('bad', Boolean(problem));
@@ -2744,6 +2795,15 @@ function leaveTodoRow(el, list) {
   setTimeout(() => el.remove(), prefersReducedMotion() ? 0 : 400);
 }
 
+function makeTodoRest(scope) {
+  const label = h('span');
+  const button = h('button', { type: 'button', onclick: () => {
+    if (!todoAll.delete(scope)) todoAll.add(scope);
+    render();
+  } }, label, svgIcon('i-chev'));
+  return { el: h('div', { class: 'todo-rest' }, button), label, button, todo: null };
+}
+
 function syncTodoList(list, rows, lines) {
   const wanted = new Set(lines.map((line) => line.key));
   for (const [key, row] of rows) {
@@ -2757,11 +2817,15 @@ function syncTodoList(list, rows, lines) {
   for (const line of lines) {
     let row = rows.get(line.key);
     if (!row) {
-      row = line.todo ? makeTodoRow(line.key) : { el: h('div', { class: 'todo-when' }), todo: null };
+      row = line.todo ? makeTodoRow(line.key) : line.rest ? makeTodoRest(line.scope) : { el: h('div', { class: 'todo-when' }), todo: null };
       rows.set(line.key, row);
     }
-    if (line.todo) updateTodoRow(row, line.key, line.todo);
-    else row.el.textContent = line.label;
+    if (line.todo) updateTodoRow(row, line.key, line.todo, line.project);
+    else if (line.rest) {
+      const all = todoAll.has(line.scope);
+      row.label.textContent = all ? t('showFewer') : fill('moreCount', { n: line.rest });
+      row.button.setAttribute('aria-expanded', String(all));
+    } else row.el.textContent = line.label;
     while (next?.classList.contains('gone')) next = next.nextElementSibling;
     if (row.el === next) next = next.nextElementSibling;
     else list.insertBefore(row.el, next);
@@ -2865,31 +2929,21 @@ function makeTodoBox(scope) {
   return { sec, head, title, count, card, list, input, folds, rows: new Map(), empty: true };
 }
 
-// A project's page lists all that is open there; the focus stream only what is for today, project by project.
+// What is open, by day: on a project's page its own, in the focus stream every project's with the name at the end.
 // Returns null when there is nothing to draw.
 function todoSection(d) {
   if (!d.todos) return null;
   const scope = ui.project;
   const isAll = scope === ALL_PROJECT;
+  const visible = visibleProjectSet(d);
   const today = todoToday(d);
-  const open = openTodos(d);
-  let lines;
-  let shown;
-  if (isAll) {
-    lines = [];
-    shown = [];
-    for (const project of d.projects.filter((p) => !p.hidden)) {
-      const due = open.filter((item) => item.project === project.name && item.date && item.date <= today);
-      if (!due.length) continue;
-      shown.push(...due);
-      lines.push({ key: `project ${project.name}`, label: project.display_name || project.name },
-        ...due.map((item) => ({ key: item.id, todo: item })));
-    }
-    if (!shown.length) return null;
-  } else {
-    shown = open.filter((item) => item.project === scope);
-    lines = todoLines(shown, today);
-  }
+  const shown = openTodos(d).filter((item) => (isAll ? visible.has(item.project) : item.project === scope));
+  if (isAll && !shown.length) return null;
+  const near = todoNear(shown, today, isAll);
+  const rest = shown.length - near.length;
+  const lines = todoLines(rest && todoAll.has(scope) ? shown : near, today);
+  if (isAll) for (const line of lines) if (line.todo) line.project = projectLabel(line.todo.project);
+  if (rest) lines.push({ key: 'rest', rest, scope });
   let box = todoBoxes.get(scope);
   if (!box) todoBoxes.set(scope, box = makeTodoBox(scope));
   box.title.textContent = t('secTodos');
@@ -2948,10 +3002,12 @@ function syncBoardView(d, main) {
     const rec = ensureSectionNode(section, t(titleKey), total);
     const childNodes = [];
     if (!rec.listEl.hidden) {
-      for (const c of list) {
+      const byProject = isAll && ['done-today', 'done-before'].includes(section);
+      const makeCard = (c) => {
         liveCardIds.add(cardId(c));
-        childNodes.push(ensureCardNode(c, { section, inCalm: Boolean(rec.foldBtn), showProject: isAll, displayData: d }));
-      }
+        return ensureCardNode(c, { section, inCalm: Boolean(rec.foldBtn), showProject: isAll && !byProject, displayData: d });
+      };
+      childNodes.push(...(byProject ? doneRows(rec, section, list, makeCard) : list.map(makeCard)));
     }
     for (const q of extraQs) {
       liveQIds.add(qIdStr(q));
@@ -3721,6 +3777,8 @@ async function resetDemo() {
   ui.taskPagesLoaded = 1;
   ui.dirtyWhileTyping = false;
   ui.folds = {};
+  doneOpen.clear();
+  forgetTodos();
   ui.othersOpen = false;
   ui.error = null;
   closePreview({ restoreFocus: false });
