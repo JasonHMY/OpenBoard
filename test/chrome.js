@@ -138,6 +138,7 @@ export async function openBoardPage(t, b, { width = 1280, height = 900, mobile =
     const csp = await cdp.evalJs('window.__csp');
     if (errors.length || csp.length) throw new Error([...errors, ...csp].join('\n'));
   };
-  if (!before.includes('/owner/state')) await until(`el('.focus-col .sec')`);
+  // A test that breaks the first read has no section to wait for, only the page itself.
+  await until(before.includes('/owner/state') ? `document.readyState === 'complete' && el('#main')` : `el('.focus-col .sec')`);
   return { ...cdp, until, press, resize, clean, errors };
 }
