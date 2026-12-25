@@ -40,6 +40,31 @@ const rows = `all('#batch-list label').map((x) => [x.querySelector('.batch-title
 const toasts = `all('.ds-toast-stack__item:not([data-leaving]) .ds-toast-stack__msg').map((x) => x.textContent)`;
 
 describe('Decide together', () => {
+  test('concurrent Undo actions name their cards on screen and in the accessibility tree', { skip }, async (t) => {
+    const { b, ask } = await board(t);
+    for (const project of ['web', 'api']) await ask(project, 'same', 'Yes', ['Yes', 'No']);
+    const { evalJs, until, send, resize, clean } = await openBoardPage(t, b);
+    await evalJs(`all('.decision-box .opt-first').forEach((button) => button.click())`);
+    await until(`all('.ds-toast-stack__item:not([data-entering]) .ds-toast-stack__action').length === 2`);
+    const visible = await evalJs(`all('.ds-toast-stack__item').map((item) => item.innerText)`);
+    const { nodes } = await send('Accessibility.getFullAXTree');
+    const names = nodes.filter((n) => n.role.value === 'button' && n.name?.value.includes('Undo')).map((n) => n.name.value);
+    for (const project of ['web', 'api']) {
+      for (const words of [visible, names]) {
+        assert.ok(words.some((s) => s.includes('Card same') && s.includes(project)), JSON.stringify(words));
+      }
+    }
+    for (const width of [1280, 390]) {
+      await resize(width, 844);
+      await until(`el('.ds-toast-stack').getAnimations({ subtree: true }).length === 0`);
+      const boxes = await evalJs(`all('.ds-toast-stack__item').map((item) => item.getBoundingClientRect().toJSON())`);
+      assert.equal(boxes.length, 2);
+      assert.ok(boxes[0].bottom <= boxes[1].top, JSON.stringify(boxes));
+      assert.ok(boxes.every((box) => box.left >= 0 && box.right <= width), JSON.stringify(boxes));
+    }
+    await clean();
+  });
+
   test('only an exact suggestion for one option is listed, and nothing is ticked beforehand', { skip }, async (t) => {
     const { b, act, ask } = await board(t);
     await ask('web', 'same', 'Ship it', ['Hold', 'Ship it']);

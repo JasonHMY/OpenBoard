@@ -1,3 +1,4 @@
 - Added: When two or more decisions come with a suggestion matching exactly one option, "Needs you" offers them in one list. Tick the ones you agree with; one message can undo them all.
 - Fixed: Undo is available as batch answers arrive, even when another answer is slow. Expired answers are excluded.
 - Fixed: The list shows each question and full suggestion. Explanations and ambiguous matches stay on the card.
+- Fixed: Concurrent Undo actions show which project and card each reply belongs to, including for screen readers.

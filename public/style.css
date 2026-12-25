@@ -1123,6 +1123,32 @@ dialog.modal::backdrop { background: rgb(0 0 0 / 48%); }
 .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
 .modal-head h2 { margin: 0; font-size: 17px; }
 .modal-hint { font-size: 13px; margin: 0 0 12px; }
+/* Concurrent replies need separate, reachable Undo buttons even without hover. */
+.undo-copy { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.undo-about { display: none; font-weight: var(--w-strong); }
+.ds-toast-stack[data-open]:has([data-behind="true"][data-visible="true"]:not([data-leaving])):has(.undo-copy) {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: auto;
+  max-height: 80dvh;
+  overflow-y: auto;
+  pointer-events: auto;
+  & > [data-visible="true"]:not([data-leaving]) {
+    position: relative;
+    flex: none;
+    transform: none;
+    opacity: 1;
+    pointer-events: auto;
+  }
+  & .undo-about {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+}
+
 /* Decide together: the row that opens the list, and the list between its title and its button */
 .batch-row {
   display: flex;
