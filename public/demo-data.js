@@ -115,12 +115,12 @@ function mapTask(t, agentsById) {
 
 function buildInitialAudit() {
   const actions = [
-    ['agent:claude-code', 'write_card', 'api-server', 'oauth-rollout', { state: 'you', version: 4 }],
-    ['agent:codex-worker', 'write_card', 'web-app', 'release-report', { state: 'done', look: true, version: 3 }],
-    ['agent:cursor-ops', 'write_card', 'infra-ops', 'canary-check', { state: 'stopped', version: 2 }],
-    ['agent:claude-code', 'write_card', 'api-server', 'queue-retries', { state: 'doing', version: 5 }],
+    ['agent:claude-code', 'card.write', 'api-server', 'oauth-rollout', { state: 'you', version: 4 }],
+    ['agent:codex-worker', 'card.write', 'web-app', 'release-report', { state: 'done', look: true, version: 3 }],
+    ['agent:cursor-ops', 'card.write', 'infra-ops', 'canary-check', { state: 'stopped', version: 2 }],
+    ['agent:claude-code', 'card.write', 'api-server', 'queue-retries', { state: 'doing', version: 5 }],
     ['owner', 'reply.send', 'web-app', 'dark-contrast', { option: 'Ship v2 tokens' }],
-    ['agent:codex-worker', 'ack_replies', 'web-app', 'dark-contrast', { receipt: 'delivered' }],
+    ['agent:codex-worker', 'reply.ack', 'web-app', 'dark-contrast', { receipt: 'delivered' }],
   ];
   const entries = [];
   for (let i = 0; i < 105; i += 1) {

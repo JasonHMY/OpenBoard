@@ -1462,6 +1462,7 @@ dialog.ds-drawer.pv-drawer[data-dragging] .pv-frame {
 @media (pointer: coarse), (max-width: 959px) {
   input, textarea, select { font-size: 16px !important; }
   .nav-row { height: auto; }
+  select, input:not([type="checkbox"], [type="radio"]) { min-height: 44px !important; }
   button, .util-btn, .icon-btn, .mtab, .mview, #top-more, .v-disc summary, .card-history > summary {
     min-height: 44px !important;
     min-width: 44px !important;

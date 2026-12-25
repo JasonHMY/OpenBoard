@@ -101,6 +101,7 @@ describe('gate drill through bin/board', () => {
     const agentsMd = fs.readFileSync(path.join(proj, 'AGENTS.md'), 'utf8');
     assert.ok(agentsMd.startsWith(ORIGINAL_AGENTS_MD));
     assert.match(agentsMd, /<!-- wb-agent:agent-a begin -->/);
+    assert.match(agentsMd, /a new line that starts with the time, `HH:MM` or `MM-DD HH:MM`/);
     assert.equal(agentsMd.includes(tokenA), false);
 
     const write = await board_(['--as', 'agent-a', 'card', 'write', 'general', 'first-card', '--base', 'new', '--title', 'First card', '--state', 'doing']);

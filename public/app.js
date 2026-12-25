@@ -20,6 +20,7 @@ const CSP_NONCE = document.querySelector('meta[name="csp-nonce"]')?.getAttribute
 let demoStore = IS_DEMO ? createDemoStore() : null;
 
 // Sections that ask nothing of the owner fold away, and this browser remembers which. Older finished cards start folded.
+const CARD_WORDS = new Set(['you', 'todo', 'doing', 'queued', 'waiting', 'stopped', 'done']);
 const FOLDABLE = ['doing', 'queued', 'waiting', 'todo', 'done-hour', 'done-today', 'done-before'];
 const sectionOpen = (section) => ui.folds[section] ?? !['done-today', 'done-before'].includes(section);
 
@@ -1345,7 +1346,14 @@ function agentName(id) {
 }
 
 function actorName(actor) {
-  return actor?.startsWith('agent:') ? agentName(actor.slice(6)) : actor;
+  return actor?.startsWith('agent:') ? agentName(actor.slice(6)) : named('actor_', actor);
+}
+
+// The page's words for a code the server keeps, or the code itself when there are none.
+function named(prefix, code) {
+  const key = prefix + String(code).replace(/\W/g, '_');
+  const words = t(key);
+  return words === key ? String(code) : words;
 }
 
 function allowsPerm(rule, value) {
@@ -1527,7 +1535,9 @@ function renderChrome() {
   $('update-message').textContent = t('newVersionAvailable');
   $('refresh-now').textContent = t('refreshNow');
   $('update-banner').hidden = !APP_VERSION || !ui.data?.asset_version || APP_VERSION === ui.data.asset_version;
-  for (const [id, label] of [['cmdk-top', 'findCards'], ['all-projects', 'allProjects'], ['projects-sheet-close', 'close']]) {
+  for (const [id, label] of [['cmdk-top', 'findCards'], ['all-projects', 'allProjects'], ['projects-sheet-close', 'close'],
+    ['side', 'projectsHeading'], ['plist', 'projectsHeading'], ['vlist', 'viewsLabel'], ['compose-project', 'composeProject'],
+    ['compose-agent', 'composeRecipient']]) {
     $(id).setAttribute('aria-label', t(label));
   }
   $('projects-sheet-title').textContent = t('allProjects');
@@ -3309,7 +3319,7 @@ function openTaskRow(task) {
   return h('div', { class: 'q-item' },
     h('div', { class: 'q-meta' },
       metaLine(task),
-      h('span', { class: isWarn ? 'badge warn' : 'badge', text: task.status })),
+      h('span', { class: isWarn ? 'badge warn' : 'badge', text: t(`receipt_${task.status}`) })),
     h('div', { class: 'q-body', text: task.body }),
     h('div', { class: 'task-actions' },
       targetSelect,
@@ -3492,8 +3502,9 @@ function accessControls(a) {
     off);
 }
 
+const accessState = (state) => `${t(state.on ? 'accessOn' : state.partial ? 'accessPartial' : 'accessOff')}${state.until ? ` ${fill('accessUntil', { time: when(state.until, true) })}` : ''}`;
+
 function accessChangeRow(c) {
-  const read = (state) => `${t(state.on ? 'accessOn' : state.partial ? 'accessPartial' : 'accessOff')}${state.until ? ` ${fill('accessUntil', { time: when(state.until, true) })}` : ''}`;
   let undo = null;
   if (c.undo) {
     undo = h('button', { type: 'button', class: 'ghost-btn', 'data-access-undo': c.id, text: t('undo') });
@@ -3501,7 +3512,7 @@ function accessChangeRow(c) {
   }
   return h('div', { class: 'access-change' },
     h('span', { class: 'muted', text: when(c.at, true) }),
-    h('span', { text: `${agentName(c.agent)} \u00b7 ${t(c.switch === 'read' ? 'accessRead' : 'accessWrite')}: ${read(c.before)} \u2192 ${read(c.after)}` }),
+    h('span', { text: `${agentName(c.agent)} \u00b7 ${t(c.switch === 'read' ? 'accessRead' : 'accessWrite')}: ${accessState(c.before)} \u2192 ${accessState(c.after)}` }),
     undo);
 }
 
@@ -3525,10 +3536,22 @@ function agentRow(a) {
     h('td', { class: 'agent-action' }, a.revoked_at ? null : revoke));
 }
 
+function detailValue(key, value) {
+  if (typeof value === 'boolean') return t(value ? 'yes' : 'no');
+  if (key === 'state' || key === 'prev_state') return named(CARD_WORDS.has(value) ? 'state_' : 'was_', value);
+  if (key === 'status' || key === 'receipt') return named('receipt_', value);
+  if (key === 'agent') return agentName(value);
+  if (key.endsWith('_at') || key.endsWith('_until')) return when(value, true);
+  if (typeof value === 'string') return value;
+  if (typeof value.on === 'boolean') return accessState(value);
+  return Array.isArray(value) && value.every((x) => typeof x === 'string') ? value.join(', ') : JSON.stringify(value);
+}
+
 function summary(detail) {
   if (!detail || typeof detail !== 'object') return '';
-  const text = Object.entries(detail).filter(([, v]) => v !== null && v !== undefined)
-    .map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join(' \u00b7 ');
+  // An id is kept twice, as a number and as text; once is enough to read.
+  const text = Object.entries(detail).filter(([k, v]) => v !== null && v !== undefined && !k.endsWith('_id_str'))
+    .map(([k, v]) => `${named('f_', k)}: ${detailValue(k, v)}`).join(' \u00b7 ');
   return text.length > 300 ? `${text.slice(0, 300)}\u2026` : text;
 }
 
@@ -3536,7 +3559,7 @@ function activityRow(e) {
   return h('tr', {},
     h('td', { text: when(e.at, true) }),
     h('td', { text: actorName(e.actor) }),
-    h('td', { text: e.action }),
+    h('td', { text: named('act_', e.action) }),
     h('td', { text: [e.project ? projectLabel(e.project) : null, e.target].filter(Boolean).join(' \u00b7 ') }),
     h('td', { class: 'detail', text: summary(e.detail) }));
 }
