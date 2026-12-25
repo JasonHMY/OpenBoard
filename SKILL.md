@@ -78,13 +78,15 @@ For example, replace the id and project path for Cursor:
 
 ## Step 4: Verify end-to-end card write and readback
 
+Replace every agent id placeholder with the same id. On a rerun, read the existing check card first. If it exists, verify it without overwriting it.
+
 ```sh
-./bin/board --as <agent-id> card write general setup-check --base new \
+./bin/board --as <agent-id> card write general setup-check-<agent-id> --base new \
   --title "OpenBoard setup verified" \
   --state done --look \
   --body "Initial OpenBoard check succeeded from <agent-id>." \
   --step "Start board:done" --step "Register agent:done"
-./bin/board --as <agent-id> card read general setup-check
+./bin/board --as <agent-id> card read general setup-check-<agent-id>
 ```
 
 - Confirm `card write` exits `0` with `"status": "adopted"`, and `card read` exits `0` returning the saved card (`"title": "OpenBoard setup verified"`).

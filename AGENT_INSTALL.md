@@ -102,10 +102,12 @@ For example, replace the id and project path for Cursor:
 
 ## 4. Write a test card and read it back
 
+Replace every agent id placeholder with the same id. On a rerun, read the existing check card first. If it exists, verify it without overwriting it.
+
 ```sh
-./bin/board --as <your-id> card write general install-check --base new \
+./bin/board --as <your-id> card write general install-check-<your-id> --base new \
   --title "Install check" --state done --look --step "Verify install:done"
-./bin/board --as <your-id> card read general install-check
+./bin/board --as <your-id> card read general install-check-<your-id>
 ```
 
 - Success: the first prints JSON with `"status": "adopted"` and `"version": 1`; the second prints the card with `"title": "Install check"`. Exit code: `0` for both.
