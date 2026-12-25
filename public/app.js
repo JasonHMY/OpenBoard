@@ -3,7 +3,7 @@ import {
 } from './design-system/ds.js';
 import { createDemoStore } from './demo-data.js';
 import { BODY_PATTERNS, BODY_TAG_CLASS, STRINGS } from './i18n.js';
-import { createRichBodyRenderer, hydrateInteractiveBlocks, hydrateMeters } from './wb-body.js';
+import { createRichBodyRenderer, escHtml, hydrateInteractiveBlocks, hydrateMeters, splitLinks } from './wb-body.js';
 
 // OpenBoard owner page. Untrusted card/question text is rendered via DOM textContent
 // or through wb-body.js's strictly escaped block renderer (zero inline styles for strict CSP).
@@ -220,6 +220,9 @@ function buildRichRenderer() {
   return createRichBodyRenderer({
     inlineStyles: false,
     tagClass: BODY_TAG_CLASS,
+    cutCards,
+    cardLink,
+    nameCards,
     ...BODY_PATTERNS,
     labels: {
       copy: t('copy'),
@@ -248,7 +251,7 @@ function buildRichRenderer() {
 function renderRichBody(text, updatedAt, cardKey, canReply) {
   const wrap = h('div');
   const renderer = buildRichRenderer();
-  wrap.innerHTML = renderer.rich(text, null, { at: updatedAt, lead: true });
+  wrap.innerHTML = renderer.rich(text, null, { at: updatedAt, lead: true, project: cardKey.split('/')[0] });
   hydrateMeters(wrap);
   const el = wrap.firstElementChild || wrap;
   for (const options of el.querySelectorAll('.v-opts')) {
@@ -470,6 +473,52 @@ function cardId(c) {
 function aboutCard({ project, key }) {
   return ui.data?.cards.find((c) => c.project === project && c.key === key)?.title || t('anotherCard');
 }
+// The cards a text of one project names: "project/key", or a key alone when it has a number in it. Alone it is a card of that
+// same project, never of another one: whoever writes there could give a card this name and put its title in this text. Words
+// and paths often look like a project and a key, so only a card that is on the board counts. Code blocks, paths and addresses
+// are left. The text comes back cut at them: words, card, words and so on.
+let namedCards = null;
+function cutCards(text, own) {
+  const all = ui.data?.cards;
+  if (!all?.length) return [text];
+  if (namedCards?.all !== all || namedCards.count !== all.length) {
+    const visible = visibleProjectSet(ui.data), cards = all.filter((c) => visible.has(c.project));
+    const byName = new Map(cards.map((c) => [`${c.project}/${c.key}`, c]));
+    const projects = [...new Set(cards.map((c) => c.project))].sort((a, b) => b.length - a.length)
+      .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+    const card = `(?<![A-Za-z0-9/._~@#=-])(?:(${projects})[ \\t]*/[ \\t]*([A-Za-z0-9](?:[A-Za-z0-9._:-]*[A-Za-z0-9])?)|([A-Za-z0-9]+(?:-[A-Za-z0-9]+)+))(?![A-Za-z0-9/_-]|\\.[A-Za-z0-9])`;
+    namedCards = { all, count: all.length, byName, whole: new RegExp(`^${card}$`), some: new RegExp('```[^]*?```|`([^`\\n]+)`|' + card, 'g') };
+  }
+  const { byName, whole, some } = namedCards;
+  const find = (project, key, alone) => (alone ? /\d/.test(alone) && byName.get(`${own}/${alone}`) : byName.get(`${project}/${key}`)) || null;
+  const out = [''];
+  splitLinks(text).forEach((part, i) => {   // every other part is an address
+    let from = 0;
+    if (i % 2 === 0) for (const match of part.matchAll(some)) {
+      const inside = match[1] && whole.exec(match[1]);
+      const found = inside ? find(...inside.slice(1)) : match[2] || match[4] ? find(...match.slice(2, 5)) : null;
+      if (!found) continue;
+      out[out.length - 1] += part.slice(from, match.index);
+      out.push(found, '');
+      from = match.index + match[0].length;
+    }
+    out[out.length - 1] += part.slice(from);
+  });
+  return out;
+}
+const nameCards = (text, own) => cutCards(text, own).map((part) => (typeof part === 'string' ? part : part.title)).join('');
+const cardLink = (c) => `<a href="#" data-named-card="${escHtml(cardId(c))}" title="${escHtml(c.key)}">${escHtml(c.title)}</a>`;
+// The same for a text that is drawn as it is written.
+const saidText = (text, own) => cutCards(String(text ?? ''), own).map((part) => (typeof part === 'string' ? part
+  : h('a', { href: '#', 'data-named-card': cardId(part), title: part.key, text: part.title })));
+document.addEventListener('click', (ev) => {
+  const link = ev.target.closest?.('a[data-named-card]');
+  if (!link) return;
+  ev.preventDefault();
+  const c = ui.data?.cards.find((x) => cardId(x) === link.dataset.namedCard);
+  if (c) goToCard(c);
+});
+
 function metaLine({ agent_id, project, key, created_at }) {
   return h('span', { title: key || null, text: `${agentName(agent_id)} \u00b7 ${projectLabel(project)}${key ? ` \u00b7 ${t('about')} ${aboutCard({ project, key })}` : ''} \u00b7 ${when(created_at)}` });
 }
@@ -1689,7 +1738,7 @@ function renderStepsRing(steps) {
     h('span', { class: 'sr-only', text: ` ${t('stepsLabel')}` }));
 }
 
-function renderStepsBox(steps) {
+function renderStepsBox(steps, project) {
   const doneCount = steps.filter((s) => s.status === 'done').length;
   const allDone = doneCount === steps.length;
   const activeStep = steps.find((s) => s.status === 'stop') ?? steps.find((s) => s.status === 'doing') ?? null;
@@ -1700,16 +1749,16 @@ function renderStepsBox(steps) {
       segBar,
       h('span', { class: `num steps-frac${allDone ? ' is-done' : ''}`, text: `${doneCount}/${steps.length}` }),
       h('span', { class: 'sr-only', text: ` ${t('stepsLabel')}` }),
-      activeStep ? h('span', { class: `steps-now${activeStep.status === 'stop' ? ' stop' : ''}`, text: activeStep.name }) : null),
+      activeStep ? h('span', { class: `steps-now${activeStep.status === 'stop' ? ' stop' : ''}`, text: nameCards(activeStep.name, project) }) : null),
     h('ul', { class: 'steps-list' }, ...steps.map((s) => {
       const iconId = s.status === 'done' ? 'i-step-done' : s.status === 'doing' ? 'i-step-doing' : s.status === 'stop' ? 'i-step-stop' : 'i-step-todo';
       const statusText = t(`step_${s.status}`) || s.status;
       return h('li', { class: `step-row s-${s.status}` },
         svgIcon(iconId, `step-ic s-${s.status}`),
         h('span', { class: 'sr-only', text: `${statusText}: ` }),
-        h('span', { class: 'step-name', text: s.name }),
+        h('span', { class: 'step-name' }, saidText(s.name, project)),
         s.total ? h('span', { class: 'num muted', text: `${s.done ?? 0}/${s.total}` }) : null,
-        s.why ? h('span', { class: 'step-why', text: s.why }) : null);
+        s.why ? h('span', { class: 'step-why' }, saidText(s.why, project)) : null);
     })));
 }
 
@@ -1720,11 +1769,11 @@ function renderDecisionBox(c, q, cardEl) {
   const qKey = qIdStr(q);
 
   const box = h('div', { class: 'decision-box', 'data-qkey': qKey || '' });
-  if (askText) box.append(h('div', { class: 'ask-text', text: askText }));
+  if (askText) box.append(h('div', { class: 'ask-text' }, saidText(askText, c.project)));
   if (suggestText) {
     box.append(h('div', { class: 'suggest-line' },
       h('span', { class: 'suggest-lab', text: t('suggestLabel') }),
-      h('span', { text: suggestText })));
+      h('span', {}, saidText(suggestText, c.project))));
   }
 
   if (!qKey) return box;
@@ -2030,7 +2079,7 @@ function populateCardBody(entry, c, { isYou, q }) {
     nodes.push(h('p', { class: 'agent-away', text: fill(c.state === 'waiting' ? 'awayReply' : 'awayWork', { agent: agentName(c.holder), why }) }));
   }
   if (c.body) nodes.push(...cardBodyNodes(c, isYou, isYou && Boolean(q)));
-  if (c.steps?.length) nodes.push(renderStepsBox(c.steps));
+  if (c.steps?.length) nodes.push(renderStepsBox(c.steps, c.project));
   if (c.last_answer && !isYou) {
     nodes.push(h('div', { class: 'last-ans', text: `${t('lastAnswerLabel')}: ${c.last_answer}` }));
   }
@@ -3063,7 +3112,7 @@ function openTaskRow(task) {
     h('div', { class: 'q-meta' },
       metaLine(task),
       h('span', { class: isWarn ? 'badge warn' : 'badge', text: task.status })),
-    h('div', { class: 'q-body', text: task.body }),
+    h('div', { class: 'q-body' }, saidText(task.body, task.project)),
     h('div', { class: 'task-actions' },
       targetSelect,
       h('button', { type: 'button', class: 'ghost-btn', disabled: !eligible.length, onclick: retry },
@@ -3164,7 +3213,7 @@ function answeredRow(q) {
     h('div', { class: 'q-meta' },
       metaLine(q),
       receiptBadge(q)),
-    h('div', { class: 'q-body', text: q.body }),
+    h('div', { class: 'q-body' }, saidText(q.body, q.project)),
     q.reply_id ? h('div', { class: 'q-reply', text: q.reply }) : null,
     answeredRowActions(q));
 }
@@ -4035,6 +4084,27 @@ let cmdkItems = [];
 let cmdkActive = 0;
 let cmdkTriggerEl = null;
 
+// Shows a card on the board, open, wherever it was named or found.
+function goToCard(c) {
+  if (ui.data && !ui.data.cards.some((x) => cardId(x) === cardId(c))) {
+    keptCards.set(cardId(c), c);
+    if (keptCards.size > 50) keptCards.delete(keptCards.keys().next().value); // the server names at most 50
+    ui.data.cards.push(c);
+  }
+  ui.view = 'board';
+  ui.project = visibleProjectSet().has(c.project) ? c.project : ALL_PROJECT;
+  const id = cardId(c), latest = getDisplayData();   // the card may have moved since it was drawn
+  ui.folds[sectionFinder(latest)(latest.cards.find((x) => cardId(x) === id) ?? c)] = true;
+  ui.collapsedYou.delete(id);
+  ui.openCards.add(id);
+  remember('wb-tab', 'board');
+  remember('wb-project', ui.project);
+  render({ animateFlip: false });
+  const el = document.querySelector(`[data-card="${CSS.escape(id)}"]`);
+  el?.scrollIntoView({ block: 'nearest' });
+  el?.querySelector('.card-top').focus({ preventScroll: true });
+}
+
 // The page holds only the newest cards. Older ones are asked for while the owner types; once opened, every
 // refresh asks for them by name, so they stay on the board and never go stale.
 let olderCards = [];
@@ -4104,25 +4174,7 @@ function buildCmdkItems(query) {
         group: t('cmdkGroupCards'),
         title: c.title,
         sub: `${projectLabel(c.project)} \u00b7 ${t(`state_${c.state}`)}`,
-        run: () => {
-          if (ui.data && !ui.data.cards.some((x) => cardId(x) === cardId(c))) {
-            keptCards.set(cardId(c), c);
-            if (keptCards.size > 50) keptCards.delete(keptCards.keys().next().value); // the server names at most 50
-            ui.data.cards.push(c);
-          }
-          ui.view = 'board';
-          ui.project = visible.some((p) => p.name === c.project) ? c.project : ALL_PROJECT;
-          const id = cardId(c), latest = getDisplayData();   // the card may have moved while the search was open
-          ui.folds[sectionFinder(latest)(latest.cards.find((x) => cardId(x) === id) ?? c)] = true;
-          ui.collapsedYou.delete(id);
-          ui.openCards.add(id);
-          remember('wb-tab', 'board');
-          remember('wb-project', ui.project);
-          render({ animateFlip: false });
-          const el = document.querySelector(`[data-card="${CSS.escape(id)}"]`);
-          el?.scrollIntoView({ block: 'nearest' });
-          el?.querySelector('.card-top').focus({ preventScroll: true });
-        },
+        run: () => goToCard(c),
       });
     }
   }
