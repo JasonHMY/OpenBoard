@@ -23,6 +23,7 @@ const breakable = (start) => `
   window.fetch = async (url, init) => {
     if (!String(url).startsWith('/owner/state')) return realFetch(url, init);
     window.reads += 1;
+    if (window.broken === 'cut') return new Response('{"cards":');
     if (window.broken === 'net') throw new TypeError('offline');
     if (window.broken === 'server') return new Response('{}', { status: 500 });
     return realFetch(url, init);
@@ -30,7 +31,7 @@ const breakable = (start) => `
 const notice = `el('#load-error')`;
 
 describe('When the board cannot be read', () => {
-  for (const how of ['net', 'server']) {
+  for (const how of ['net', 'server', 'cut']) {
     test(`a refresh that fails keeps what is shown and offers another try (${how})`, { skip }, async (t) => {
       const { evalJs, until, clean } = await openBoardPage(t, await board(t), { width: 390, height: 844, mobile: true, before: breakable('') });
       await until(`el('.card')`);
@@ -64,4 +65,49 @@ describe('When the board cannot be read', () => {
       await clean();
     });
   }
+});
+
+test('a dropped login request exits the waiting screen without replaying the link', { skip }, async (t) => {
+  const { evalJs, until, clean } = await openBoardPage(t, await board(t), { before: `
+    // No /owner/state until signed in.
+    window.attempts = 0;
+    window.fetch = async () => { attempts++; throw new TypeError('offline'); };` });
+  await until("el('.sign-in-box .error-text') && window.poll");
+  await evalJs('poll()');
+  assert.deepEqual(await evalJs("[attempts, location.hash, el('.sign-in-box .error-text').textContent]"), [1, '', STRINGS.en.loginUnconfirmed]);
+  await clean();
+});
+
+test('a slow refresh completes even when two more intervals elapse', { skip }, async (t) => {
+  const { evalJs, until, clean } = await openBoardPage(t, await board(t));
+  await evalJs(`window.beforeSlow = fetch; window.reads = 0;
+    window.fetch = async (...args) => {
+      reads++;
+      const data = await (await beforeSlow(...args)).json();
+      if (reads === 1) await new Promise(r => { window.release = r; });
+      data.cards[0].title = 'Updated';
+      return Response.json(data);
+    };
+    window.firstPoll = poll(); true`);
+  await until('window.release');
+  await evalJs('poll(); poll(); release(); firstPoll');
+  await until("el('.card-title').textContent.includes('Updated')");
+  assert.equal(await evalJs('reads'), 1);
+  await clean();
+});
+
+test('a cut task receipt keeps the text and reads back without dispatching twice', { skip }, async (t) => {
+  const { evalJs, until, clean } = await openBoardPage(t, await board(t));
+  await evalJs(`window.original = fetch; window.posts = 0; window.reads = 0;
+    window.fetch = async (url, init) => {
+      if (url === '/owner/task') { posts++; await original(url, init); return new Response('{"ok":'); }
+      if (url.startsWith('/owner/state')) reads++;
+      return original(url, init);
+    };
+    el('#compose-toggle').click();
+    el('#compose-text').value = 'Pick up order';
+    el('#compose-form').requestSubmit()`);
+  await until("reads && el('#compose-err').textContent && !el('#compose-send').disabled");
+  assert.deepEqual(await evalJs("[posts, el('#compose-text').value]"), [1, 'Pick up order']);
+  await clean();
 });

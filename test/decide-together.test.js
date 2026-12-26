@@ -288,3 +288,21 @@ describe('Decide together', () => {
     await clean();
   });
 });
+
+test('a cut batch receipt keeps the draft and does not hide an unanswered question', { skip }, async (t) => {
+  const { b, ask } = await board(t);
+  for (const key of ['one', 'two']) await ask('web', key, 'Yes', ['Yes', 'No']);
+  const { evalJs, until, clean } = await openBoardPage(t, b);
+  await evalJs(`window.real = fetch; window.sent = 0; window.reads = 0;
+    window.fetch = (url, init) => {
+      if (url === '/owner/reply') { sent++; return Promise.resolve(new Response('{"ok":')); }
+      if (url.startsWith('/owner/state')) reads++;
+      return real(url, init);
+    };
+    const box = el('textarea[data-qkey]');
+    box.value = 'My notes'; box.dispatchEvent(new Event('input'));
+    el('.batch-row').click(); el('#batch-all').click(); el('#batch-send').click()`);
+  await until("reads && all('.decision-box textarea').length === 2");
+  assert.deepEqual(await evalJs(`[sent, all('textarea[data-qkey]').some(x => x.value === 'My notes'), ${toasts}.length]`), [2, true, 0]);
+  await clean();
+});

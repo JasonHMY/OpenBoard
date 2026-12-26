@@ -367,3 +367,22 @@ for (const fault of ['offline', 'cut', 'refused', 'check']) {
     }
   });
 }
+
+test('a successful status without a confirmed action never exits zero or repeats the write', async (t) => {
+  const { writeToken } = await import('../src/install.js');
+  const home = tempDir('confirmation');
+  writeToken(home, 'writer', 'fixture');
+  const env = { HOME: home, BOARD_HOME: home, BOARD_ROOT: home };
+  const run = () => runCli(['--as', 'writer', 'todo', 'add', 'general', 'Bring key'], env);
+  let writes = 0, response;
+  t.mock.method(globalThis, 'fetch', async () => { writes++; return response; });
+  for (const body of ['{"ok":', '{}', 'null', '{"ok":true}']) {
+    response = new Response(body);
+    assert.equal((await run()).code, 2);
+  }
+  response = Response.json({ error: 'invalid' }, { status: 400 });
+  assert.equal((await run()).code, 1);
+  response = Response.json({ ok: true, status: 'adopted', todo: { id: '1', rev: 1, state: 'open' } });
+  assert.equal((await run()).code, 0);
+  assert.equal(writes, 6);
+});

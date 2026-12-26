@@ -449,9 +449,39 @@ async function api(pathname, body, { keepalive = false } = {}) {
       headers: { ...headers, 'content-type': 'application/json' },
       body: JSON.stringify(body),
     };
-  const res = await fetch(pathname, init);
-  const data = await res.json().catch(() => ({}));
-  return { status: res.status, data };
+  const epoch = sessionEpoch;
+  const path = pathname.split('?')[0];
+  if (path === '/owner/state' || path === '/owner/login') init.signal = AbortSignal.timeout(body ? 15_000 : 60_000);
+  let res, data;
+  try {
+    res = await fetch(pathname, init);
+    data = await res.json();
+  } catch { /* Keep a refusal status even when its explanation was lost. */ }
+  if (res && !res.ok) return { status: res.status, data: data ?? {} };
+  // A 2xx header alone says nothing about the body. Never replace a snapshot or retire a draft on it.
+  let valid = data && typeof data === 'object' && !Array.isArray(data);
+  if (valid && body) valid = data.ok === true;
+  if (valid && path === '/owner/state') {
+    valid = ['projects', 'cards', 'questions', 'agents', 'open_tasks'].every((key) => Array.isArray(data[key]));
+  } else if (valid && path === '/owner/reply') {
+    valid = Boolean(data.reply_id_str ?? data.reply_id) && Number.isFinite(Date.parse(data.hold_until));
+  } else if (valid && path === '/owner/task') {
+    valid = Boolean(data.task_id_str ?? data.task_id);
+  } else if (valid && path.startsWith('/owner/todo/')) {
+    const todo = data.todo;
+    valid = todo?.id && Number.isInteger(todo.rev) && todo.project === body.project
+      && (body.id ? todo.id === body.id && todo.state === body.state : Boolean(todo.state));
+  } else if (valid && path === '/owner/login') valid = Boolean(data.session);
+  else if (valid && path === '/owner/todos') valid = Array.isArray(data.items);
+  else if (valid && path === '/owner/audit') valid = Array.isArray(data.entries);
+  if (valid) return { status: res.status, data };
+
+  // Replies and ticks reconcile their own group once, after settling their local state.
+  if (body && session && epoch === sessionEpoch && !loggingOut &&
+      !['/owner/login', '/owner/logout', '/owner/reply', '/owner/todo/state'].includes(path)) {
+    await load({ preservePages: true });
+  }
+  return { status: 0, data: { message: t(path === '/owner/task' ? 'newTaskNetErr' : 'ownerWriteFailed') } };
 }
 
 // Server-backed 5-second Undo state machine for Needs-you replies (strictly scoped by immutable question_id).
@@ -871,6 +901,7 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
         if (!loggingOut) {
           render({ animateFlip: true });
           showStatusError(t('replyFailed'));
+          await load({ preservePages: true });
         }
       }
       return false;
@@ -902,6 +933,7 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
         } else {
           render({ animateFlip: true });
           showStatusError(tKnown(r.data?.error) || r.data?.message || r.data?.error || t('replyFailed'));
+          if (!r.status) await load({ preservePages: true });
         }
       }
       return false;
@@ -1079,12 +1111,12 @@ async function signInFromLink() {
   history.replaceState(null, '', '/');
   if (!token) return;
   $('main').replaceChildren(h('div', { class: 'panel sign-in-box' }, t('signingIn')));
-  const { status, data } = await api('/owner/login', { token });
+  const { status, data } = await api('/owner/login', { token }).catch(() => ({ status: 0 }));
   if (status === 200 && data.session) {
     sessionEpoch += 1;
     keepSession(data.session);
   } else {
-    ui.error = t(data.error) || t('link_invalid');
+    ui.error = status === 0 ? t('loginUnconfirmed') : tKnown(data.error) || t('link_invalid');
   }
 }
 
@@ -1272,7 +1304,14 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   render();
 }
 
-async function load({ preservePages = true, forceRender = false, userTriggered = false, reportFailure = userTriggered } = {}) {
+let boardRead = null;
+async function load(options) {
+  const read = readBoard(options);
+  boardRead = read;
+  try { await read; } finally { if (boardRead === read) boardRead = null; }
+}
+
+async function readBoard({ preservePages = true, forceRender = false, userTriggered = false, reportFailure = userTriggered } = {}) {
   const seq = ++loadSeq;
   const reqEpoch = sessionEpoch;
   if (!IS_DEMO && !session) {
@@ -1300,8 +1339,6 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
     if (forceRender || !ui.data) render();
     return;
   }
-  markRead('board', true);
-  ui.error = null;
   let allTasks = [...(data.open_tasks ?? [])];
   const seenTaskIds = new Set(allTasks.map((tk) => tk.id_str));
   let hasMore = Boolean(data.has_more_open_tasks);
@@ -1315,7 +1352,11 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
       handleUnauthorized(reqEpoch);
       return;
     }
-    if (nextRes.status !== 200) break;
+    if (nextRes.status !== 200) {
+      markRead('board', false);
+      if (reportFailure) showStatusError(t('loadFailed'));
+      return;
+    }
     const chunk = nextRes.data.open_tasks ?? [];
     for (const tk of chunk) {
       if (!seenTaskIds.has(tk.id_str)) {
@@ -1329,6 +1370,8 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
     if (!chunk.length) break;
   }
   if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
+  markRead('board', true);
+  ui.error = null;
   data.has_more_open_tasks = hasMore;
   data.open_tasks_next_after = nextAfter;
   ui.taskPagesLoaded = pagesFetched;
@@ -2862,7 +2905,7 @@ async function sendTodo(press) {
     unsayTodo(press, press.want);
     press.want = press.todo.state;
     press.held = false;
-    showStatusError(tKnown(r?.data?.error) || t('todoFailed'));
+    showStatusError(tKnown(r?.data?.error) || r?.data?.message || t('todoFailed'));
   }
   press.sending = false;
   press.settled = loadSeq;
@@ -4760,7 +4803,7 @@ if (ui.view === 'activity' && ui.data) loadAudit();
 if (ui.view === 'speed' && ui.data) loadSpeed();
 if (!IS_DEMO) {
   setInterval(() => {
-    if (document.visibilityState === 'visible' && (ui.data || unread.has('board')) && !loadingMoreTasks && !loggingOut) {
+    if (document.visibilityState === 'visible' && (ui.data || unread.has('board')) && !boardRead && !loadingMoreTasks && !loggingOut) {
       const staleSpeed = ui.view === 'speed' && (ui.speedFailed || Date.now() - speedReadAt > 300_000);
       return Promise.all([load({ preservePages: true }), ui.view === 'activity' && loadAudit(), staleSpeed && loadSpeed()]);
     }

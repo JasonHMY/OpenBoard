@@ -236,7 +236,7 @@ test('a replacement login preserves task text in the old tab only, without resub
       window.fetch = (url, ...args) => {
         if (url !== '/owner/task') return previous(url, ...args);
         posts++;
-        return new Promise(resolve => { window.completeTask = status => resolve(Response.json({}, { status })); });
+        return new Promise(resolve => { window.completeTask = status => resolve(Response.json(status === 200 ? { ok: true, task_id_str: '1' } : {}, { status })); });
       };
       if (${submit}) el('compose-form').requestSubmit();
     })()`);

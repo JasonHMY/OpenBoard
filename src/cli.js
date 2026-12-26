@@ -177,8 +177,11 @@ async function call(s, method, pathname, { token, admin = false, body } = {}) {
   } catch (e) {
     throw new CliError(2, `Cannot reach the board at ${s.url} (${e.cause?.code ?? e.message}). Is it running? Check with: ./bin/board status`);
   }
-  const data = await res.json().catch(() => ({}));
-  return { status: res.status, data };
+  const data = await res.json().catch(() => null);
+  if (res.ok && (!data || typeof data !== 'object' || Array.isArray(data) || !Object.keys(data).length)) {
+    throw new CliError(2, 'Incomplete board response. Check the board before repeating a write.');
+  }
+  return { status: res.status, data: data ?? {} };
 }
 
 async function admin(s, method, pathname, body) {
@@ -206,6 +209,14 @@ function agentToken(s, id) {
 // Agent actions print the board's JSON answer. Exit 0 when adopted or read, 1 when refused.
 async function action(s, id, name, input) {
   const r = await call(forAgent(s, id), 'POST', `/api/v1/${name}`, { token: agentToken(s, id), body: input });
+  if (r.status === 200) {
+    const result = { write_card: 'card', ask_owner: 'question', add_todo: 'todo', edit_todo: 'todo', complete_todo: 'todo' }[name];
+    if ((result && (r.data.ok !== true || !r.data[result]))
+        || (result === 'todo' && (!r.data.todo.id || !Number.isInteger(r.data.todo.rev)))
+        || (name === 'ack_replies' && !Array.isArray(r.data.receipts))) {
+      throw new CliError(2, 'Write not confirmed. Check the board before retrying.');
+    }
+  }
   json(r.data);
   if (r.status === 200) return 0;
   return r.status === 429 || r.status >= 500 ? 2 : 1;

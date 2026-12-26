@@ -1,0 +1,2 @@
+- Fixed: Keep drafts and the last complete board after a dropped response, recover from interrupted sign-in and let slow polls finish.
+- Fixed: Report incomplete command responses as unconfirmed instead of successful.

@@ -238,3 +238,22 @@ describe('To-dos on the page', () => {
     assert.deepEqual(errors, []);
   });
 });
+
+test('a cut tick receipt triggers a read instead of a second write', { skip }, async (t) => {
+  const { b } = await board(t);
+  const { evalJs, until, clean } = await page(t, b);
+  await evalJs(`window.real = fetch; window.posts = 0; window.reads = 0;
+    window.fetch = async (url, init) => {
+      if (url === '/owner/todo/state') {
+        if (++posts > 1) throw new TypeError('repeated');
+        await real(url, init);
+        return new Response('{"todo":');
+      }
+      if (url.startsWith('/owner/state')) reads++;
+      return real(url, init);
+    };
+    ${row('Sign the form')}.querySelector('.todo-ck').click()`);
+  await until(`reads && !${row('Sign the form')}`);
+  assert.equal(await evalJs('posts'), 1);
+  await clean();
+});
