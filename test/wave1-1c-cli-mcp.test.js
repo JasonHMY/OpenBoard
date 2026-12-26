@@ -386,3 +386,81 @@ test('a successful status without a confirmed action never exits zero or repeats
   assert.equal((await run()).code, 0);
   assert.equal(writes, 6);
 });
+
+for (const mode of ['offline', 'invalid', 'leave', 'local', 'missing']) {
+  test('shared relay configuration survives a namesake on a different board: ' + mode, async (t) => {
+    const { manifestPath, relayServicePath, saveRelayService } = await import('../src/install.js');
+    const { relayTargetsPath, relayStatePath } = await import('../src/relay.js');
+    const home = tempDir('unrelated-target');
+    const env = { HOME: home, BOARD_HOME: home, BOARD_ROOT: home, BOARD_PUBLIC_URL: 'https://first.example' };
+    const run = (...args) => runCli(args, env);
+    for (const name of mode === 'leave' ? ['only'] : ['single', 'shared']) {
+      const saved = await run('relay', 'target', 'add', name, '--type', 'webhook', '--url', 'https://hook.example',
+        '--agents', name === 'shared' ? 'guest,helper' : 'guest');
+      assert.equal(saved.code, 0);
+    }
+    saveRelayService(home, { bound_agents: ['guest'] });
+    fs.writeFileSync(relayStatePath(home), JSON.stringify({ version: 1, items: { one: { agent_id: 'guest', board_instance_id: 'first' } } }), { mode: 0o600 });
+    const files = [relayTargetsPath(home), relayServicePath(home), relayStatePath(home)];
+    const snapshot = () => files.map(file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null);
+    const before = snapshot();
+    const calls = [];
+    t.mock.method(globalThis, 'fetch', async (url) => {
+      calls.push(url);
+      if (mode === 'offline') throw new TypeError('offline');
+      if (url.endsWith('/join')) return Response.json({ token: 'fixture' }, { status: 201 });
+      if (url.endsWith('/me')) return Response.json({ agent: { id: 'guest', permissions: { actions: [] } } });
+      if (url.endsWith('/list_projects')) return Response.json({ error: 'revoked' }, { status: 401 });
+      return Response.json({ ok: true, cards_handed_back: 0 });
+    });
+    if (mode !== 'missing') {
+      const joined = await run('join', '--url', 'https://second.example', '--id', 'guest', '--code', 'sample', '--kind', 'other',
+        ...(mode === 'invalid' ? ['--route', '{'] : []));
+      if (mode === 'invalid') {
+        assert.match(joined.error.message, /--route must be JSON/);
+        assert.equal(fs.existsSync(manifestPath(home, 'guest')), false);
+        assert.deepEqual(calls, []);
+        return;
+      }
+      if (mode === 'offline') assert.match(joined.error.message, /agent remove guest --local/);
+      else assert.equal(joined.code, 0);
+    }
+    const cleanup = mode === 'leave' ? await run('leave', '--as', 'guest') : await run('agent', 'remove', 'guest', '--local');
+    assert.deepEqual(snapshot(), before);
+    assert.equal(fs.existsSync(manifestPath(home, 'guest')), false);
+    if (mode === 'offline') {
+      assert.equal(cleanup.code, 0);
+      assert.equal(calls.length, 1);
+    } else assert.match(cleanup.stdout, /relay target remove/);
+  });
+}
+
+test('remove only the matching installation from a shared target and the matching board from delivery history', async (t) => {
+  const { relayTargetsPath, relayStatePath } = await import('../src/relay.js');
+  const home = tempDir('mixed-relay');
+  const env = { HOME: home, BOARD_HOME: home, BOARD_ROOT: home, BOARD_URL: 'https://current.example', BOARD_ADMIN_KEY: 'fixture' };
+  const run = (...args) => runCli(args, env);
+  const target = (name) => run('relay', 'target', 'add', name, '--type', 'webhook', '--url', 'https://hook.example', '--agents', 'guest,helper');
+  let revoked = false;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (url.endsWith('/info')) return Response.json({ board_instance_id: 'current', public_url: env.BOARD_URL });
+    if (url.endsWith('/agents')) return Response.json({ token: 'fixture' }, { status: 201 });
+    if (url.endsWith('/me')) return Response.json({ agent: { id: 'guest', permissions: { actions: [] } } });
+    if (url.endsWith('/revoke')) revoked = true;
+    if (url.endsWith('/list_projects')) return Response.json({ error: 'revoked' }, { status: 401 });
+    return Response.json({ ok: true, agent: { revoked_at: revoked } });
+  });
+  assert.equal((await target('older')).code, 0);
+  assert.equal((await run('agent', 'add', 'guest', '--kind', 'other')).code, 0);
+  assert.equal((await target('current')).code, 0);
+  fs.writeFileSync(relayStatePath(home), JSON.stringify({ version: 1, items: {
+    a: { agent_id: 'guest', board_instance_id: 'other', status: 'delivered_pending_ack' },
+    b: { agent_id: 'guest', board_instance_id: 'current', status: 'delivered_pending_ack' },
+  } }), { mode: 0o600 });
+  const result = await run('agent', 'remove', 'guest');
+  assert.match(result.stdout, /relay target remove/);
+  const { targets } = JSON.parse(fs.readFileSync(relayTargetsPath(home)));
+  assert.deepEqual(targets.older.allowed_agent_ids, ['guest', 'helper']);
+  assert.deepEqual(targets.current.allowed_agent_ids, ['helper']);
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(relayStatePath(home))).items), ['a']);
+});

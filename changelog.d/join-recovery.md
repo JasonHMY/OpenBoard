@@ -1,1 +1,2 @@
-- Fixed: Give invited agents their own leave command, stop removal on a different board, and preserve uncertain registrations for review.
+- Fixed: Give invited agents the leave command and keep unconfirmed registrations for review. When a recorded board address conflicts with the admin destination, stop before removal.
+- Fixed: Keep relay targets when their link to the removed installation cannot be confirmed and explain how to review them.

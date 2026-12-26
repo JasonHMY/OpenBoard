@@ -13,7 +13,7 @@ import {
   finishEntry, hookEntryId, hookScriptPath, insertBlock, installHookFile, isPidAlive,
   LAUNCHD_PLIST_NAME, machineName, manifestPath, mask, newManifest, planHookConfigEntry, planHookFile,
   probeRelayLock, purgeAgentFromRelayStateIfUnlocked, readManifest, readRelayPid, readRelayService, readToken,
-  removeAgentFromRelayTargets, relayLogPath, relayPidPath, relayServicePath, saveManifest, saveRelayService,
+  relayInstallRef, removeAgentFromRelayTargets, relayLogPath, relayPidPath, relayServicePath, saveManifest, saveRelayService,
   saveRelayTargets, scanForId, scanForToken, shellQuote, step, stopSharedRelay, SYSTEMD_UNIT_NAME, tokenPath, undoManifest,
   writeStandalone, writeToken,
 } from './install.js';
@@ -392,6 +392,7 @@ async function installAgent(s, id, opts, register) {
   }
   const manifest = newManifest(id, s.env);
   manifest.board_url = authoritativeBoardUrl(s, opts.boardUrl, s.publicUrl);
+  if (opts.instanceId) manifest.board_instance_id = opts.instanceId;
   const command = shellQuote(entryCommand(s));
   const undo = opts.boardUrl ? `${command} leave --as ${id}` : `${command} agent remove ${id}`;
   const site = beginEntry(s.home, manifest, { type: 'site_agent_row', target: `agents/${id}` });
@@ -421,7 +422,7 @@ async function installAgent(s, id, opts, register) {
     step(s.home, manifest, { type: 'secret_ref', path: tokenPath(s.home, id), key: null }, () => {
       writeToken(s.home, id, token);
     });
-    if (opts.channel && String(opts.channel).startsWith('push-')) {
+    if (opts.channel && String(opts.channel).startsWith('push-') && !readRelayService(s.home)?.bound_agents?.includes(id)) {
       step(s.home, manifest, { type: 'relay_binding', path: relayServicePath(s.home) }, () => {
         const svc = readRelayService(s.home);
         const bound = new Set(svc?.bound_agents || []);
@@ -507,10 +508,11 @@ async function agentAdd(s, id, rawFlags) {
   if (!flags.kind || flags.kind === true) {
     throw new CliError(2, 'usage: board agent add <id> (--kind <kind> | --preset <claude-code|codex|cursor|gemini-cli|t3|openbot|generic>) [--channel pull] [--entry <file>]');
   }
+  const route = routeFrom(flags);
   const info = must(await admin(s, 'GET', '/admin/info'), 'Reading the board settings');
-  return installAgent(s, id, flags, async () => {
+  return installAgent(s, id, { ...flags, instanceId: info.board_instance_id }, async () => {
     const r = await admin(s, 'POST', '/admin/agents', {
-      id, kind: flags.kind, channel: flags.channel ?? 'pull', route: routeFrom(flags), label: flags.label,
+      id, kind: flags.kind, channel: flags.channel ?? 'pull', route, label: flags.label,
       permissions: permissionsFrom(flags),
     });
     const data = must(r, 'Registering the agent');
@@ -534,13 +536,14 @@ async function join(s, rawFlags) {
       throw new CliError(2, 'usage: board join --code <invite> --id <id> (--kind <kind> | --preset <name>) [--channel pull] [--url <board url>] [--entry <file>]');
     }
   }
+  const route = routeFrom(flags);
   const boardUrl = authoritativeBoardUrl(s, flags.url, s.publicUrl);
   if (flags.url) {
     s = { ...s, url: reach(s, boardUrl), publicUrl: boardUrl };
   }
   return installAgent(s, flags.id, { ...flags, boardUrl }, async () => {
     const r = await call(s, 'POST', '/api/v1/join', {
-      body: { code: flags.code, id: flags.id, kind: flags.kind, channel: flags.channel ?? 'pull', route: routeFrom(flags), label: flags.label },
+      body: { code: flags.code, id: flags.id, kind: flags.kind, channel: flags.channel ?? 'pull', route, label: flags.label },
     });
     const data = must(r, 'Joining with the invitation');
     return {
@@ -608,7 +611,8 @@ function checkId(id, usage) {
   return id;
 }
 
-async function ensureSharedRelayStoppedIfLast(s, id) {
+async function ensureSharedRelayStoppedIfLast(s, id, manifest) {
+  if (!manifest?.entries.some((e) => e.type === 'relay_binding' && e.status === 'done' && !e.undone_at)) return;
   const svcBefore = readRelayService(s.home);
   const wasBound = Boolean(svcBefore && Array.isArray(svcBefore.bound_agents) && svcBefore.bound_agents.includes(id));
   const isLastRelayUser = wasBound && svcBefore.bound_agents.filter((x) => x !== id).length === 0;
@@ -624,13 +628,21 @@ async function ensureSharedRelayStoppedIfLast(s, id) {
 async function agentRemove(s, id, flags) {
   checkId(id, 'usage: board agent remove <id> [--force] [--local]');
   const manifest = readManifest(s.home, id);
+  // Registration may have stopped before creating any local files except its pending record.
+  const first = manifest?.entries[0];
+  if (flags.local && manifest?.agent_id === id && manifest.entries.length === 1
+      && first.type === 'site_agent_row' && first.status === 'pending') {
+    fs.unlinkSync(manifestPath(s.home, id));
+    out('Cleared only the pending local registration. Check the board with its owner.');
+    return 0;
+  }
   const otherBoard = manifest?.board_url && manifest.board_url !== authoritativeBoardUrl(s, null, s.publicUrl);
   if (otherBoard && (!flags.local || (s.env.BOARD_URL && fs.existsSync(tokenPath(s.home, id))))) {
     throw new CliError(2, `This install of ${id} belongs to a different board. Check the board address before removing it.`);
   }
   // P1-3 Step 0: Check shared relay ownership BEFORE touching server row, manifest, token, or relay files.
   // If this agent is the last bound user of the shared relay, stopping it MUST succeed (even with --force).
-  await ensureSharedRelayStoppedIfLast(s, id);
+  await ensureSharedRelayStoppedIfLast(s, id, manifest);
   let serverManifest = null;
   let tokenState;
   if (flags.local && fs.existsSync(tokenPath(s.home, id))) {
@@ -674,31 +686,24 @@ async function agentRemove(s, id, flags) {
   } else {
     out('5. No install record on this machine.');
   }
-  // Ensure relay service/targets/state references for this agent are cleaned even if manifest predated relay_binding.
-  const svcNow = readRelayService(s.home);
-  if (svcNow && Array.isArray(svcNow.bound_agents) && svcNow.bound_agents.includes(id)) {
-    const remaining = svcNow.bound_agents.filter((x) => x !== id);
-    if (remaining.length === 0) {
-      const cleaned = cleanupSharedRelayFiles(s.home, { removeTargets: false });
-      if (!cleaned.ok) throw new CliError(1, `Could not clean shared relay files: ${cleaned.note}`);
-    } else {
-      saveRelayService(s.home, { ...svcNow, bound_agents: remaining });
-    }
+  // A relay target belongs to its local installation, not to every board using this name.
+  if (removeAgentFromRelayTargets(s.home, id, relayInstallRef(manifest))) {
+    out('Kept unverified relay targets. Review with board relay target list. Only for an unused target, run board relay target remove <name>.');
   }
-  removeAgentFromRelayTargets(s.home, id);
-  purgeAgentFromRelayStateIfUnlocked(s.home, id);
+  purgeAgentFromRelayStateIfUnlocked(s.home, id, manifest?.board_instance_id);
   out('7. Residue check:');
   return doctor(otherBoard ? { ...s, adminKey: null } : s, id, { ...flags, tokenState, extraPaths: touched });
 }
 
 async function leave(s, id, flags) {
   checkId(id, 'usage: board leave --as <id>');
-  const recorded = readManifest(s.home, id)?.board_url;
+  const manifest = readManifest(s.home, id);
+  const recorded = manifest?.board_url;
   if (recorded && s.env.BOARD_URL && recorded !== s.url) {
     throw new CliError(2, 'BOARD_URL differs from the joined board. Clear the override before leaving.');
   }
   // P1-3 / P2-1: Stop shared relay BEFORE revoking on server if this is the last bound agent.
-  await ensureSharedRelayStoppedIfLast(s, id);
+  await ensureSharedRelayStoppedIfLast(s, id, manifest);
   const token = agentToken(s, id);
   const r = await call(forAgent(s, id), 'POST', '/api/v1/me/leave', { token, body: {} });
   if (r.status === 200) out(`Left the board: token revoked, ${r.data.cards_handed_back} unfinished cards handed back.`);
@@ -859,6 +864,10 @@ async function agentRoute(s, id, flags) {
   if (!flags.channel || flags.channel === true) {
     throw new CliError(2, 'usage: board agent route <id> --channel pull|push-<name> [--route JSON]');
   }
+  const manifest = readManifest(s.home, id);
+  if (manifest?.board_url && manifest.board_url !== authoritativeBoardUrl(s, null, s.publicUrl)) {
+    throw new CliError(2, 'This installation belongs to a different board. Check the board address before changing the route.');
+  }
   const channel = String(flags.channel);
   const route = routeFrom(flags);
   const res = must(await admin(s, 'PUT', `/admin/agents/${id}/route`, { channel, route }), 'Updating agent route');
@@ -873,8 +882,7 @@ async function agentRoute(s, id, flags) {
       loaded: Boolean(svc?.loaded),
       bound_agents: [...bound],
     });
-    const manifest = readManifest(s.home, id);
-    if (manifest && !manifest.entries.some((e) => e.type === 'relay_binding' && !e.undone_at && e.status === 'done')) {
+    if (manifest && !svc?.bound_agents?.includes(id) && !manifest.entries.some((e) => e.type === 'relay_binding' && !e.undone_at && e.status === 'done')) {
       const entry = beginEntry(s.home, manifest, { type: 'relay_binding', path: relayServicePath(s.home) });
       finishEntry(s.home, manifest, entry);
       await admin(s, 'PUT', `/admin/agents/${id}/manifest`, { manifest });
@@ -892,7 +900,7 @@ function relayTargetCmd(s, actionName, name, flags) {
     const doc = loadRelayTargets(s.home);
     const redacted = {};
     for (const [k, v] of Object.entries(doc.targets)) {
-      const { secret, ...rest } = v || {};
+      const { secret, installs, ...rest } = v || {};
       redacted[k] = { ...rest, has_secret: Boolean(secret) };
     }
     if (flags.json) json(redacted);
@@ -1010,6 +1018,12 @@ function relayTargetCmd(s, actionName, name, flags) {
     };
   }
   const doc = loadRelayTargets(s.home);
+  const board = authoritativeBoardUrl(s, null, s.publicUrl);
+  for (const id of entry.allowed_agent_ids) {
+    const manifest = readManifest(s.home, id);
+    const ref = relayInstallRef(manifest);
+    if (ref && manifest.board_url === board) (entry.installs ??= {})[id] = ref;
+  }
   doc.targets[name] = entry;
   saveRelayTargets(s.home, doc);
   out(`Relay target ${name} (${type}) saved to ${relayTargetsPath(s.home)} (0600).`);

@@ -154,7 +154,7 @@ export function undoEntry(home, entry, id, { force = false } = {}) {
     case 'marker_block':
       return removeBlock(home, entry, id, force);
     case 'relay_binding':
-      return undoRelayBinding(home, id);
+      return entry.status === 'done' ? undoRelayBinding(home, id) : { ok: true, note: 'unconfirmed relay binding left intact' };
     case 'hook_file':
       return undoHookFile(home, entry, id, force);
     case 'hook_config_entry':
@@ -952,34 +952,43 @@ export async function stopSharedRelay(home, { env = process.env, stopTimeoutMs }
   return { ok: true, note: 'shared relay stopped' };
 }
 
-export function removeAgentFromRelayTargets(home, id) {
-  if (!fs.existsSync(relayTargetsPath(home))) return;
+// A target configured before this installation, or on a different board, is not ours to undo.
+export function relayInstallRef(manifest) {
+  if (!manifest?.board_url || !manifest.created_at || !manifest.entries.some((e) => e.type === 'site_agent_row' && e.status === 'done')) return null;
+  return sha(JSON.stringify([manifest.board_url, manifest.agent_id, manifest.created_at]));
+}
+
+export function removeAgentFromRelayTargets(home, id, ref) {
+  if (!fs.existsSync(relayTargetsPath(home))) return false;
   const doc = loadRelayTargets(home);
-  let changed = false;
+  let changed = false, kept = false;
   for (const [name, cfg] of Object.entries(doc.targets)) {
     if (Array.isArray(cfg?.allowed_agent_ids) && cfg.allowed_agent_ids.includes(id)) {
+      if (!ref || cfg.installs?.[id] !== ref) { kept = true; continue; }
+      delete cfg.installs[id];
       cfg.allowed_agent_ids = cfg.allowed_agent_ids.filter((x) => x !== id);
       changed = true;
       if (cfg.allowed_agent_ids.length === 0) delete doc.targets[name];
     }
   }
-  if (!changed) return;
+  if (!changed) return kept;
   if (Object.keys(doc.targets).length === 0) {
     try { fs.unlinkSync(relayTargetsPath(home)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   } else {
     saveRelayTargets(home, doc);
   }
+  return kept;
 }
 
-export function purgeAgentFromRelayStateIfUnlocked(home, id) {
-  if (!fs.existsSync(relayStatePath(home))) return;
+export function purgeAgentFromRelayStateIfUnlocked(home, id, instanceId) {
+  if (!instanceId || !fs.existsSync(relayStatePath(home))) return;
   if (probeRelayLock(home).held) return;
   const lock = acquireRelayLock(home);
   try {
     const state = loadRelayState(home);
     let changed = false;
     for (const [k, item] of Object.entries(state.items || {})) {
-      if (item?.agent_id === id) {
+      if (item?.agent_id === id && item.board_instance_id === instanceId) {
         delete state.items[k];
         changed = true;
       }
@@ -1006,7 +1015,8 @@ export function cleanupSharedRelayFiles(home, { removeTargets = false } = {}) {
   if (svc?.service_path && isKnownRelayServicePath(svc.service_path)) {
     try { fs.unlinkSync(svc.service_path); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   }
-  const files = [relayServicePath(home), relayPidPath(home), relayLogPath(home), relayLockPath(home), relayStatePath(home)];
+  const files = [relayServicePath(home), relayPidPath(home), relayLogPath(home), relayLockPath(home)];
+  if (removeTargets || !Object.keys(loadRelayState(home).items).length) files.push(relayStatePath(home));
   if (removeTargets) files.push(relayTargetsPath(home));
   for (const f of files) {
     try { fs.unlinkSync(f); } catch (e) { if (e.code !== 'ENOENT') throw e; }
@@ -1028,8 +1038,6 @@ function undoRelayBinding(home, id) {
       saveRelayService(home, { ...svc, bound_agents: remaining });
     }
   }
-  removeAgentFromRelayTargets(home, id);
-  purgeAgentFromRelayStateIfUnlocked(home, id);
   return { ok: true, note: 'unbound from shared relay' };
 }
 
