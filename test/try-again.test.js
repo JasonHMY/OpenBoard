@@ -111,3 +111,22 @@ test('a cut task receipt keeps the text and reads back without dispatching twice
   assert.deepEqual(await evalJs("[posts, el('#compose-text').value]"), [1, 'Pick up order']);
   await clean();
 });
+
+test('session expiry during task verification leaves an in-memory copy only in this tab', { skip }, async (t) => {
+  const { evalJs, until, clean } = await openBoardPage(t, await board(t));
+  await evalJs(`window.original = fetch; window.posts = 0;
+    window.fetch = async (url, init) => {
+      if (url === '/owner/task') { posts++; return new Response('{"ok":'); }
+      if (url.startsWith('/owner/state')) return Response.json({}, { status: 401 });
+      return original(url, init);
+    };
+    el('#compose-toggle').click();
+    el('#compose-text').value = 'Keep this task';
+    el('#compose-form').requestSubmit()`);
+  await until("el('.sign-in-box')");
+  assert.deepEqual(await evalJs(`[posts, el('#recovered-task')?.value, el('#recovered-task')?.readOnly,
+    JSON.stringify([localStorage, sessionStorage]).includes('Keep this task')]`), [1, 'Keep this task', true, false]);
+  await evalJs("el('#task-recovery summary').click(); el('#task-recovery button').click()");
+  assert.equal(await evalJs("!!el('#task-recovery')"), false);
+  await clean();
+});

@@ -1237,7 +1237,7 @@ $('load-again').addEventListener('click', async (ev) => {
   try { await readAgain(); } finally { button.ariaBusy = 'false'; }
 });
 
-// Only the displaced tab may recover this text. Never persist it or restore a recipient.
+// Only this tab may recover an interrupted task. Never persist it or restore a recipient.
 let recoveredTask = null;
 function discardRecoveredTask() {
   recoveredTask = null;
@@ -1254,7 +1254,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
     } catch { /* Storage is unavailable. */ }
   }
   const draft = $('compose-text').value;
-  if (sessionChanged && preserveUncommittedDrafts && !loggingOut && draft.trim()) {
+  if ((sessionChanged || composeSubmitting) && preserveUncommittedDrafts && !loggingOut && draft.trim()) {
     recoveredTask = { text: draft, sending: composeSubmitting, epoch: sessionEpoch };
   }
   sessionEpoch += 1;
