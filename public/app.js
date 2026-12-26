@@ -430,7 +430,8 @@ function keepSession(value) {
   setNotifications(false);
   session = value;
   try {
-    if (value) localStorage.setItem('wb-session', value);
+    // Empty means expired. Removing the key means an explicit sign-out.
+    if (value !== null) localStorage.setItem('wb-session', value);
     else localStorage.removeItem('wb-session');
   } catch { /* ignore */ }
 }
@@ -478,7 +479,7 @@ async function api(pathname, body, { keepalive = false } = {}) {
 
   // Replies and ticks reconcile their own group once, after settling their local state.
   if (body && session && epoch === sessionEpoch && !loggingOut &&
-      !['/owner/login', '/owner/logout', '/owner/reply', '/owner/todo/state'].includes(path)) {
+      !['/owner/login', '/owner/logout', '/owner/reply', '/owner/reply/undo', '/owner/todo/state'].includes(path)) {
     await load({ preservePages: true });
   }
   return { status: 0, data: { message: t(path === '/owner/task' ? 'newTaskNetErr' : 'ownerWriteFailed') } };
@@ -605,6 +606,13 @@ function pruneSyncedReplies(serverData, completedLoadSeq = loadSeq) {
   for (const [qKey, entry] of pendingReplies) {
     if (entry.state === 'sending') continue;
     const postCommitLoad = Number.isInteger(entry.committedLoadSeq) && completedLoadSeq > entry.committedLoadSeq;
+    if (entry.state === 'undoable' && entry.questionSnapshot.source !== 'card_you' && postCommitLoad) {
+      const answered = serverData.answered?.find(q => qIdStr(q) === qKey);
+      if (serverQIds.has(qKey) || (answered && (answered.reply_id_str !== entry.replyIdStr || answered.fetched_at))) {
+        clearPendingReplyByIds({ replyIdStr: entry.replyIdStr });
+        continue;
+      }
+    }
     if (!serverQIds.has(qKey) && (postCommitLoad || entry.state === 'committed_awaiting_sync')) {
       entry.serverSynced = true;
     }
@@ -614,28 +622,24 @@ function pruneSyncedReplies(serverData, completedLoadSeq = loadSeq) {
   }
 }
 
-function resolveSupersededOpenQuestion(oldQKey, cardKeyId) {
-  const data = ui.data;
-  if (!data) return null;
-  const openIds = new Set((data.questions ?? []).map((q) => qIdStr(q)));
-  const answeredById = new Map((data.answered ?? []).map((a) => [qIdStr(a), a]));
-  let cur = String(oldQKey);
-  const visited = new Set([cur]);
-  for (let hops = 0; hops < 10; hops += 1) {
-    const next = answeredById.get(cur)?.superseded_by_str;
-    if (!next || visited.has(String(next))) break;
-    cur = String(next);
-    visited.add(cur);
-    if (openIds.has(cur)) return cur;
+// Only the exact question and version being edited may put text into the answer field.
+const draftKey = q => `${qIdStr(q)}:${q.question_version}`;
+// The question and the ones it was rewritten from. The next question on a card is another matter.
+const wordingsOf = q => {
+  const ids = [qIdStr(q)];
+  for (const id of ids) {
+    for (const a of ui.data?.answered ?? []) {
+      if (a.superseded_by_str === id && !ids.includes(qIdStr(a))) ids.push(qIdStr(a));
+    }
   }
-  if (cardKeyId) {
-    const match = (data.questions ?? []).find(
-      (q) => q.source === 'card_you' && q.project && q.key && `${q.project}/${q.key}` === cardKeyId,
-    );
-    if (match) return qIdStr(match);
-  }
-  return null;
-}
+  return ids;
+};
+const earlierDrafts = q => {
+  const ids = wordingsOf(q);
+  return [...ui.drafts.keys()].filter(key => key !== draftKey(q) && ids.includes(key.split(':')[0]));
+};
+const replyNote = q => wordingsOf(q).map(id => replyNotes.get(id)).find(Boolean);
+const dropReplyNote = q => wordingsOf(q).forEach(id => replyNotes.delete(id));
 
 function clearPendingReplyByIds({ replyIdStr = null, questionIdStr = null } = {}) {
   for (const [qKey, entry] of [...pendingReplies.entries()]) {
@@ -665,7 +669,7 @@ async function undoReplies(entries) {
     entry.suppressedDismiss = true;
     pendingReplies.delete(entry.qKey);
     optimisticUndos.set(entry.qKey, entry);
-    if (entry.draftBackup) ui.drafts.set(entry.qKey, entry.draftBackup);
+    if (entry.draftBackup) ui.drafts.set(entry.draftKey + ':undo', entry.draftBackup);
   }
   persistDrafts();
   render({ animateFlip: true });
@@ -677,18 +681,33 @@ async function undoReplies(entries) {
     handleUnauthorized(reqEpoch);
     return;
   }
+  const verify = typeof list[0].group === 'string' && answers.some(unconfirmed);
+  if (verify) {
+    await load({ forceRender: true });
+    if (reqEpoch !== sessionEpoch) return;
+  }
   const expired = (r) => r?.status === 409 && r.data?.error === 'undo_expired';
   answers.forEach((r, i) => {
-    const { qKey, draftBackup } = list[i];
-    if (expired(r) && draftBackup && ui.drafts.get(qKey) === draftBackup) ui.drafts.delete(qKey);
+    const entry = list[i];
+    const { qKey, draftBackup } = entry;
+    if (verify && !unread.has('board') && unconfirmed(r) && ui.data.questions.some(q => qIdStr(q) === qKey
+        && q.question_version !== entry.questionSnapshot.question_version)) answers[i] = { status: 200 };
+    if (unconfirmed(answers[i]) && entry.questionSnapshot.source !== 'card_you'
+        && Date.parse(entry.holdUntil) > Date.now()) {
+      Object.assign(entry, { state: 'undoable', suppressedDismiss: false, committedLoadSeq: loadSeq });
+      pendingReplies.set(qKey, entry);
+      sayReplied([entry], t('undoRetry'), UNDO_WINDOW_MS);
+    }
+    if (expired(r) && draftBackup && ui.drafts.get(entry.draftKey + ':undo') === draftBackup) ui.drafts.delete(entry.draftKey + ':undo');
   });
   persistDrafts();
   const bad = answers.filter((r) => r?.status !== 200);
-  if (!bad.length) showStatusDone(t('undone'));
+  if (verify && unread.has('board')) showStatusError(t('checkBatch'));
+  else if (!bad.length) showStatusDone(t('undone'));
   else if (bad.length < list.length) showStatusError(fill('undoneSome', { n: list.length - bad.length, bad: bad.length }));
   else if (expired(bad[0])) showStatusError(t('undoExpired'));
   else showStatusError(tKnown(bad[0]?.data?.error) || bad[0]?.data?.message || bad[0]?.data?.error || t('undoFailed'));
-  await load({ preservePages: true, forceRender: true });
+  if (!verify) await load({ preservePages: true, forceRender: true });
 }
 
 async function undoCardPendingReply(c, btnEl) {
@@ -789,8 +808,10 @@ function labelReplyUndo(entries) {
   const names = entries.map(({ questionSnapshot: q }) => {
     if (!q) return '';
     // Independent questions can share a card, and different cards can share a title.
-    const question = entries.length === 1 || !q.key ? q.body : '';
-    return [question, projectLabel(q.project), q.key && aboutCard(q)].filter(Boolean).join(' / ');
+    const title = q.key && aboutCard(q);
+    const repeated = ui.data.cards.some(c => c.project === q.project && c.key !== q.key && c.title === title);
+    const question = entries.length === 1 || !title || repeated ? q.body : '';
+    return [question, projectLabel(q.project), title].filter(Boolean).join(' / ');
   }).filter(Boolean);
   if (!names.length) return;
   const about = names.join(', ');
@@ -826,19 +847,21 @@ function sayReplied(entries, message, longest) {
   return toastId;
 }
 
-function newReply({ qKey, card = null, payload, answerPreview, group = null, undoMs = UNDO_WINDOW_MS }) {
-  const questionSnapshot = (ui.data?.questions ?? []).find((q) => qIdStr(q) === qKey) ?? null;
+function newReply({ questionSnapshot, payload, answerPreview, group = null, undoMs = UNDO_WINDOW_MS }) {
+  const qKey = qIdStr(questionSnapshot);
   const id = ++replyEntrySeq;
   const entry = {
     id,
     group: group ?? id,
     sessionEpoch,
     qKey,
-    cardId: card ? cardId(card) : (questionSnapshot?.source === 'card_you' && questionSnapshot?.key ? `${questionSnapshot.project}/${questionSnapshot.key}` : null),
+    cardId: questionSnapshot.source === 'card_you' ? cardId(questionSnapshot) : null,
     questionSnapshot,
-    payload: { question_id: qKey, ...payload, undo_window_ms: undoMs },
+    payload: { question_id: qKey, question_version: questionSnapshot.question_version, ...payload, undo_window_ms: undoMs },
     answerPreview,
-    draftBackup: ui.drafts.get(qKey) ?? (typeof payload.text === 'string' ? payload.text : ''),
+    draftKey: draftKey(questionSnapshot),
+    earlier: earlierDrafts(questionSnapshot),
+    draftBackup: ui.drafts.get(draftKey(questionSnapshot)) ?? (typeof payload.text === 'string' ? payload.text : ''),
     replyIdStr: null,
     holdUntil: null,
     committedLoadSeq: null,
@@ -848,13 +871,17 @@ function newReply({ qKey, card = null, payload, answerPreview, group = null, und
     toastId: 0,
     sendPromise: null,
   };
-  replyNotes.delete(qKey);
+  if (entry.draftBackup && !ui.drafts.has(entry.draftKey)) {
+    ui.drafts.set(entry.draftKey, entry.draftBackup);
+    persistDrafts();
+  }
   pendingReplies.set(qKey, entry);
   return entry;
 }
 
 function replySaved(entry, data) {
-  ui.drafts.delete(entry.qKey);
+  for (const key of [entry.draftKey, ...entry.earlier]) ui.drafts.delete(key);
+  dropReplyNote(entry.questionSnapshot);
   persistDrafts();
   entry.replyIdStr = String(data.reply_id_str ?? data.reply_id);
   entry.holdUntil = data.hold_until ?? null;
@@ -862,7 +889,8 @@ function replySaved(entry, data) {
   entry.state = 'undoable';
 }
 
-async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl, cardEl }) {
+async function queueReplyWithUndo({ q, payload, answerPreview, buttonEl, cardEl }) {
+  const qKey = qIdStr(q);
   if (!qKey || loggingOut || pendingReplies.has(qKey) || optimisticUndos.has(qKey)) return;
 
   // 1. Keep draft intact until the server durably persists the reply with a 5-second undo hold window.
@@ -875,9 +903,7 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
     if (payload.option) buttonEl.textContent = `\u2713 ${payload.option}`;
   }
 
-  const entry = newReply({ qKey, card, payload, answerPreview });
-  const { draftBackup } = entry;
-
+  const entry = newReply({ questionSnapshot: q, payload, answerPreview });
   const restoreDraftOnFailure = () => {
     pendingReplies.delete(qKey);
     // A failed send must not leave a reused question row locked or marked as sent.
@@ -885,10 +911,6 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
       cardEl.querySelectorAll('.decision-box button, .decision-box textarea').forEach(el => { el.disabled = false; });
       buttonEl?.classList.remove('is-confirmed');
       if (buttonEl && payload.option) buttonEl.textContent = payload.option;
-    }
-    if (draftBackup) {
-      ui.drafts.set(qKey, draftBackup);
-      persistDrafts();
     }
   };
 
@@ -919,15 +941,6 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
         if (r.status === 409 && r.data?.error === 'question_superseded') {
           showStatusError(t('questionSuperseded'));
           await load({ preservePages: true, forceRender: true });
-          if (reqEpoch === sessionEpoch && draftBackup) {
-            const nextQKey = resolveSupersededOpenQuestion(qKey, entry.cardId);
-            if (nextQKey && !ui.drafts.has(nextQKey)) {
-              ui.drafts.set(nextQKey, draftBackup);
-              ui.drafts.delete(qKey);
-              persistDrafts();
-              render({ animateFlip: false });
-            }
-          }
         } else if (r.status === 409 && r.data?.error === 'agent_revoked') {
           showStatusError(t('agentRevokedReply'));
           await load({ preservePages: true, forceRender: true });
@@ -1002,8 +1015,17 @@ function syncBatch() {
 }
 
 function openBatch() {
-  batch = suggestedAnswers(getDisplayData()).map((row) => ({ ...row, box: h('input', { type: 'checkbox', onchange: syncBatch }) }));
-  if (!batch.length) return;
+  const dialog = $('batch-dialog');
+  const rows = suggestedAnswers(getDisplayData());
+  if (!rows.length) { if (dialog.open) dialog.close(); return; }
+  const previous = new Map(dialog.open ? batch.map(row => [qIdStr(row.q), row]) : []);
+  const unchanged = q => previous.has(qIdStr(q)) && previous.get(qIdStr(q)).q.question_version === q.question_version;
+  if (previous.size === rows.length && rows.every(({ q }) => unchanged(q))) return;
+  batch = rows.map(({ q, option }) => {
+    const box = h('input', { type: 'checkbox', onchange: syncBatch });
+    box.checked = unchanged(q) && Boolean(previous.get(qIdStr(q))?.box.checked);
+    return { q, option, box };
+  });
   $('batch-title').textContent = t('batchTitle');
   $('batch-close').textContent = t('close');
   $('batch-all').nextElementSibling.textContent = t('batchAll');
@@ -1016,7 +1038,7 @@ function openBatch() {
         h('span', { class: 'batch-pick', text: q.suggest }),
         option !== q.suggest && h('span', { text: ' \u2192 ' + option }))))));
   syncBatch();
-  $('batch-dialog').showModal();
+  if (!dialog.open) dialog.showModal();
 }
 
 function whyNotSent(r) {
@@ -1025,18 +1047,20 @@ function whyNotSent(r) {
   return tKnown(r?.data?.error) || r?.data?.message || t('batchNotSent');
 }
 
+const unconfirmed = r => !r?.status || r.status >= 500;
+
 async function answerTogether(rows) {
   const reqEpoch = sessionEpoch;
-  const group = `batch ${++replyEntrySeq}`;
+  const group = crypto.getRandomValues(new Uint32Array(4)).join('-');
   const entries = rows.filter(({ q }) => !pendingReplies.has(qIdStr(q)) && !optimisticUndos.has(qIdStr(q)))
-    .map(({ q, option }) => newReply({ qKey: qIdStr(q), payload: { option }, answerPreview: option, group, undoMs: BATCH_UNDO_MS }));
+    .map(({ q, option }) => newReply({ questionSnapshot: q, payload: { option, batch_id_str: group }, answerPreview: option, group, undoMs: BATCH_UNDO_MS }));
   if (!entries.length || loggingOut) return;
   flushOldestUndoableIfAtCap();
   render();
   pillApi?.busy(t('saving'));
   let frame;
   let toastId;
-  const bad = [];
+  const bad = [], uncertain = [];
   // Combine answers that arrive in the same frame. Never wait for the slowest one to offer Undo.
   const announce = () => {
     frame = null;
@@ -1048,6 +1072,7 @@ async function answerTogether(rows) {
     settleReplies(saved.filter((e) => Date.parse(e.holdUntil) <= now));
     const active = saved.filter((e) => Date.parse(e.holdUntil) > now);
     if (expired.length) showStatusError(fill('batchExpired', { n: expired.length }));
+    else if (uncertain.length) showStatusError(t('checkBatch'));
     else if (bad.length === entries.length) showStatusError(t('batchNone'));
     else if (active.length) pillApi?.dismiss();
     if (active.length) {
@@ -1064,6 +1089,8 @@ async function answerTogether(rows) {
       if (pendingReplies.get(entry.qKey) !== entry) return true; // already undone on the card
       if (r?.status === 200) {
         replySaved(entry, r.data);
+      } else if (unconfirmed(r)) {
+        uncertain.push(entry);
       } else {
         bad.push(entry);
         pendingReplies.delete(entry.qKey);
@@ -1075,23 +1102,32 @@ async function answerTogether(rows) {
     })();
   }
   await Promise.all(entries.map((entry) => entry.sendPromise));
-  if (reqEpoch !== sessionEpoch || loggingOut) return;
+  if (reqEpoch !== sessionEpoch) return;
+  const verify = uncertain.length > 0;
+  if (verify) {
+    // Identical answers from a different tab must never join this Undo.
+    const [audit] = await Promise.all([api('/owner/audit?limit=500'), load()]);
+    if (reqEpoch !== sessionEpoch) return;
+    for (const entry of uncertain.splice(0)) {
+      if (pendingReplies.get(entry.qKey) !== entry) continue;
+      const answer = ui.data?.answered.find(q => qIdStr(q) === entry.qKey);
+      if (!unread.has('board') && answer?.reply_id_str && audit.data?.entries?.some(e => e.action === 'reply.send'
+          && e.detail?.batch_id_str === group && e.target === `reply:${answer.reply_id_str}`)) {
+        replySaved(entry, answer);
+      } else {
+        pendingReplies.delete(entry.qKey);
+        const open = !unread.has('board') && ui.data.questions.some(q => qIdStr(q) === entry.qKey);
+        (open ? bad : uncertain).push(entry);
+        replyNotes.set(entry.qKey, t(open ? 'batchNotSent' : 'checkBatch'));
+      }
+    }
+    frame ??= requestAnimationFrame(announce);
+  }
   if (frame != null) {
     cancelAnimationFrame(frame);
     announce();
   }
-  await load({ preservePages: true, forceRender: Boolean(bad.length) });
-  if (reqEpoch !== sessionEpoch) return;
-  // A question the agent rewrote meanwhile is another one now: what is said about it moves along.
-  let moved = false;
-  for (const { qKey, cardId: id } of bad) {
-    const next = resolveSupersededOpenQuestion(qKey, id);
-    if (!next || next === qKey || !replyNotes.has(qKey)) continue;
-    replyNotes.set(next, replyNotes.get(qKey));
-    replyNotes.delete(qKey);
-    moved = true;
-  }
-  if (moved) render();
+  if (!verify) await load({ preservePages: true, forceRender: Boolean(bad.length) });
 }
 
 wireModalDialog($('batch-dialog'));
@@ -1246,13 +1282,19 @@ function discardRecoveredTask() {
 
 function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedDrafts = true, sessionChanged = false } = {}) {
   if (expectedEpoch !== sessionEpoch) return;
+  let expired = preserveUncommittedDrafts && !loggingOut && !sessionChanged;
   // A response can beat the other tab's storage event to the event loop.
   if (!sessionChanged && session && !IS_DEMO) {
     try {
       const latest = localStorage.getItem('wb-session');
-      if (latest && latest !== session) sessionChanged = true;
-    } catch { /* Storage is unavailable. */ }
+      if (latest !== session && !(loggingOut && latest === '')) {
+        sessionChanged = true;
+        expired = expired && latest === '';
+        if (latest === null) preserveUncommittedDrafts = false;
+      }
+    } catch { expired = false; }
   }
+  recoveredTodos = expired ? todoDrafts() : [];
   const draft = $('compose-text').value;
   if (preserveUncommittedDrafts && !loggingOut && draft.trim()) {
     recoveredTask = { text: draft, sending: composeSubmitting, epoch: sessionEpoch };
@@ -1263,10 +1305,6 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   loggingOut = false;
   loadSeq += 1;
   for (const entry of pendingReplies.values()) {
-    if (preserveUncommittedDrafts && entry.state === 'sending') {
-      const recoverable = entry.draftBackup || (typeof entry.payload?.text === 'string' ? entry.payload.text : '');
-      if (recoverable) ui.drafts.set(entry.qKey, recoverable);
-    }
     entry.suppressedDismiss = true;
     entry.state = 'aborted';
   }
@@ -1285,7 +1323,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
     session = null;
     notifyEnabled = false;
     notifyPending = false;
-  } else keepSession(null);
+  } else keepSession(expired ? '' : null);
   ui.data = null;
   unread.clear();
   ui.openTasks = [];
@@ -1382,6 +1420,10 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
   ui.data = data;
   pruneSyncedReplies(data, seq);
   pruneTodoPresses(seq);
+  for (const item of data.todos?.items ?? []) {
+    if (item.cid && todoAdds.get(item.cid)?.project === item.project) todoAdds.delete(item.cid);
+  }
+  if ($('batch-dialog').open) openBatch();
 
   const visibleProjects = data.projects.filter((p) => !p.hidden);
   if (ui.project !== ALL_PROJECT && !visibleProjects.some((p) => p.name === ui.project)) {
@@ -1831,33 +1873,29 @@ function renderChrome() {
     if (!liveNavKeys.has(key)) sideNavRegistry.delete(key);
   }
 
-  // Mobile nav bars
-  $('mobile-projects').replaceChildren(
-    h('button', {
-      type: 'button',
-      class: 'mtab',
-      'data-ds-instant': true,
-      'aria-selected': ui.view === 'board' && ui.project === ALL_PROJECT ? 'true' : 'false',
-      onclick: () => selectProject(ALL_PROJECT),
-    }, t('allFocus'), attentionPill(allCounts)),
-    ...visibleProjects.map((p) => h('button', {
-      type: 'button',
-      class: 'mtab',
-      'data-ds-instant': true,
-      'aria-selected': ui.view === 'board' && ui.project === p.name ? 'true' : 'false',
-      onclick: () => selectProject(p.name),
-    }, p.display_name || p.name, attentionPill(projectCounts(p.name, d)))),
-  );
-  $('mobile-views').replaceChildren(
-    ...views.map(([id, label, count]) => h('button', {
-      type: 'button',
-      class: 'mview',
-      'data-ds-instant': true,
-      'aria-selected': ui.view === id ? 'true' : 'false',
-      onclick: () => selectView(id),
-    }, count ? `${label} (${count})` : label)),
-    h('button', { type: 'button', class: 'mview', 'data-ds-instant': true, onclick: openProjectsDialog }, t('manageProjects')),
-  );
+  // Keep the actual focused tab through badge updates and reordering.
+  const buttons = [...$('mobile-projects').children, ...$('mobile-views').children];
+  const mobile = new Map(buttons.map(btn => [btn.dataset.mobileKey, btn]));
+  const tab = (key, cls, onclick, selected, label, pill) => {
+    const btn = mobile.get(key) ?? h('button', {
+      type: 'button', class: cls, 'data-ds-instant': true, 'data-mobile-key': key, onclick,
+    });
+    if (selected !== null) btn.setAttribute('aria-selected', String(selected));
+    btn.replaceChildren(label);
+    if (pill) btn.append(pill);
+    return btn;
+  };
+  const projectTab = (name, label, counts) => tab(`project:${name}`, 'mtab', () => selectProject(name),
+    ui.view === 'board' && ui.project === name, label, attentionPill(counts));
+  syncChildList($('mobile-projects'), [
+    projectTab(ALL_PROJECT, t('allFocus'), allCounts),
+    ...visibleProjects.map(p => projectTab(p.name, p.display_name || p.name, projectCounts(p.name, d))),
+  ]);
+  syncChildList($('mobile-views'), [
+    ...views.map(([id, label, count]) => tab(`view:${id}`, 'mview', () => selectView(id),
+      ui.view === id, count ? `${label} (${count})` : label)),
+    tab('manage', 'mview', openProjectsDialog, null, t('manageProjects')),
+  ]);
 
   syncSideGlide();
 }
@@ -1950,6 +1988,7 @@ function teardownBoardRegistry() {
 
 function render({ animateFlip = false } = {}) {
   clearAim();
+  syncTodoWarning();
   applyTheme();
   renderChrome();
   const main = $('main');
@@ -1967,6 +2006,12 @@ function render({ animateFlip = false } = {}) {
       h('h2', { text: t('signInTitle') }),
       ui.error ? h('p', { class: 'error-text', text: ui.error }) : null,
       h('p', { class: 'muted', text: t('signInBody') }),
+      recoveredTodos.length > 0 && h('details', { id: 'todo-recovery' },
+        h('summary', { text: t('recoverTodos') }),
+        h('p', { class: 'muted', text: t('recoverTodoHint') }),
+        ...recoveredTodos.map(({ project, title }) => h('label', {}, project,
+          h('textarea', { readonly: true, rows: 2, autocomplete: 'off', text: title }))),
+        h('button', { type: 'button', class: 'ghost-btn', text: t('discardTask'), onclick: discardRecoveredTodos })),
       recoveredTask && h('details', { id: 'task-recovery' },
         h('summary', { text: t('recoverTask') }),
         h('p', { class: 'muted', text: t(recoveredTask.sending ? 'recoverSending' : 'recoverUnsent') }),
@@ -2079,21 +2124,32 @@ function renderDecisionBox(c, q, cardEl) {
 
   if (!qKey) return box;
 
-  const note = replyNotes.get(qKey);
+  const key = draftKey(q);
+  const earlier = earlierDrafts(q);
+  const note = earlier.length ? t('questionSuperseded') : replyNote(q);
   const statusEl = h('span', { class: note ? 'reply-status bad' : 'reply-status', role: 'status', text: note });
+  if (earlier.length) {
+    for (const id of earlier) statusEl.append('\n' + fill('earlierDraft', { text: ui.drafts.get(id) }));
+    statusEl.append(h('button', { type: 'button', class: 'ghost-btn', text: t('close'), onclick: () => {
+      for (const id of earlier) ui.drafts.delete(id);
+      dropReplyNote(q);
+      persistDrafts();
+      render();
+    } }));
+  }
   const textarea = h('textarea', {
     placeholder: t('replyPlaceholder'),
     maxlength: 4000,
     rows: 1,
     'data-qkey': qKey,
     oninput: (ev) => {
-      if (ev.target.value) ui.drafts.set(qKey, ev.target.value);
-      else ui.drafts.delete(qKey);
+      if (ev.target.value) ui.drafts.set(key, ev.target.value);
+      else ui.drafts.delete(key);
       persistDrafts();
     },
     onblur: () => { if (ui.dirtyWhileTyping) load(); },
   });
-  textarea.value = ui.drafts.get(qKey) ?? '';
+  textarea.value = ui.drafts.get(key) ?? '';
   const previous = cardEl?.querySelector('textarea[data-qkey]');
   if (previous?.dataset.qkey === qKey && previous.value === textarea.value) {
     textarea.setSelectionRange(previous.selectionStart, previous.selectionEnd, previous.selectionDirection);
@@ -2107,8 +2163,7 @@ function renderDecisionBox(c, q, cardEl) {
         onclick: (ev) => {
           ev.stopPropagation();
           queueReplyWithUndo({
-            qKey,
-            card: c.project && c.key ? c : null,
+            q,
             payload: { option: opt },
             answerPreview: opt,
             buttonEl: btn,
@@ -2128,8 +2183,7 @@ function renderDecisionBox(c, q, cardEl) {
       const text = textarea.value.trim();
       if (!text) return;
       queueReplyWithUndo({
-        qKey,
-        card: c.project && c.key ? c : null,
+        q,
         payload: { text },
         answerPreview: text,
         buttonEl: sendBtn,
@@ -2303,6 +2357,15 @@ async function ownerWrite(target, controls, path, payload) {
     if (epoch !== sessionEpoch) return;
     if (status === 401) { handleUnauthorized(epoch); return; }
     if (status === 200 && data?.ok) {
+      // Snoozing here changes only the due time of this exact question.
+      if (path === '/owner/card/snooze' && data.card?.state === 'you') {
+        const q = ui.data.questions.find(q => q.source === 'card_you' && cardId(q) === target);
+        if (q?.question_version === String(payload.version) && ui.drafts.has(draftKey(q))) {
+          ui.drafts.set(draftKey({ ...q, question_version: data.card.version }), ui.drafts.get(draftKey(q)));
+          ui.drafts.delete(draftKey(q));
+          persistDrafts();
+        }
+      }
       if (path === '/owner/agents/revoke') {
         const agent = ui.data.agents.find(a => a.id === payload.id);
         if (agent) agent.revoked_at = data.agent.revoked_at;
@@ -2370,7 +2433,7 @@ function populateCardBody(entry, c, { isYou, q }) {
     && bodyWrap.contains(active)
     && active.tagName === 'TEXTAREA'
     && active.getAttribute('data-qkey') === qIdStr(q)
-    && entry.questionId === qIdStr(q),
+    && entry.questionId === qIdStr(q) && entry.questionVersion === q.question_version,
   );
   if (activeIsSameReply) return;
 
@@ -2400,6 +2463,7 @@ function populateCardBody(entry, c, { isYou, q }) {
     choices()[focusedChoice].focus({ preventScroll: true });
   }
   entry.questionId = isYou ? qIdStr(q) : null;
+  entry.questionVersion = q?.question_version;
 }
 
 function toggleCardExpanded(entry, id, isYou) {
@@ -2695,11 +2759,11 @@ function renderStandaloneQuestionCard(q, showProject) {
 function ensureStandaloneQuestionNode(q, showProject) {
   const qKey = qIdStr(q);
   const existing = standaloneQRegistry.get(qKey);
-  if (existing && existing.el.contains(document.activeElement) && document.activeElement?.getAttribute('data-qkey') === qKey) {
+  if (existing && existing.version === q.question_version && existing.el.contains(document.activeElement) && document.activeElement?.getAttribute('data-qkey') === qKey) {
     return existing.el;
   }
   const el = renderStandaloneQuestionCard(q, showProject);
-  standaloneQRegistry.set(qKey, { el });
+  standaloneQRegistry.set(qKey, { el, version: q.question_version });
   return el;
 }
 
@@ -2810,6 +2874,35 @@ let todoHoldTimer = null;
 let todoToast = 0;
 const todoToasts = new Map(); // toast id -> { list: what it says will be told, said: its words for a list }
 
+// Keep only the text and original add IDs in this tab, never a form that could resubmit.
+let recoveredTodos = [];
+function todoDrafts() {
+  const drafts = [...todoAdds.values()].map(({ project, title, cid }) => ({ project, title, cid }));
+  for (const [project, box] of todoBoxes) {
+    if (box.input?.value.trim()) drafts.push({ project, title: box.input.value });
+  }
+  return drafts;
+}
+
+function discardRecoveredTodos() {
+  recoveredTodos = [];
+  $('todo-recovery')?.remove();
+  syncTodoWarning();
+}
+
+const hasTodoDrafts = () => recoveredTodos.length || todoDrafts().length;
+function warnAboutTodos(event) {
+  if (!hasTodoDrafts()) return;
+  event.preventDefault();
+  event.returnValue = true;
+}
+
+function syncTodoWarning() {
+  if (IS_DEMO) return;
+  if (hasTodoDrafts()) window.addEventListener('beforeunload', warnAboutTodos);
+  else window.removeEventListener('beforeunload', warnAboutTodos);
+}
+
 function forgetTodos() {
   clearTimeout(todoHoldTimer);
   for (const kept of [todoPresses, todoAdds, todoFolds, todoBoxes, todoToasts, todoAll]) kept.clear();
@@ -2883,29 +2976,43 @@ function moveInFolds(todo) {
   }
 }
 
-async function sendTodo(press) {
+async function sendTodo(press, verify = null) {
   if (press.sending) return;
   press.sending = true;
   const epoch = sessionEpoch;
-  let again = true;
-  while (press.want !== press.todo.state) {
+  while (verify || press.want !== press.todo.state) {
     const had = press.todo;
+    const checkingUndo = Boolean(verify);
+    const sent = verify ?? press.want;
+    verify = null;
     let r = null;
     try {
-      r = await api('/owner/todo/state', { project: had.project, id: had.id, rev: had.rev, state: press.want });
+      r = await api('/owner/todo/state', { project: had.project, id: had.id, rev: had.rev, state: checkingUndo ? had.state : sent });
     } catch { /* told below */ }
     if (epoch !== sessionEpoch) return;
     if (r?.status === 401) { handleUnauthorized(epoch); return; }
-    if (r?.data?.todo) press.todo = r.data.todo;
-    if (r?.status === 200) continue;
-    // Only what is inside had changed: the press still stands.
-    if (again && r?.data?.error === 'todo_changed' && press.todo.state === had.state && press.todo.title === had.title) {
-      again = false;
+    const unknown = unconfirmed(r);
+    if (unknown && !checkingUndo && press.want === had.state) {
+      // At the original revision this is a no-op. A change returns the current row, even in a fold.
+      verify = sent;
       continue;
     }
+    if (r?.data?.todo) press.todo = r.data.todo;
+    if (r?.status === 200) continue;
+    // A conflict reports the current row. Never replay an old choice against its newer revision.
+    if (r?.data?.error === 'todo_changed' && press.todo.state === press.want) continue;
     unsayTodo(press.todo.id);
+    if (checkingUndo && press.want === had.state && press.todo.rev === had.rev + 1 && press.todo.state === sent
+        && press.todo.by === 'owner' && press.todo.title === had.title) {
+      // Another tab could have made the same change. Let the owner confirm before reversing it.
+      sayTodos([{ id: had.id, was: had.state, state: sent, press }], () => had.title + ' - ' + t('todo_changed'));
+    } else if (unknown && (checkingUndo || press.want !== 'done')) {
+      const retry = { id: had.id, was: press.want, state: had.state, press, verify: checkingUndo ? sent : null };
+      sayTodos([retry], () => had.title + ' - ' + t('todoUnconfirmed'), 'tryAgain');
+    }
     press.want = press.todo.state;
     press.held = false;
+    render();
     showStatusError(tKnown(r?.data?.error) || r?.data?.message || t('todoFailed'));
   }
   press.sending = false;
@@ -2925,21 +3032,21 @@ function pressTodo(todo, want, held = false) {
 }
 
 function undoTodos(list) {
-  for (const { id, was, state, press: made } of list) {
+  for (const { id, was, state, press: made, verify } of list) {
     const press = todoPresses.get(id) ?? made;
     if (press !== made || press.want !== state) continue;
     todoPresses.set(id, press);
     press.want = was;
     press.held = false;
-    sendTodo(press);
+    sendTodo(press, verify);
   }
   if (todoBatch === list) todoBatch = [];
   render();
 }
 
-function sayTodos(list, said) {
+function sayTodos(list, said, action = 'undo') {
   const id = undoStack.push(said(list), {
-    duration: UNDO_WINDOW_MS, action: { label: t('undo'), run: () => undoTodos(list) },
+    duration: UNDO_WINDOW_MS, action: { label: t(action), run: () => undoTodos(list) },
     onDismiss: (reason) => {
       todoToasts.delete(id);
       if (reason !== 'action') list.length = 0; // a retiring button can still receive a click
@@ -3018,8 +3125,15 @@ async function sendTodoAdd(item) {
   try {
     r = await api('/owner/todo/add', { project, title, cid });
   } catch { /* told below */ }
-  if (epoch !== sessionEpoch) return;
+  if (epoch !== sessionEpoch) {
+    if (r?.status === 200 && recoveredTodos.some(draft => draft.cid === cid)) {
+      recoveredTodos = recoveredTodos.filter(draft => draft.cid !== cid);
+      render();
+    }
+    return;
+  }
   if (r?.status === 401) { handleUnauthorized(epoch); return; }
+  if (!todoAdds.has(cid)) return; // A snapshot already confirmed this submission.
   if (r?.status === 200 && r.data.todo) {
     todoAdds.delete(cid);
     const items = ui.data?.todos?.items;
@@ -3116,7 +3230,7 @@ function updateTodoRow(row, key, todo, project) {
   row.tx.disabled = Boolean(todo.pending && !todo.failed);
   if (todo.pending) row.tx.removeAttribute('aria-expanded');
   else row.tx.setAttribute('aria-expanded', String(open));
-  row.titleText.textContent = todo.title;
+  if (row.titleText.textContent !== todo.title) row.titleText.textContent = todo.title;
   row.proj.textContent = project ?? '';
   const problem = todo.failed ? 'todoRetryAdd' : todo.problem === 'no_agent' ? 'todoNoAgent' : todo.problem === 'not_delivered' ? 'todoNotDelivered' : null;
   row.mark.textContent = problem ? t(problem) : done && todo.by === 'agent' ? t('todoByAgent') : '';
@@ -3182,11 +3296,15 @@ function syncTodoList(list, rows, lines) {
   if (active && active !== document.activeElement && list.contains(active)) active.focus({ preventScroll: true });
 }
 
+const foldVersion = (todos, project, state) => todos.versions?.[`${project} ${state}`] ?? todos;
+
 async function readTodoFold(project, state, more = false) {
   const fold = todoFolds.get(`${project} ${state}`);
   if (!fold || fold.loading) return;
   const epoch = sessionEpoch;
-  Object.assign(fold, { loading: true, error: false, stale: false, snapshot: ui.data.todos });
+  const snapshot = ui.data.todos;
+  Object.assign(fold, { loading: true, error: false, stale: false, snapshot: foldVersion(snapshot, project, state) });
+  const current = () => !fold.stale && fold.snapshot === foldVersion(ui.data.todos, project, state);
   try {
     // Refresh every page the owner has opened, even if another device changed only a note.
     const query = new URLSearchParams({ project, state });
@@ -3202,11 +3320,11 @@ async function readTodoFold(project, state, more = false) {
       for (const item of r.data.items) items.set(item.id, item);
       next = r.data.next;
       pages++;
-    } while (next && pages < target && !fold.stale);
-    if (!fold.stale) Object.assign(fold, { items: [...items.values()], next, pages });
+    } while (next && pages < target && current());
+    if (current()) Object.assign(fold, { items: [...items.values()], next, pages });
   } catch {
     if (epoch !== sessionEpoch) return;
-    fold.error = true;
+    if (current()) fold.error = snapshot;
   }
   fold.loading = false;
   render();
@@ -3259,7 +3377,8 @@ function drawTodoFold(d, project, part) {
   part.button.setAttribute('aria-expanded', String(Boolean(fold?.open)));
   part.body.hidden = !fold?.open;
   if (!fold?.open) return;
-  if (!part.el.hidden && !fold.loading && !fold.error && (fold.stale || fold.snapshot !== d.todos)) readTodoFold(project, part.state);
+  const refresh = fold.error ? fold.error !== d.todos : fold.stale || fold.snapshot !== foldVersion(d.todos, project, part.state);
+  if (!part.el.hidden && !fold.loading && refresh) readTodoFold(project, part.state);
   syncTodoList(part.list, part.rows, shown.map((item) => ({ key: `${part.state} ${item.id}`, todo: item })));
   part.say.textContent = fold.error ? t('loadFailed') : fold.loading && !fold.items.length ? t('todoLoading') : '';
   part.say.hidden = !part.say.textContent;
@@ -3276,6 +3395,7 @@ function makeTodoBox(scope) {
   let input = null;
   if (scope !== ALL_PROJECT) {
     input = h('input', { type: 'text', maxlength: 80, enterkeyhint: 'done', autocomplete: 'off' });
+    input.addEventListener('input', syncTodoWarning);
     const form = h('form', { class: 'todo-add' }, h('span', { 'aria-hidden': 'true', text: '+' }), input);
     form.addEventListener('submit', (ev) => {
       ev.preventDefault();
@@ -3613,7 +3733,7 @@ function questionsView() {
     root: h('div', {}, open.panel, tasks.panel, answered.panel),
     update(d) {
       open.update(d.questions, q => renderStandaloneQuestionCard(q, true), d.questions.length,
-        q => [agentName(q.agent_id), projectLabel(q.project), ui.drafts.get(qIdStr(q))]);
+        q => [agentName(q.agent_id), projectLabel(q.project), ui.drafts.get(draftKey(q)), earlierDrafts(q), replyNote(q)]);
       tasks.update(ui.openTasks, openTaskRow, d.open_tasks_total ?? ui.openTasks.length, task => [
         projectLabel(task.project), agentName(task.agent_id),
         eligibleAgentsForProject(task.project).map(a => [a.id, a.label]),
@@ -4215,10 +4335,10 @@ const doLogout = async () => {
   }
   if (logoutEpoch !== sessionEpoch) return;
   loadSeq += 1;
-  try {
-    await api('/owner/logout', {});
-  } catch { /* ignore network errors on logout */ }
+  // Start the request with this session, then clear all tabs before a peer can mistake logout for expiry.
+  const request = api('/owner/logout', {}).catch(() => {});
   handleUnauthorized(logoutEpoch, { preserveUncommittedDrafts: false });
+  await request;
 };
 
 const toggleSidebar = () => {
@@ -4785,7 +4905,7 @@ function idleForUpdate() {
     && !document.querySelector('dialog[open]') && !composerOpen && !composeSubmitting && !recoveredTask
     && $('top-more').getAttribute('aria-expanded') === 'false'
     && !ui.drafts.size && !$('compose-text').value && !$('proj-new-slug').value && !$('proj-new-display').value
-    && !todoAdds.size && ![...todoBoxes.values()].some((box) => box.input?.value)
+    && !hasTodoDrafts()
     && !pendingReplies.size && !optimisticUndos.size
     && !loggingOut && !imeComposing && window.getSelection()?.isCollapsed;
 }
@@ -4793,14 +4913,22 @@ function idleForUpdate() {
 $('refresh-now').addEventListener('click', () => location.reload());
 if (!IS_DEMO) {
   window.addEventListener('pagehide', discardRecoveredTask);
+  window.addEventListener('pagehide', discardRecoveredTodos);
   window.addEventListener('storage', event => {
     if (event.storageArea !== localStorage) return;
-    const signedOut = event.key === null || (event.key === 'wb-session' && !event.newValue);
-    if (signedOut) discardRecoveredTask();
-    if (!session) return;
-    if (signedOut || (event.key === 'wb-session' && event.newValue !== session)) {
-      // Never clear a replacement session written by another tab.
-      handleUnauthorized(sessionEpoch, { sessionChanged: true, preserveUncommittedDrafts: !signedOut });
+    if (event.key === null || event.key === 'wb-session') {
+      if (!session && event.newValue === '') return; // already expired here too
+      const peerExpired = event.key === 'wb-session' && event.newValue === '' && event.oldValue === session;
+      const signedOut = !peerExpired && !event.newValue;
+      if (signedOut) {
+        discardRecoveredTask();
+        ui.drafts.clear();
+        persistDrafts();
+      }
+      if (!peerExpired && event.newValue !== '') discardRecoveredTodos();
+      if (!session || event.newValue === session) return;
+      // Recheck storage on expiry: a newer sign-in or logout may already have followed it.
+      handleUnauthorized(sessionEpoch, { sessionChanged: !peerExpired, preserveUncommittedDrafts: !signedOut });
     } else if (event.key === 'ob-notify' && event.newValue !== '1') {
       notifyEnabled = false;
       syncNotificationControls();

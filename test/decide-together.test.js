@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { findChrome, openBoardPage } from './chrome.js';
-import { startBoard } from './helpers.js';
+import { setNextSeq, startBoard } from './helpers.js';
 import { STRINGS } from '../public/i18n.js';
 
 const skip = findChrome() ? false : 'Chrome not found';
@@ -358,3 +358,330 @@ test('an English full stop or single quotes decorate a recommendation without ch
   assert.equal(saved.quotes, 'waiting Yes');
   await clean();
 });
+
+for (const change of ['title', 'undo', 'independent undo']) {
+  test(`only stale replies with a version are refused after ${change}`, async (t) => {
+    const { b, act, ask, owner } = await board(t);
+    if (change === 'independent undo') {
+      await act('ask_owner', { project: 'web', question: 'Ready?' });
+      await setNextSeq(b.pool, 'messages', '9007199254740993');
+    } else await ask('web', 'one', 'Yes', ['Yes', 'No']);
+    const read = async () => (await owner('GET', '/owner/state')).data.questions[0];
+    const q = await read();
+    const reply = (version) => owner('POST', '/owner/reply', {
+      question_id: q.id_str, text: 'No', undo_window_ms: 15000, question_version: version,
+    });
+    if (change === 'title') {
+      const { card } = await act('read_card', { project: 'web', key: 'one' });
+      await act('write_card', { project: 'web', key: 'one', state: 'you', title: 'Revised', base: card.write_base });
+    } else {
+      const old = await reply(q.question_version);
+      assert.equal(old.status, 200);
+      assert.equal((await owner('POST', '/owner/reply/undo', { reply_id: old.data.reply_id_str })).status, 200);
+    }
+    const stale = await reply(q.question_version);
+    assert.equal(stale.status, 409);
+    assert.equal(stale.data.error, 'question_superseded');
+    assert.equal((await reply((await read()).question_version)).status, 200);
+  });
+}
+
+test('a refreshed batch drops changed selections only', { skip }, async (t) => {
+  const { b, ask, act, owner } = await board(t);
+  for (const key of ['one', 'two', 'three', 'four']) await ask('web', key, 'Yes', ['Yes', 'No']);
+  const { evalJs, clean } = await openBoardPage(t, b);
+  const field = `el('[data-card="web/four"] textarea')`;
+  await evalJs(`${field}.value = 'Hold this'; ${field}.dispatchEvent(new Event('input'))`);
+  await evalJs("el('.batch-row').click(); el('#batch-all').click()");
+  const four = (await act('read_card', { project: 'web', key: 'four' })).card;
+  await act('write_card', { project: 'web', key: 'four', ask: 'New wording?', base: four.write_base });
+  const { card } = await act('read_card', { project: 'web', key: 'one' });
+  await act('write_card', { project: 'web', key: 'one', state: 'you', title: 'Revised', base: card.write_base });
+  const q = (await owner('GET', '/owner/state')).data.questions.find(q => q.key === 'two');
+  const r = await owner('POST', '/owner/reply', { question_id: q.id_str, option: 'No', undo_window_ms: 15000 });
+  await owner('POST', '/owner/reply/undo', { reply_id: r.data.reply_id_str });
+  await evalJs('poll()');
+  assert.deepEqual((await evalJs(rows)).map(([title,,, checked]) => [title, checked]).sort(),
+    [['Card four', false], ['Card three', true], ['Card two', false], ['Revised', false]]);
+  assert.equal(await evalJs(`${field}.value`), '');
+  assert.match(await evalJs(`${field}.form.querySelector('.reply-status').textContent`), /Hold this/);
+  await clean();
+});
+
+test('a stale typed reply stays in a notice after a title change', { skip }, async (t) => {
+  const { b, act, ask, states } = await board(t);
+  await ask('web', 'one', 'Yes', ['Yes', 'No']);
+  const { evalJs, until, clean } = await openBoardPage(t, b);
+  await evalJs(`el('.reply-form textarea').value = 'Check again';
+    el('.reply-form textarea').dispatchEvent(new Event('input'))`);
+  const { card } = await act('read_card', { project: 'web', key: 'one' });
+  await act('write_card', { project: 'web', key: 'one', state: 'you', title: 'Revised', base: card.write_base });
+  await evalJs("el('.reply-form button').click()");
+  await until("el('.card-title').textContent === 'Revised'");
+  assert.equal((await states()).one, 'you');
+  assert.equal(await evalJs("el('.reply-form textarea:enabled').value"), '');
+  assert.match(await evalJs("el('.reply-status').textContent"), /Check again/);
+  await clean();
+});
+
+test('a failed independent Undo can retry the same held reply', { skip }, async (t) => {
+  const { b, act, owner } = await board(t);
+  await act('ask_owner', { project: 'web', question: 'Proceed?', options: ['Yes', 'No'] });
+  const { evalJs, until, clean } = await openBoardPage(t, b);
+  const undo = "el('.ds-toast-stack__item:not([data-leaving]) .ds-toast-stack__action')";
+  await evalJs("el('[data-question] .opt-first').click()");
+  await until(undo);
+  const [saved] = (await owner('GET', '/owner/state')).data.answered;
+  await evalJs(`window.tried = []; const send = fetch;
+    window.fetch = (url, init) => {
+      if (url === '/owner/reply/undo') {
+        tried.push(JSON.parse(init.body).reply_id);
+        if (tried.length === 1) return Promise.reject(new TypeError('offline'));
+      }
+      return send(url, init);
+    };
+    window.firstUndo = ${undo}; firstUndo.click()`);
+  await until(`${undo} && ${undo} !== firstUndo`);
+  assert.equal((await owner('GET', '/owner/state')).data.answered[0].hold_until, saved.hold_until);
+  await evalJs(`${undo}.click()`);
+  await until("tried.length === 2 && el('[data-question] .opt-first:enabled') && el('#async-pill').textContent.includes('Undone')");
+  assert.deepEqual(await evalJs('tried'), [saved.reply_id_str, saved.reply_id_str]);
+  assert.equal((await owner('GET', '/owner/state')).data.questions.length, 1);
+  await clean();
+});
+
+for (const lost of [1, 2]) {
+  test(`reconcile ${lost} lost batch receipts and a lost Undo receipt`, { skip }, async t => {
+    const { b, ask, states } = await board(t);
+    for (const key of ['one', 'two']) await ask('web', key, 'Yes', ['Yes', 'No']);
+    const { evalJs, until } = await openBoardPage(t, b);
+    await evalJs(`const send = fetch;
+      let lose = ${lost}, undo = 1;
+      window.fetch = async (url, init) => {
+        const r = await send(url, init);
+        if ((url === '/owner/reply' && lose-- > 0) || (url === '/owner/reply/undo' && undo-- > 0)) throw new TypeError('lost');
+        return r;
+      };
+      el('.batch-row').click(); el('#batch-all').click(); el('#batch-send').click()`);
+    await until(`${toasts}.includes('2 answered as suggested')`);
+    await evalJs("el('.ds-toast-stack__item:not([data-leaving]) button').click()");
+    await until("el('#async-pill .ds-async-pill__text').textContent === 'Undone'");
+    assert.deepEqual(await states(), { one: 'you', two: 'you' });
+  });
+}
+
+test('simultaneous batches with repeated titles identify each question', { skip }, async t => {
+  const { b, act } = await board(t);
+  const prompts = ['Move tables?', 'Book chairs?', 'Send maps?', 'Order lunch?'];
+  for (const [i, ask] of prompts.entries()) {
+    await act('write_card', { project: 'web', key: 'item' + i, base: null, title: 'Event',
+      state: 'you', ask, suggest: 'Yes', options: ['Yes', 'No'] });
+  }
+  const { evalJs, until } = await openBoardPage(t, b);
+  for (const count of [1, 2]) {
+    await evalJs(`el('.batch-row').click();
+      all('#batch-list input').slice(0, 2).forEach(box => box.click());
+      el('#batch-send').click()`);
+    await until(`${toasts}.filter(x => x === '2 answered as suggested').length === ${count}`);
+  }
+  const names = await evalJs(`all('.ds-toast-stack__item:not([data-leaving])').map(item =>
+    [item.querySelector('.undo-about').textContent, item.querySelector('button').getAttribute('aria-label')])`);
+  for (const [i, prompt] of prompts.entries()) {
+    assert.ok(names[Math.floor(i / 2)].every(name => name.includes(prompt)), prompt);
+  }
+});
+
+for (const attempt of ['stale', 'missing', 'after undo']) {
+  test(`linked independent answer with ${attempt} version requires review`, async t => {
+    const { b, act } = await board(t);
+    const owner = await b.owner({ raw: true });
+    const input = { project: 'web', key: 'order' };
+    const { card } = await act('write_card', { ...input, title: 'Order one', state: 'doing', base: null });
+    await act('ask_owner', { ...input, question: 'Approve?', options: ['Yes', 'No'] });
+    const read = async () => (await owner('GET', '/owner/state')).data.questions[0];
+    const q = await read();
+    const answer = question_version => owner('POST', '/owner/reply', {
+      question_id: q.id_str, option: 'Yes', question_version, undo_window_ms: 15000,
+    });
+    if (attempt === 'after undo') {
+      const saved = await answer(q.question_version);
+      assert.equal(saved.status, 200);
+      assert.equal((await owner('POST', '/owner/reply/undo', { reply_id: saved.data.reply_id_str })).status, 200);
+    } else {
+      await act('write_card', { ...input, title: 'Order ten', base: card.write_base });
+    }
+    const result = await answer(attempt === 'missing' ? undefined : q.question_version);
+    assert.equal(result.status, 409);
+    assert.equal(result.data.error, attempt === 'missing' ? 'question_version_required' : 'question_superseded');
+    assert.match(result.data.message, /refresh/i);
+    assert.equal((await answer((await read()).question_version)).status, 200);
+    assert.equal((await act('read_card', input)).card.state, 'doing');
+  });
+}
+
+test('legacy admin replies still accept a linked question without the new version', async t => {
+  const { b, act } = await board(t);
+  const input = { project: 'web', key: 'meeting' };
+  await act('write_card', { ...input, title: 'Plan meeting', state: 'doing', base: null });
+  const { question } = await act('ask_owner', { ...input, question: 'Ready?' });
+  assert.equal((await b.admin('POST', '/admin/reply', { question_id: question.id_str, text: 'Yes' })).status, 200);
+});
+
+test('a linked question refreshes its changed card title and keeps the typed answer', { skip }, async t => {
+  const { b, act, owner } = await board(t);
+  const input = { project: 'web', key: 'order' };
+  const { card } = await act('write_card', { ...input, title: 'One item', state: 'doing', base: null });
+  await act('ask_owner', { ...input, question: 'Approve?' });
+  const { evalJs, until } = await openBoardPage(t, b);
+  await evalJs(`const box = el('[data-question] textarea'); box.value = 'Keep this'; box.dispatchEvent(new Event('input'))`);
+  await act('write_card', { ...input, title: 'Ten items', base: card.write_base });
+  await evalJs("el('[data-question] .reply-form button').click()");
+  await until("el('[data-question] .card-title')?.textContent.includes('Ten items')");
+  assert.equal(await evalJs("el('[data-question] textarea:enabled').value"), '');
+  assert.match(await evalJs("el('[data-question] .reply-status').textContent"), /Keep this/);
+  assert.equal((await owner('GET', '/owner/state')).data.questions.length, 1);
+  await evalJs("el('[data-question] textarea').value = 'New answer'; el('[data-question] .reply-form button').click()");
+  await until("el('.ds-toast-stack__action')");
+  assert.equal((await owner('GET', '/owner/state')).data.answered[0].reply, 'New answer');
+});
+
+for (const refreshFirst of [false, true]) {
+  test(`late batch rejection never fills a rewritten question (refresh first: ${refreshFirst})`, { skip }, async t => {
+    const { b, act, ask, states } = await board(t);
+    for (const key of ['one', 'two']) await ask('web', key, 'Yes', ['Yes', 'No']);
+    const { evalJs, until, clean } = await openBoardPage(t, b);
+    const box = `el('[data-card="web/two"] textarea')`;
+    const note = `el('[data-card="web/two"] .reply-status')`;
+    const type = value => evalJs(`${box}.value = '${value}'; ${box}.dispatchEvent(new Event('input'))`);
+    const rewrite = async ask => {
+      const { card } = await act('read_card', { project: 'web', key: 'two' });
+      await act('write_card', { project: 'web', key: 'two', base: card.write_base, ask });
+    };
+    await type('First draft');
+    await evalJs(`const send = fetch;
+      window.fetch = async (url, init) => {
+        const r = await send(url, init);
+        if (url === '/owner/reply' && r.status === 409) await new Promise(resolve => window.release = resolve);
+        if (url.startsWith('/owner/state') && window.released) window.checked = true;
+        return r;
+      };
+      el('.batch-row').click(); el('#batch-all').click()`);
+    await rewrite('Second question?');
+    await evalJs("el('#batch-send').click()");
+    await until('window.release');
+    await evalJs('poll()');
+    await type('Second draft');
+    await rewrite('Third question?');
+    if (refreshFirst) await evalJs('poll()');
+    await evalJs('window.released = true; release()');
+    await until(`window.checked && el('[data-card="web/two"] .ask-text').textContent === 'Third question?'`);
+    assert.equal(await evalJs(`${box}.value`), '');
+    for (const draft of ['First draft', 'Second draft']) assert.ok((await evalJs(`${note}.textContent`)).includes(draft));
+    await evalJs(`${box}.form.requestSubmit()`);
+    assert.equal((await states()).two, 'you');
+    await clean();
+  });
+}
+
+test('earlier text stays copyable across refresh and rewrite until dismissed or answered', { skip }, async t => {
+  const { b, act, ask } = await board(t);
+  await ask('web', 'one', 'Yes', ['Yes', 'No']);
+  const { evalJs, until, clean } = await openBoardPage(t, b);
+  const rewrite = async ask => {
+    const { card } = await act('read_card', { project: 'web', key: 'one' });
+    await act('write_card', { project: 'web', key: 'one', base: card.write_base, ask });
+    await evalJs('poll()');
+  };
+  const type = () => evalJs(`el('.reply-form textarea').value = 'Old words';
+    el('.reply-form textarea').dispatchEvent(new Event('input'))`);
+  const note = "el('.reply-status')";
+  await type();
+  await rewrite('New question?');
+  await evalJs('poll()');
+  await rewrite('Another question?');
+  assert.equal(await evalJs("el('.reply-form textarea').value"), '');
+  assert.match(await evalJs(`${note}.textContent`), /Old words/);
+  await evalJs(`${note}.querySelector('button').click()`);
+  await evalJs('poll()');
+  assert.doesNotMatch(await evalJs(`${note}.textContent`), /Old words/);
+  await type();
+  await rewrite('Last question?');
+  assert.match(await evalJs(`${note}.textContent`), /Old words/);
+  await evalJs("el('.opt-first').click()");
+  await until("el('.ds-toast-stack__action')");
+  assert.equal(await evalJs("JSON.stringify(sessionStorage).includes('Old words')"), false);
+  await clean();
+});
+
+test('the next question on a card does not show what was written for the last one', { skip }, async t => {
+  const { b, act, ask, owner } = await board(t);
+  await ask('web', 'one', 'Yes', ['Yes', 'No']);
+  const { evalJs, until, clean } = await openBoardPage(t, b);
+  await evalJs(`el('.reply-form textarea').value = 'Room A only';
+    el('.reply-form textarea').dispatchEvent(new Event('input'))`);
+  const [q] = (await owner('GET', '/owner/state')).data.questions;
+  assert.equal((await owner('POST', '/owner/reply', { question_id: q.id_str, text: 'Room B' })).status, 200);
+  await evalJs('poll()');
+  await until("!el('.reply-form')");
+  const { card } = await act('read_card', { project: 'web', key: 'one' });
+  await act('write_card', { project: 'web', key: 'one', base: card.write_base, state: 'you', ask: 'What is the budget?' });
+  await evalJs('poll()');
+  await until("el('.ask-text')?.textContent === 'What is the budget?'");
+  assert.equal(await evalJs("el('.reply-form textarea').value"), '');
+  assert.equal(await evalJs("el('.reply-status').textContent"), '');
+  await clean();
+});
+
+test('a signed-out tab keeps unsent words when another tab expires, and drops them when it signs out', { skip }, async t => {
+  const { b, ask } = await board(t);
+  await ask('web', 'one', 'Yes', ['Yes', 'No']);
+  const { evalJs, until, clean } = await openBoardPage(t, b);
+  await evalJs(`el('.reply-form textarea').value = 'Old words';
+    el('.reply-form textarea').dispatchEvent(new Event('input'));
+    el('#compose-text').value = 'Old task';
+    window.peer = newValue => {
+      const key = 'wb-session', oldValue = localStorage.getItem(key);
+      if (newValue === null) localStorage.removeItem(key); else localStorage.setItem(key, newValue);
+      dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue, storageArea: localStorage }));
+    };
+    window.fetch = async () => new Response('{}', { status: 401 });
+    poll()`);
+  await until("el('.sign-in-box')");
+  const kept = "[JSON.stringify(sessionStorage).includes('Old words'), Boolean(el('#task-recovery'))]";
+  assert.deepEqual(await evalJs(kept), [true, true]);
+  // The other tab's expiry can arrive after this tab's own.
+  for (const value of ['', 'another session', '']) {
+    await evalJs(`peer('${value}')`);
+    assert.deepEqual(await evalJs(kept), [true, true], value);
+  }
+  await evalJs('peer(null)');
+  assert.deepEqual(await evalJs(kept), [false, false]);
+  await clean();
+});
+
+test('batch number contract records only four unsigned 32-bit values without rejecting the reply', async t => {
+  const { act, owner } = await board(t);
+  for (const n of ['4294967295', '4294967296']) {
+    const { question } = await act('ask_owner', { project: 'web', question: 'Proceed?' });
+    const batch_id_str = `1-0-${n}-3`;
+    const result = await owner('POST', '/owner/reply', { question_id: question.id_str, text: 'Yes', batch_id_str });
+    assert.equal(result.status, 200);
+    const audit = (await owner('GET', '/owner/audit')).data.entries.find(e => e.target === `reply:${result.data.reply_id_str}`);
+    assert.equal(audit.detail.batch_id_str, n === '4294967295' ? batch_id_str : undefined);
+  }
+});
+
+for (const kind of ['card decision', 'independent question']) {
+  test(`raw owner reply requires a version for ${kind}`, async t => {
+    const { b, act, ask } = await board(t);
+    if (kind === 'card decision') await ask('web', 'one', 'Yes', ['Yes', 'No']);
+    else await act('ask_owner', { project: 'web', question: 'Proceed?' });
+    const raw = await b.owner({ raw: true });
+    const [q] = (await raw('GET', '/owner/state')).data.questions;
+    const reply = await raw('POST', '/owner/reply', { question_id: q.id_str, text: 'Yes' });
+    assert.equal(reply.status, 409);
+    assert.equal(reply.data.error, 'question_version_required');
+    assert.match(reply.data.message, /refresh/i);
+    assert.equal((await raw('GET', '/owner/state')).data.questions[0].id_str, q.id_str);
+  });
+}

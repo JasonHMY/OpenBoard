@@ -1,0 +1,1 @@
+- Fixed: Keep keyboard focus on the current mobile project or view button when the board refreshes.

@@ -1,0 +1,1 @@
+- Fixed: Check the saved to-do after an interrupted response and offer Undo again if the original change is still current.

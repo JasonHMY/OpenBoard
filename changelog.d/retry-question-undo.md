@@ -1,0 +1,1 @@
+- Fixed: Keep Undo available for an independent answer after a temporary failure, until the original deadline.

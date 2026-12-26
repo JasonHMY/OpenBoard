@@ -1,0 +1,1 @@
+- Fixed: Restore interrupted to-do moves immediately and stop retries if another tab has since changed the item.

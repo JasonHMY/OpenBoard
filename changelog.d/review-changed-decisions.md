@@ -1,0 +1,1 @@
+- Fixed: Require a displayed version for every web answer and ask older pages to refresh before deciding.

@@ -1,0 +1,1 @@
+- Fixed: Remove an unconfirmed add when its original submission appears on the board, keeping intentional duplicates.

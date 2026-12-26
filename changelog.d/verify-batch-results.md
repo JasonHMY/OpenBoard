@@ -1,0 +1,1 @@
+- Fixed: Keep earlier answers available to copy in a dismissible notice without prefilling a revised question.

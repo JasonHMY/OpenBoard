@@ -611,8 +611,13 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
                   from cards c join projects p on p.id = c.project_id
                   order by c.updated_at desc, c.id desc limit ${STATE_CARDS}`),
       pool.query(`select q.id, q.source, q.card_id, q.agent_id, a.label as agent_label, p.name as project, q.card_key as key,
-                         q.body, q.suggest, q.options, q.created_at
+                         q.body, q.suggest, q.options, q.created_at, c.id as linked_id, c.version as card_version,
+                         cast(last_reply.id as text) as last_undo
                   from messages q join agents a on a.id = q.agent_id join projects p on p.id = q.project_id
+                  left join cards c on c.project_id = q.project_id and c.key = q.card_key
+                  left join (select question_id, max(id) as id from messages
+                             where kind = 'reply' and cancelled_at is not null group by question_id) last_reply
+                    on last_reply.question_id = q.id
                   where q.kind = 'question' and q.answered_at is null and q.withdrawn_at is null order by q.id`),
       pool.query(`select q.id, q.source, q.card_id, q.agent_id, a.label as agent_label, a.revoked_at as agent_revoked_at, p.name as project,
                          q.card_key as key, q.body, q.created_at, q.answered_at, q.withdrawn_at, q.superseded_by,
@@ -652,6 +657,8 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     ]);
     const newest = new Set(cards.rows.map((c) => String(c._card_id)));
     const older = kept.rows.filter((c) => !newest.has(String(c._card_id)));
+    // Bind answers to the title actually shown, even if the parallel reads straddled an edit.
+    const versions = new Map([...cards.rows, ...older].map(c => [String(c._card_id), c.version]));
     const mappedCards = withCardStatus([...cards.rows, ...older], agents, cardYouReplies.rows);
     const hasMoreOpenTasks = openTasksRes.rows.length > tasksLimit;
     const openTaskRows = hasMoreOpenTasks ? openTasksRes.rows.slice(0, tasksLimit) : openTasksRes.rows;
@@ -680,10 +687,11 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       projects: projects.rows,
       cards: mappedCards,
       has_older_cards: cards.rows.length === STATE_CARDS,
-      questions: questions.rows.map((q) => ({
+      questions: questions.rows.map(({ linked_id, card_version, last_undo, ...q }) => ({
         ...q,
         id: formatWireId(q.id),
         id_str: formatWireIdStr(q.id),
+        question_version: questionVersion(q.source, versions.get(String(linked_id)) ?? card_version, last_undo),
         card_id: q.card_id === null ? null : formatWireId(q.card_id),
         card_id_str: formatWireIdStr(q.card_id),
       })),
@@ -748,9 +756,18 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     return map;
   }
 
-  async function ownerReply(body) {
+  function questionVersion(source, cardVersion, lastUndo) {
+    if (source === 'card_you') return String(cardVersion);
+    // Undo reopens an independent question without changing its linked card.
+    return cardVersion == null ? String(lastUndo ?? 0) : `${cardVersion}:${lastUndo ?? 0}`;
+  }
+
+  async function ownerReply(body, { admin = false } = {}) {
     const questionId = parsePgBigInt(body?.question_id);
     if (!questionId) throw new HttpError(400, { error: 'invalid_input', message: 'question_id is required' });
+    if (!admin && !body.question_version) {
+      throw new HttpError(409, { error: 'question_version_required', message: 'Refresh the page and review the question before answering.' });
+    }
     let undoWindowMs = 0;
     if (body?.undo_window_ms !== undefined && body?.undo_window_ms !== null) {
       if (!Number.isInteger(body.undo_window_ms) || body.undo_window_ms < 0 || body.undo_window_ms > 15000) {
@@ -760,7 +777,9 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     }
     // Read routing keys unlocked first so the transaction locks strictly in global order: agents -> cards -> messages.
     const pre = await pool.query(
-      "select agent_id, card_id, source from messages where id = cast($1 as bigint) and kind = 'question'",
+      `select q.agent_id, q.card_id, c.id as linked_id from messages q
+       left join cards c on c.project_id = q.project_id and c.key = q.card_key
+       where q.id = cast($1 as bigint) and q.kind = 'question'`,
       [questionId],
     );
     if (!pre.rows.length) throw new HttpError(404, { error: 'not_found' });
@@ -770,8 +789,9 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       const agRes = await c.query('select id, revoked_at from agents where id = $1 for share', [hint.agent_id]);
       const ag = agRes.rows[0];
       let card = null;
-      if (hint.card_id !== null) {
-        const cardRes = await c.query('select id, state, holder, version from cards where id = cast($1 as bigint) for update', [hint.card_id]);
+      const cardId = hint.card_id ?? hint.linked_id;
+      if (cardId != null) {
+        const cardRes = await c.query('select id, state, holder, version from cards where id = cast($1 as bigint) for update', [cardId]);
         card = cardRes.rows[0] ?? null;
       }
       const { rows } = await c.query(
@@ -790,6 +810,14 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       if (q.source === 'card_you') {
         if (!card || card.state !== 'you' || card.holder !== q.agent_id) {
           throw new HttpError(409, { error: 'question_superseded', message: 'This card is no longer waiting on this decision' });
+        }
+      }
+      if (body.question_version !== undefined) {
+        const lastUndo = q.source === 'card_you' ? null : (await c.query(
+          "select cast(max(id) as text) as id from messages where question_id = cast($1 as bigint) and cancelled_at is not null", [q.id],
+        )).rows[0].id;
+        if (body.question_version !== questionVersion(q.source, card?.version, lastUndo)) {
+          throw new HttpError(409, { error: 'question_superseded', message: 'This decision changed. Refresh and review it before answering again.' });
         }
       }
       let text;
@@ -833,6 +861,9 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
           agent: q.agent_id,
           kind,
           text,
+          ...(typeof body.batch_id_str === 'string' && /^\d{1,10}(-\d{1,10}){3}$/.test(body.batch_id_str)
+            && body.batch_id_str.split('-').every(part => Number(part) <= 0xffffffff)
+            ? { batch_id_str: body.batch_id_str } : {}),
           ...(holdUntil ? { hold_until: holdUntil } : {}),
         },
       });
@@ -1780,7 +1811,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
         return send(res, 200, { questions: state.questions });
       }
       case 'POST reply':
-        return send(res, 200, await ownerReply(await readJson(req)));
+        return send(res, 200, await ownerReply(await readJson(req), { admin: true }));
       default:
         return send(res, 404, { error: 'not_found' });
     }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { findChrome, openCdp } from './chrome.js';
-import { startBoard, tempDir } from './helpers.js';
+import { findChrome, openBoardPage, openCdp } from './chrome.js';
+import { expireTokens, startBoard, tempDir } from './helpers.js';
 
 const chrome = findChrome();
 const skip = !chrome ? 'Chrome not found' : false;
@@ -138,7 +138,7 @@ describe('To-dos on the page', () => {
     await clean();
   });
 
-  test('an offline add and a lost response keep their own retry without touching the next draft', { skip }, async (t) => {
+  test('when read-back also fails each add keeps its own retry without touching the next draft', { skip }, async (t) => {
     const { b, owner } = await board(t);
     const { evalJs, until, toProject, clean } = await page(t, b);
     await toProject();
@@ -146,6 +146,7 @@ describe('To-dos on the page', () => {
       const real = window.fetch;
       window.adds = [];
       window.fetch = async (url, opts) => {
+        if (String(url).startsWith('/owner/state') && window.adds.length <= 2) throw new TypeError('offline');
         if (!String(url).endsWith('/owner/todo/add')) return real(url, opts);
         window.adds.push(JSON.parse(opts.body));
         if (window.adds.length === 1) throw new TypeError('offline');
@@ -297,3 +298,240 @@ test('an open fold picks up a replacement even when the count stays the same', {
   await until(name + ' === ' + JSON.stringify(two.title));
   await clean();
 });
+
+async function todoPage(t) {
+  const { b, owner } = await board(t);
+  const page = await openBoardPage(t, b, { before: "if (self === top) localStorage.setItem('wb-project', 'web')" });
+  await page.until("el('.todo-add input')");
+  await page.evalJs(`window.add = text => {
+    el('.todo-add input').value = text;
+    el('.todo-add').requestSubmit();
+  }`);
+  return { b, owner, ...page };
+}
+
+for (const reason of ['add', 'refresh', 'peer expiry', 'logout', 'peer logout', 'replacement']) {
+  test(`to-do text stays only in its original tab on expiry: ${reason}`, { skip }, async t => {
+    const { b, evalJs, until, clean } = await todoPage(t);
+    await evalJs(`window.posts = 0; const send = fetch;
+      window.fetch = async (url, init) => {
+        if (url === '/owner/todo/add' && ++posts === 1) throw new TypeError('offline');
+        return send(url, init);
+      };
+      add('First pending')`);
+    await until("el('.todo-it .todo-mark.bad')");
+    await evalJs(`el('.todo-add input').value = 'Next pending';
+      window.peerChange = newValue => {
+        const key = 'wb-session', oldValue = localStorage.getItem(key);
+        if (newValue === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, newValue);
+        dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue, storageArea: localStorage }));
+      }`);
+    if (reason === 'add' || reason === 'refresh') {
+      await expireTokens(b.pool, 'session');
+      await evalJs(reason === 'add' ? "el('.todo-add').requestSubmit()" : 'poll()');
+    } else if (reason === 'logout') await evalJs("el('#logout-side').click()");
+    else await evalJs(reason === 'peer expiry' ? "peerChange('')" : reason === 'replacement' ? "peerChange('replacement')" : 'peerChange(null)');
+    await until("el('.sign-in-box')");
+    const expired = ['add', 'refresh', 'peer expiry'].includes(reason);
+    const recovered = "all('#todo-recovery textarea[readonly]').map(x => x.value)";
+    assert.deepEqual(await evalJs(recovered), expired ? ['First pending', 'Next pending'] : []);
+    assert.equal(await evalJs("JSON.stringify([localStorage, sessionStorage]).includes('pending')"), false);
+    assert.equal(await evalJs('posts'), reason === 'add' ? 2 : 1);
+    if (expired) {
+      assert.equal(await evalJs("localStorage.getItem('wb-session')"), '');
+      await evalJs(reason === 'refresh' ? 'peerChange(null)' : "peerChange('replacement')");
+      assert.deepEqual(await evalJs(recovered), []);
+    }
+    await clean();
+  });
+}
+
+test('leaving warns for to-do drafts, unconfirmed adds and recovered text only', { skip }, async t => {
+  const { b, evalJs, until } = await todoPage(t);
+  const canLeave = () => evalJs("dispatchEvent(new Event('beforeunload', { cancelable: true }))");
+  assert.equal(await canLeave(), true);
+  await evalJs("el('.todo-add input').value = 'Keep'; el('.todo-add input').dispatchEvent(new Event('input'))");
+  assert.equal(await canLeave(), false);
+  await evalJs("el('.todo-add input').value = ''; el('.todo-add input').dispatchEvent(new Event('input'))");
+  assert.equal(await canLeave(), true);
+  await evalJs(`const send = fetch;
+    window.fetch = (url, init) => url === '/owner/todo/add' ? Promise.reject(new TypeError()) : send(url, init);
+    add('Keep')`);
+  await until("el('.todo-it .todo-mark.bad')");
+  assert.equal(await canLeave(), false);
+  await expireTokens(b.pool, 'session');
+  await evalJs('poll()');
+  assert.equal(await canLeave(), false);
+  await evalJs("el('#todo-recovery button').click()");
+  assert.equal(await canLeave(), true);
+});
+
+const todoAction = "el('.ds-toast-stack__item:not([data-leaving]) .ds-toast-stack__action')";
+for (const target of ['parked', 'done', 'done with another edit']) {
+  test(`a lost ${target} response preserves a subsequent Undo`, { skip }, async t => {
+    const { evalJs, until, owner } = await todoPage(t);
+    await evalJs(`const send = fetch;
+      window.fetch = async (url, init) => {
+        const response = await send(url, init);
+        if (url === '/owner/todo/state' && !window.lose) {
+          await new Promise(resolve => window.lose = resolve);
+          throw new TypeError('lost');
+        }
+        if (url === '/owner/todo/state' && response.ok) window.saved = true;
+        return response;
+      };
+      ${target.startsWith('done') ? "el('.todo-ck').click()" : "el('.todo-tx').click(); el('[data-todo-act=park]').click()"}`);
+    await until('window.lose');
+    if (target.includes('edit')) {
+      const [item] = (await owner('GET', '/owner/todos?project=web&state=done')).data.items;
+      for (const state of ['open', 'parked']) {
+        const r = await owner('POST', '/owner/todo/state', { ...item, state });
+        assert.equal(r.status, 200);
+        item.rev = r.data.todo.rev;
+      }
+      await evalJs(`${todoAction}.click(); lose()`);
+      await until("el('[data-todo-fold=parked] .sec-count').textContent === '1'");
+      assert.equal(await evalJs(`Boolean(${todoAction})`), false);
+      return;
+    }
+    await evalJs(`${todoAction}.click(); lose()`);
+    await until(`${todoAction} && ${todoAction}.parentElement.textContent.includes('Sign the form')`);
+    assert.equal((await owner('GET', '/owner/state')).data.todos.counts.web[target], 1);
+    await evalJs(`${todoAction}.click()`);
+    await until(`window.saved && ${row('Sign the form')} && !el('[data-todo-fold=${target}] .sec-count').textContent`);
+    assert.ok((await owner('GET', '/owner/state')).data.todos.items.some(i => i.title === 'Sign the form'));
+  });
+}
+
+for (const act of ['park', 'back']) {
+  test(`offline ${act} restores the row and retries just that move`, { skip }, async t => {
+    const { evalJs, until, owner } = await todoPage(t);
+    const item = row('Sign the form');
+    if (act === 'back') {
+      const [todo] = (await owner('GET', '/owner/state')).data.todos.items;
+      await owner('POST', '/owner/todo/state', { ...todo, state: 'parked' });
+      await evalJs("poll()");
+      await evalJs("el('[data-todo-fold=parked]').click()");
+      await until(`${item}?.closest('.todo-fold')`);
+    }
+    await evalJs(`const send = fetch; window.writes = [];
+      window.fetch = (url, init) => {
+        if (url === '/owner/todo/state') writes.push(JSON.parse(init.body));
+        if (!window.online) return Promise.reject(new TypeError('offline'));
+        return send(url, init);
+      };
+      ${item}.querySelector('.todo-tx').click();
+      ${item}.querySelector('[data-todo-act=${act}]').click()`);
+    await until("!el('#load-error').hidden");
+    assert.equal(await evalJs(`Boolean(${item}?.closest('.todo-fold')) && !!${item}`), act === 'back');
+    assert.ok(await evalJs(`!!${item}`));
+    await evalJs(`window.online = true; ${todoAction}.click()`);
+    await until("writes.length === 2 && el('#load-error').hidden");
+    const [first, second] = await evalJs('writes');
+    assert.deepEqual(second, first);
+    assert.equal((await owner('GET', '/owner/state')).data.todos.items.some(i => i.id === first.id), act === 'back');
+  });
+}
+
+for (const mode of ['late', 'error', 'retry', 'unchanged']) {
+  test(`fold read: ${mode}`, { skip }, async t => {
+    const { owner, evalJs, until } = await todoPage(t);
+    const set = async (todo, state) => (await owner('POST', '/owner/todo/state', { ...todo, state })).data.todo;
+    const [one, two] = (await owner('GET', '/owner/state')).data.todos.items;
+    const first = await set(one, 'parked');
+    await evalJs('poll()');
+    await evalJs(`const send = fetch; window.reads = 0;
+      window.fetch = async (url, init) => {
+        const r = await send(url, init);
+        if (url.startsWith('/owner/todos?') && ++reads === 1) {
+          await new Promise(resolve => window.release = resolve);
+          if (['error', 'retry'].includes('${mode}')) throw new TypeError('offline');
+        }
+        return r;
+      };
+      el('[data-todo-fold=parked]').click()`);
+    await until('window.release');
+    if (mode === 'unchanged' || mode === 'retry') {
+      await evalJs('release()');
+      if (mode === 'retry') {
+        await until("el('.todo-fold .todo-more:not([hidden])')");
+        await evalJs('poll()');
+      }
+      await until("el('.todo-fold .todo-title')");
+      await evalJs("window.titleNode = el('.todo-fold .todo-title').firstChild.firstChild");
+      for (let i = 0; i < 3; i++) await evalJs('poll()');
+      assert.deepEqual(await evalJs("[reads, titleNode === el('.todo-fold .todo-title').firstChild.firstChild]"), [mode === 'retry' ? 2 : 1, true]);
+      return;
+    }
+    await set(first, 'open');
+    await set(two, 'parked');
+    await evalJs('poll()');
+    await evalJs(`window.seen = [];
+      new MutationObserver(() => seen.push(el('.todo-fold .todo-title')?.textContent))
+        .observe(el('#main'), { childList: true, subtree: true });
+      release()`);
+    await until("reads > 1 && el('.todo-fold .todo-title')?.textContent === 'Book the room'");
+    assert.equal(await evalJs("seen.includes('Sign the form')"), false);
+  });
+}
+
+test('read-back confirms only the matching add even with identical titles', { skip }, async t => {
+  const { evalJs, until, owner } = await todoPage(t);
+  await evalJs(`const send = fetch; window.adds = [];
+    window.fetch = async (url, init) => {
+      if (url !== '/owner/todo/add') return send(url, init);
+      adds.push(JSON.parse(init.body).cid);
+      if (adds.length === 1) throw new TypeError('offline');
+      const response = await send(url, init);
+      if (adds.length === 2) throw new TypeError('lost');
+      return response;
+    };
+    add('Extra')`);
+  await until("el('.todo-it .todo-mark.bad')");
+  await evalJs("add('Extra'); el('.todo-add input').value = 'Next'");
+  await until("all('.todo-it:not(.gone):not([data-todo^=\"new:\"]) .todo-title').some(x => x.textContent === 'Extra')");
+  assert.equal(await evalJs(`${titles}.filter(s => s === 'Extra').length`), 2);
+  await evalJs("el('.todo-it:not(.gone) .todo-mark.bad').closest('button').click()");
+  await until("!el('.todo-it:not(.gone)[data-todo^=\"new:\"]')");
+  assert.deepEqual(await evalJs("[adds[2] === adds[0], el('.todo-add input').value]"), [true, 'Next']);
+  assert.equal((await owner('GET', '/owner/state')).data.todos.items.filter(i => i.title === 'Extra').length, 2);
+});
+
+for (const act of ['park', 'back']) {
+  test(`retrying a lost ${act} must not reverse a later move in another tab`, { skip }, async t => {
+    const { owner, evalJs, until } = await todoPage(t);
+    const item = row('Sign the form');
+    if (act === 'back') {
+      const [one] = (await owner('GET', '/owner/state')).data.todos.items;
+      await owner('POST', '/owner/todo/state', { ...one, state: 'parked' });
+      await evalJs('poll()');
+      await evalJs("el('[data-todo-fold=parked]').click()");
+      await until(`${item}?.closest('.todo-fold')`);
+    }
+    await evalJs(`const send = fetch; window.writes = [];
+      window.fetch = async (url, init) => {
+        const r = await send(url, init);
+        if (url === '/owner/todo/state') {
+          writes.push(r.status);
+          if (writes.length === 1) {
+            window.saved = (await r.json()).todo;
+            throw new TypeError('lost');
+          }
+        }
+        if (writes.length > 1 && url.startsWith('/owner/state')) window.checked = true;
+        return r;
+      };
+      ${item}.querySelector('.todo-tx').click();
+      ${item}.querySelector('[data-todo-act=${act}]').click()`);
+    await until(`window.saved && ${todoAction}?.textContent === 'Try again'`);
+    const saved = await evalJs('saved');
+    const later = await owner('POST', '/owner/todo/state', { ...saved, state: act === 'park' ? 'open' : 'parked' });
+    assert.equal(later.status, 200);
+    await evalJs(`${todoAction}.click()`);
+    await until('window.checked');
+    assert.deepEqual(await evalJs('writes'), [200, 409]);
+    assert.equal((await owner('GET', '/owner/state')).data.todos.items.some(i => i.id === saved.id), act === 'park');
+    await until("/changed.*choose again/i.test(el('#async-pill').textContent)");
+  });
+}

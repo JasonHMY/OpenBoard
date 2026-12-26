@@ -1006,9 +1006,9 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
 }
 .sign-in-box img { margin: 0 auto 12px; display: block; border-radius: 12px; }
 .sign-in-box h2 { margin: 0 0 8px; font-size: 20px; }
-#task-recovery { margin-top: 16px; text-align: left; }
-#task-recovery summary { padding: 12px 0; cursor: pointer; font-weight: var(--w-strong); }
-#recovered-task { width: 100%; margin: 8px 0; padding: 10px; resize: vertical; background: var(--bg); }
+#task-recovery, #todo-recovery { margin-top: 16px; text-align: left; }
+#task-recovery summary, #todo-recovery summary { padding: 12px 0; cursor: pointer; font-weight: var(--w-strong); }
+#recovered-task, #todo-recovery textarea { width: 100%; margin: 8px 0; padding: 10px; resize: vertical; background: var(--bg); }
 .demo-entry-btn {
   display: inline-flex;
   align-items: center;
@@ -1175,7 +1175,7 @@ dialog.modal::backdrop { background: rgb(0 0 0 / 48%); }
 .batch-proj { color: var(--muted); font-size: 13px; }
 .batch-question, .batch-pick { white-space: pre-wrap; }
 .batch-pick { color: var(--accent-text); font-size: 14px; }
-.reply-status.bad { flex-basis: 100%; color: var(--stop); }
+.reply-status.bad { flex-basis: 100%; color: var(--stop); white-space: pre-wrap; overflow-wrap: anywhere; }
 .proj-edit-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
 .proj-edit-row {
   border: 1px solid var(--line);

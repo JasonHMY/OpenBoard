@@ -1,0 +1,1 @@
+- Fixed: Distinguish batches with repeated card titles and ignore out-of-range group numbers when recording replies.

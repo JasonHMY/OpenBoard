@@ -125,7 +125,9 @@ describe('gate drill through bin/board', () => {
     const ask = await board_(['--as', 'agent-a', 'ask', 'general', 'Should I continue?', '--card', 'first-card']);
     assert.equal(ask.code, 0, ask.all);
     const owner = await board.owner();
-    const asked = await owner('POST', '/owner/reply', { question_id: json(ask).question.id, text: 'Yes, go on.' });
+    const { id } = json(ask).question;
+    const { question_version } = (await owner('GET', '/owner/state')).data.questions.find((q) => String(q.id) === String(id));
+    const asked = await owner('POST', '/owner/reply', { question_id: id, question_version, text: 'Yes, go on.' });
     assert.equal(asked.status, 200);
 
     const list = await board_(['agent', 'list', '--json']);

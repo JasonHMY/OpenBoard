@@ -1,0 +1,1 @@
+- Fixed: Discard late to-do lists and retry interrupted reads on the next board refresh.

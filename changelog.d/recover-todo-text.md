@@ -1,0 +1,1 @@
+- Fixed: Keep unconfirmed to-dos and the next draft for copying in the original tab on expiry, clearing them on sign-out or a new sign-in.

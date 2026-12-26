@@ -294,7 +294,13 @@ The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`)
 - `GET /owner/search?query=`: up to 20 cards older than the snapshot whose title, key, project or state contains
   `query`, hidden projects left out, in the same shape as the snapshot's `cards`, computed fields included.
 - `POST /owner/reply`: answer a question (`question_id` plus `option` or `text`, and optional integer `undo_window_ms`
-  from `0` to `15000`). Distinguishes `409 agent_revoked` from `409 question_superseded` and `409 already_answered`.
+  from `0` to `15000`). Pass the displayed `question_version` string to detect an undo or a change to the decision's
+  own card or the card referenced by an independent question. A mismatch returns `409 question_superseded`.
+  Every owner page reply requires this field (`409 question_version_required` if omitted).
+  The admin CLI can answer by question ID alone and therefore does not check for intervening edits or undo.
+  Other conflicts include `409 agent_revoked`
+  and `409 already_answered`. The optional `batch_id_str` identifies a group in the owner audit log. It consists of
+  four unsigned 32-bit decimal integers (1 to 10 digits each) joined by dashes. Invalid group IDs are ignored.
 - `POST /owner/reply/undo`: cancel a reply (`reply_id`) while it is still inside its `hold_until` window and reopen the
   question/card (`409 undo_expired` after release or delivery).
 - `POST /owner/reply/retry`: retry delivery (`action: "retry"`, supersedes the old reply with a fresh one) or reopen the
@@ -305,9 +311,9 @@ The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`)
   (tokens per second, or `null` without a timed reply) for every model used in the last 30 days, fastest first.
   Agents' hours add up by tokens and time; removed agents are left out.
 - `GET /owner/state` also carries `todos`: every `open` to-do, any whose notice could not reach an agent (`problem`
-  `no_agent` or `not_delivered`), and `counts` per project of the folded ones. `GET /owner/todos?project=&state=&cursor=`
+  `no_agent` or `not_delivered`), and per-project `counts` and content `versions` for folded lists. `GET /owner/todos?project=&state=&cursor=`
   reads one fold (`parked`, `done` or `dropped`). `POST /owner/todo/add` (`{"project", "title", "cid"?}`; the same `cid`
-  adds once) and `POST /owner/todo/state` (`{"project", "id", "rev", "state"}`; `409` `todo_changed` with the current
+  adds once and is returned with that item in the owner snapshot) and `POST /owner/todo/state` (`{"project", "id", "rev", "state"}`; `409` `todo_changed` with the current
   `todo`) are the page's two presses.
 - `POST /owner/seen`: mark a completed `look: true` card as seen.
 - `POST /owner/task`, `POST /owner/task/retry`, `POST /owner/task/withdraw`: dispatch, retry/reassign, or cancel tasks.

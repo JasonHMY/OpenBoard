@@ -557,16 +557,20 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       const outer = card.querySelector('.card-body-outer');
       const sizer = card.querySelector('[data-ds-auto-height-content]');
       const initialInert = outer.inert;
-      card.querySelector('.card-top').click();
-      await new Promise((r) => setTimeout(r, 600));
+      const toggle = async () => {
+        card.querySelector('.card-top').click();
+        // The resize observer starts the height animation after layout.
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        await Promise.allSettled(outer.getAnimations().map(a => a.finished));
+      };
+      await toggle();
       const openState = {
         isOpen: card.classList.contains('open'),
         inertAfterOpen: outer.inert,
         settledHeight: outer.style.height,
         hasSizer: Boolean(sizer),
       };
-      card.querySelector('.card-top').click();
-      await new Promise((r) => setTimeout(r, 600));
+      await toggle();
       const closedState = {
         isOpen: card.classList.contains('open'),
         inertAfterClose: outer.inert,
@@ -794,7 +798,7 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     await cdp.evalJs(`(${inboxUndo}).click()`);
     await waitForUndo('qview-sync', 2, 'textarea');
 
-    // 7c. Wave 1D-2: 409 question_superseded migrates user draft into the new question's textarea (P1-1),
+    // 7c. Wave 1D-2: 409 question_superseded keeps the old draft outside the new answer,
     // failed reply shows Retry/Reopen on Board card AND Questions->Answered, neutral Updated badge, agent_stale hint, and 503-logout abort!
     await cdp.evalJs(`(() => {
       const ta = document.querySelector('[data-card="backend/qview-sync"] textarea');
@@ -811,27 +815,12 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       options: ['Approve v2'],
       base: qviewRead.data.card.write_base,
     });
-    // Submit stale question -> 409 question_superseded -> board refreshes AND draft is migrated into new qvNew textarea!
     await cdp.evalJs(`document.querySelector('[data-card="backend/qview-sync"] .reply-form').requestSubmit()`);
-    for (let i = 0; i < 40; i += 1) {
-      const migrated = await cdp.evalJs(`
-        document.querySelector('[data-card="backend/qview-sync"] .ask-text')?.textContent === 'Approve updated Inbox question?'
-        && document.querySelector('[data-card="backend/qview-sync"] textarea')?.value === 'My draft survives question update'
-      `);
-      if (migrated) break;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    assert.equal(
-      await cdp.evalJs(`document.querySelector('[data-card="backend/qview-sync"] textarea')?.value`),
-      'My draft survives question update',
-      '409 question_superseded must migrate user draft into the newly refreshed question textarea',
-    );
-    // Clear migrated draft before testing failed reply Retry/Reopen.
-    await cdp.evalJs(`(() => {
-      const ta = document.querySelector('[data-card="backend/qview-sync"] textarea');
-      ta.value = '';
-      ta.dispatchEvent(new Event('input'));
-    })()`);
+    await waitForUi(`
+      document.querySelector('[data-card="backend/qview-sync"] .ask-text')?.textContent === 'Approve updated Inbox question?'
+      && document.querySelector('[data-card="backend/qview-sync"] .reply-status')?.textContent.includes('My draft survives question update')
+    `, 'the earlier answer stays available to copy');
+    assert.equal(await cdp.evalJs(`document.querySelector('[data-card="backend/qview-sync"] textarea').value`), '');
 
     // Verify agent_stale badge renders when a doing card's holder has been inactive >2h.
     const threeHoursAgo = new Date(Date.now() - 3 * 3600_000).toISOString();
