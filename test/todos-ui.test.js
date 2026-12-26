@@ -402,3 +402,33 @@ for (const target of ['parked', 'done', 'done with another edit']) {
     assert.ok((await owner('GET', '/owner/state')).data.todos.items.some(i => i.title === 'Sign the form'));
   });
 }
+
+for (const act of ['park', 'back']) {
+  test(`offline ${act} restores the row and retries just that move`, { skip }, async t => {
+    const { evalJs, until, owner } = await todoPage(t);
+    const item = row('Sign the form');
+    if (act === 'back') {
+      const [todo] = (await owner('GET', '/owner/state')).data.todos.items;
+      await owner('POST', '/owner/todo/state', { ...todo, state: 'parked' });
+      await evalJs("poll()");
+      await evalJs("el('[data-todo-fold=parked]').click()");
+      await until(`${item}?.closest('.todo-fold')`);
+    }
+    await evalJs(`const send = fetch; window.writes = [];
+      window.fetch = (url, init) => {
+        if (url === '/owner/todo/state') writes.push(JSON.parse(init.body));
+        if (!window.online) return Promise.reject(new TypeError('offline'));
+        return send(url, init);
+      };
+      ${item}.querySelector('.todo-tx').click();
+      ${item}.querySelector('[data-todo-act=${act}]').click()`);
+    await until("!el('#load-error').hidden");
+    assert.equal(await evalJs(`Boolean(${item}?.closest('.todo-fold')) && !!${item}`), act === 'back');
+    assert.ok(await evalJs(`!!${item}`));
+    await evalJs(`window.online = true; ${todoAction}.click()`);
+    await until("writes.length === 2 && el('#load-error').hidden");
+    const [first, second] = await evalJs('writes');
+    assert.deepEqual(second, first);
+    assert.equal((await owner('GET', '/owner/state')).data.todos.items.some(i => i.id === first.id), act === 'back');
+  });
+}

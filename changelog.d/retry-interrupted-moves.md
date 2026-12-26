@@ -1,0 +1,1 @@
+- Fixed: Restore a to-do immediately after an offline move and let the owner retry that item separately.

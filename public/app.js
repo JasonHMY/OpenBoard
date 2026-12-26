@@ -2950,26 +2950,27 @@ function moveInFolds(todo) {
   }
 }
 
-async function sendTodo(press) {
+async function sendTodo(press, verify = null) {
   if (press.sending) return;
   press.sending = true;
   const epoch = sessionEpoch;
   let again = true;
-  while (press.want !== press.todo.state) {
+  while (verify || press.want !== press.todo.state) {
     const had = press.todo;
-    const sent = press.want;
+    const checkingUndo = Boolean(verify);
+    const sent = verify ?? press.want;
+    verify = null;
     let r = null;
     try {
-      r = await api('/owner/todo/state', { project: had.project, id: had.id, rev: had.rev, state: sent });
+      r = await api('/owner/todo/state', { project: had.project, id: had.id, rev: had.rev, state: checkingUndo ? had.state : sent });
     } catch { /* told below */ }
     if (epoch !== sessionEpoch) return;
     if (r?.status === 401) { handleUnauthorized(epoch); return; }
-    const checkingUndo = (!r?.status || r.status >= 500) && press.want === had.state;
-    if (checkingUndo) {
+    const unknown = !r?.status || r.status >= 500;
+    if (unknown && !checkingUndo && press.want === had.state) {
       // At the original revision this is a no-op. A change returns the current row, even in a fold.
-      r = await api('/owner/todo/state', { project: had.project, id: had.id, rev: had.rev, state: had.state }).catch(() => null);
-      if (epoch !== sessionEpoch) return;
-      if (r?.status === 401) { handleUnauthorized(epoch); return; }
+      verify = sent;
+      continue;
     }
     if (r?.data?.todo) press.todo = r.data.todo;
     if (r?.status === 200) continue;
@@ -2983,9 +2984,13 @@ async function sendTodo(press) {
         && press.todo.by === 'owner' && press.todo.title === had.title) {
       // Another tab could have made the same change. Let the owner confirm before reversing it.
       sayTodos([{ id: had.id, was: had.state, state: sent, press }], () => had.title + ' - ' + t('todo_changed'));
+    } else if (unknown && (checkingUndo || press.want !== 'done')) {
+      const retry = { id: had.id, was: press.want, state: had.state, press, verify: checkingUndo ? sent : null };
+      sayTodos([retry], () => had.title + ' - ' + t('todoUnconfirmed'), 'tryAgain');
     }
     press.want = press.todo.state;
     press.held = false;
+    render();
     showStatusError(tKnown(r?.data?.error) || r?.data?.message || t('todoFailed'));
   }
   press.sending = false;
@@ -3005,21 +3010,21 @@ function pressTodo(todo, want, held = false) {
 }
 
 function undoTodos(list) {
-  for (const { id, was, state, press: made } of list) {
+  for (const { id, was, state, press: made, verify } of list) {
     const press = todoPresses.get(id) ?? made;
     if (press !== made || press.want !== state) continue;
     todoPresses.set(id, press);
     press.want = was;
     press.held = false;
-    sendTodo(press);
+    sendTodo(press, verify);
   }
   if (todoBatch === list) todoBatch = [];
   render();
 }
 
-function sayTodos(list, said) {
+function sayTodos(list, said, action = 'undo') {
   const id = undoStack.push(said(list), {
-    duration: UNDO_WINDOW_MS, action: { label: t('undo'), run: () => undoTodos(list) },
+    duration: UNDO_WINDOW_MS, action: { label: t(action), run: () => undoTodos(list) },
     onDismiss: (reason) => {
       todoToasts.delete(id);
       if (reason !== 'action') list.length = 0; // a retiring button can still receive a click
