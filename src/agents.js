@@ -1,5 +1,5 @@
 import { accessOf, effectivePermissions } from './access.js';
-import { audit, tx } from './db.js';
+import { audit, isSqlite, tx } from './db.js';
 import { AGENT_TOKEN, containsBoardSecret, newAgentToken, sha256 } from './secrets.js';
 
 // Agent identity and lifecycle on the server. The CLI drives the machine-side half (src/install.js).
@@ -200,6 +200,11 @@ async function releaseIn(c, id, actor) {
   const agent = await c.query('select revoked_at from agents where id = $1 for update', [id]);
   if (!agent.rows.length) throw new AgentError(404, 'no_agent', `No agent ${id}`);
   if (!agent.rows[0].revoked_at) throw new AgentError(409, 'not_revoked', 'Revoke the token first');
+  // A fallback recipient may be locking the same cards for a notice under a different agent.
+  // The revoked holder cannot acquire new cards. Lock its unfinished rows in notice order.
+  if (!isSqlite(c)) {
+    await c.query("select id from cards where holder = $1 and state <> 'done' order by id for update", [id]);
+  }
   const cards = await c.query(
     `update cards
      set holder = null,

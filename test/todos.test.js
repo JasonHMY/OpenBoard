@@ -523,3 +523,48 @@ if (process.env.WBCORE_TEST_PG) test('a handover cannot pass a pending notice in
   assert.equal((await b.pool.query('select notice_id from todos')).rows[0].notice_id, null);
   assert.equal((await inbox()).length, 1);
 });
+
+if (process.env.WBCORE_TEST_PG) test('handback waits on the first source card before locking the second', async (t) => {
+  const { revokeAgent, releaseAgent } = await import('../src/agents.js');
+  const { b, card } = await setup(t);
+  await card('first');
+  await card('second');
+  await revokeAgent(b.pool, 'builder', 'admin');
+  // Reorder the heap so an unordered update encounters the second card first.
+  await b.pool.query("update cards set body = 'changed' where key = 'first'");
+  const reader = await b.pool.connect();
+  const writer = await b.pool.connect();
+  let handback;
+  try {
+    await reader.query('begin');
+    // Pause a notice after acquiring the first of its two ascending share locks.
+    await reader.query("select id from cards where key = 'first' for share");
+    const pool = { connect: async () => ({
+      release() {},
+      async query(sql, args) {
+        const result = await writer.query(sql, args);
+        if (sql === 'begin') {
+          await writer.query("set local statement_timeout = '10s'");
+          await writer.query('set local enable_indexscan = off');
+          await writer.query('set local enable_bitmapscan = off');
+        }
+        return result;
+      },
+    }) };
+    handback = releaseAgent(pool, 'builder', 'admin');
+    const deadline = Date.now() + 5000;
+    for (;;) {
+      const wait = await b.pool.query('select $1::int = any(pg_blocking_pids($2::int)) as blocked', [reader.processID, writer.processID]);
+      if (wait.rows[0].blocked) break;
+      assert.ok(Date.now() < deadline, 'handback did not wait for the first card');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    // NOWAIT turns the inverse order into an immediate failure instead of a deadlock.
+    await reader.query("select id from cards where key = 'second' for share nowait");
+  } finally {
+    await reader.query('rollback');
+    reader.release();
+    try { if (handback) assert.equal((await handback).cards_handed_back, 2); }
+    finally { writer.release(); }
+  }
+});
