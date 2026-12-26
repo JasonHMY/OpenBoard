@@ -340,3 +340,27 @@ describe('owner-managed read and write switches', () => {
     assert.deepEqual(JSON.parse(r.stdout).cards.map((c) => c.key), ['cli-search']);
   });
 });
+
+test('older switch records describe the same actions that Undo restores', async (t) => {
+  const { audit } = await import('../src/db.js');
+  const { listAccessChanges, undoAccess } = await import('../src/access-changes.js');
+  const b = await startBoard();
+  t.after(() => b.close());
+  const off = { actions: [], until: null };
+  for (const [id, name, actions, full] of [
+    ['old-read', 'read', ['list_projects', 'list_cards', 'read_card'], true],
+    ['old-write', 'write', ['write_card', 'ask_owner', 'fetch_replies', 'ack_replies'], true],
+    ['limited', 'read', ['read_card'], false],
+  ]) {
+    await b.addAgent(id, { permissions: { v: 1, projects: ['web'], actions: [] } });
+    await audit(b.pool, { actor: 'owner', action: 'agent.access.' + name, target: id,
+      detail: { before: { actions, until: null }, after: off } });
+    const [last] = await listAccessChanges(b.pool);
+    assert.deepEqual(last.before, { on: full, partial: !full, until: null });
+    assert.equal(last.undo.on, full);
+    const result = await undoAccess(b.pool, { change_id: last.id }, 'owner');
+    assert.equal(result.agent.access[name].on, full);
+    assert.equal(result.agent.access[name].partial, !full);
+    assert.deepEqual(result.agent.permissions.projects, ['web']);
+  }
+});

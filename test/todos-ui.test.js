@@ -238,3 +238,62 @@ describe('To-dos on the page', () => {
     assert.deepEqual(errors, []);
   });
 });
+
+test('a cut tick receipt triggers a read instead of a second write', { skip }, async (t) => {
+  const { b } = await board(t);
+  const { evalJs, until, clean } = await page(t, b);
+  await evalJs(`window.real = fetch; window.posts = 0; window.reads = 0;
+    window.fetch = async (url, init) => {
+      if (url === '/owner/todo/state') {
+        if (++posts > 1) throw new TypeError('repeated');
+        await real(url, init);
+        return new Response('{"todo":');
+      }
+      if (url.startsWith('/owner/state')) reads++;
+      return real(url, init);
+    };
+    ${row('Sign the form')}.querySelector('.todo-ck').click()`);
+  await until(`reads && !${row('Sign the form')}`);
+  assert.equal(await evalJs('posts'), 1);
+  await clean();
+});
+
+test('unticking retires that undo even when the item is immediately set aside', { skip }, async (t) => {
+  const { b } = await board(t);
+  const { evalJs, until, toProject, clean } = await page(t, b);
+  await toProject();
+  const toast = '.ds-toast-stack__item:not([data-leaving])';
+  const first = row('Sign the form'), second = row('Book the room');
+  await evalJs(`window.firstRing = ${first}.querySelector('.todo-ck');
+    window.secondRing = ${second}.querySelector('.todo-ck');
+    firstRing.click(); secondRing.click(); firstRing.click()`);
+  const messages = `[...document.querySelectorAll('${toast} .ds-toast-stack__msg')].map(el => el.textContent)`;
+  assert.equal(await evalJs(messages + '.length'), 1);
+  assert.doesNotMatch(await evalJs(messages + '[0]'), /2 ticked/);
+  await evalJs(`secondRing.click(); ${first}.querySelector('.todo-tx').click();
+    ${first}.querySelector('[data-todo-act="park"]').click()`);
+  await until(`document.querySelector('[data-todo-fold="parked"] .sec-count')?.textContent === '1'`);
+  assert.equal(await evalJs(messages + '.length'), 1);
+  await clean();
+});
+
+test('an open fold picks up a replacement even when the count stays the same', { skip }, async (t) => {
+  const { b, owner } = await board(t);
+  const set = async (item, state) => {
+    const r = await owner('POST', '/owner/todo/state', { project: 'web', id: item.id, rev: item.rev, state });
+    assert.equal(r.status, 200);
+    return r.data.todo;
+  };
+  const [one, two] = (await owner('GET', '/owner/state')).data.todos.items;
+  const done = await set(one, 'done');
+  const { evalJs, until, toProject, clean } = await page(t, b);
+  await toProject();
+  await evalJs(`document.querySelector('[data-todo-fold="done"]').click()`);
+  const name = "document.querySelector('.todo-fold .todo-it:not(.gone) .todo-title')?.textContent";
+  await until(name + ' === ' + JSON.stringify(one.title));
+  await set(done, 'open');
+  await set(two, 'done');
+  await evalJs("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }))");
+  await until(name + ' === ' + JSON.stringify(two.title));
+  await clean();
+});

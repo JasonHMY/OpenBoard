@@ -1,0 +1,1 @@
+- Fixed: Keep local uninstall retryable if a leftover file cannot be removed after archiving.

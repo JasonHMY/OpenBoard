@@ -1,0 +1,1 @@
+- Fixed: Retire outdated to-do undo buttons and refresh expanded lists when their contents change without changing the count.

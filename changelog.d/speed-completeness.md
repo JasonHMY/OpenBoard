@@ -1,0 +1,1 @@
+- Fixed: Prevent incomplete log scans from replacing a full day of speed measurements.

@@ -67,6 +67,9 @@ describe('Decide together', () => {
 
   test('only an exact suggestion for one option is listed, and nothing is ticked beforehand', { skip }, async (t) => {
     const { b, act, ask } = await board(t);
+    for (const [i, [suggest, option]] of [['-3', '3'], ['.25', '25'], ['--force', 'force'], ['5%', '5'], ['go', '!go']].entries()) {
+      await ask('web', 'symbol-' + i, suggest, [option, 'Other']);
+    }
     await ask('web', 'same', 'Ship it', ['Hold', 'Ship it']);
     await ask('web', 'reason', 'Tag v2.0-rc.1 first, then watch it for a day', ['Tag v2.0', 'Tag v2.0-rc.1']);
     await ask('api', 'zh', '\u5148\u53d1\u5019\u9009\u7248\u518d\u770b\u4e00\u5929', ['\u5148\u53d1\u5019\u9009\u7248', '\u76f4\u63a5\u53d1']);
@@ -284,4 +287,74 @@ describe('Decide together', () => {
     assert.deepEqual(await states(), { one: 'waiting Yes', two: 'you' });
     await clean();
   });
+});
+
+test('a cut batch receipt keeps the draft and does not hide an unanswered question', { skip }, async (t) => {
+  const { b, ask } = await board(t);
+  for (const key of ['one', 'two']) await ask('web', key, 'Yes', ['Yes', 'No']);
+  const { evalJs, until, clean } = await openBoardPage(t, b);
+  await evalJs(`window.real = fetch; window.sent = 0; window.reads = 0;
+    window.fetch = (url, init) => {
+      if (url === '/owner/reply') { sent++; return Promise.resolve(new Response('{"ok":')); }
+      if (url.startsWith('/owner/state')) reads++;
+      return real(url, init);
+    };
+    const box = el('textarea[data-qkey]');
+    box.value = 'My notes'; box.dispatchEvent(new Event('input'));
+    el('.batch-row').click(); el('#batch-all').click(); el('#batch-send').click()`);
+  await until("reads && all('.decision-box textarea').length === 2");
+  assert.deepEqual(await evalJs(`[sent, all('textarea[data-qkey]').some(x => x.value === 'My notes'), ${toasts}.length]`), [2, true, 0]);
+  await clean();
+});
+
+test('two independent questions about one card have distinct Undo labels', { skip }, async (t) => {
+  const { b, act, owner } = await board(t);
+  await act('write_card', { project: 'web', key: 'event', title: 'Event', state: 'doing', base: null });
+  const prompts = ['Change dates?', 'Change rooms?'];
+  for (const question of prompts) await act('ask_owner', { project: 'web', key: 'event', question, options: ['Yes', 'No'] });
+  const { evalJs, until, resize, clean } = await openBoardPage(t, b);
+  const stack = '.ds-toast-stack__item:not([data-leaving])';
+  await evalJs("all('[data-question] .opt-first').forEach(b => b.click())");
+  await until(`all('${stack} button').length === 2`);
+  for (const width of [390, 1280]) {
+    await resize(width, 844);
+    await until("!el('.ds-toast-stack').getAnimations({ subtree: true }).length");
+    const rows = await evalJs(`all('${stack}').map(el => ({
+      title: el.innerText, name: el.querySelector('button').getAttribute('aria-label'),
+      box: el.getBoundingClientRect().toJSON(), overflow: el.scrollWidth - el.clientWidth }))`);
+    for (const prompt of prompts) assert.ok(rows.some((x) => x.title.includes(prompt) && x.name.includes(prompt)));
+    assert.ok(rows.every(({ box, overflow }) => box.left >= 0 && box.right <= width && overflow <= 0));
+    assert.ok(rows[0].box.bottom <= rows[1].box.top);
+  }
+  await evalJs(`const sendUndo = fetch;
+    window.fetch = async (...args) => {
+      const response = await sendUndo(...args);
+      if (args[0] === '/owner/reply/undo') window.takenBack = response.ok;
+      return response;
+    };
+    all('${stack} button').find(b => b.getAttribute('aria-label').includes('Change dates?')).click()`);
+  await until('window.takenBack');
+  await until("el('[data-question] .ask-text')?.textContent.includes('Change dates?')");
+  await until("!el('[data-question] .decision-box button:disabled')");
+  assert.deepEqual((await owner('GET', '/owner/state')).data.questions.map(q => q.body), [prompts[0]]);
+  await clean();
+});
+
+test('an English full stop or single quotes decorate a recommendation without changing numeric options', { skip }, async (t) => {
+  const { b, ask, states } = await board(t);
+  await ask('web', 'period', 'Ship it.', ['Ship it', 'Wait']);
+  await ask('web', 'quotes', "'Yes'", ['Yes', 'No']);
+  await ask('web', 'decimal', '.50', ['50', '100']);
+  await ask('web', 'number', '10.', ['10', '20']);
+  await ask('web', 'percent', '10%', ['10', '20']);
+  await ask('web', 'negative', '-10', ['10', '20']);
+  const { evalJs, until, clean } = await openBoardPage(t, b);
+  await evalJs("el('.batch-row').click()");
+  assert.deepEqual(await evalJs(`${rows}.map(row => row[2]).sort()`), ["'Yes'", 'Ship it.']);
+  await evalJs("el('#batch-all').click(); el('#batch-send').click()");
+  await until(`${toasts}.includes('2 answered as suggested')`);
+  const saved = await states();
+  assert.equal(saved.period, 'waiting Ship it');
+  assert.equal(saved.quotes, 'waiting Yes');
+  await clean();
 });

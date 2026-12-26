@@ -449,9 +449,39 @@ async function api(pathname, body, { keepalive = false } = {}) {
       headers: { ...headers, 'content-type': 'application/json' },
       body: JSON.stringify(body),
     };
-  const res = await fetch(pathname, init);
-  const data = await res.json().catch(() => ({}));
-  return { status: res.status, data };
+  const epoch = sessionEpoch;
+  const path = pathname.split('?')[0];
+  if (path === '/owner/state' || path === '/owner/login') init.signal = AbortSignal.timeout(body ? 15_000 : 60_000);
+  let res, data;
+  try {
+    res = await fetch(pathname, init);
+    data = await res.json();
+  } catch { /* Keep a refusal status even when its explanation was lost. */ }
+  if (res && !res.ok) return { status: res.status, data: data ?? {} };
+  // A 2xx header alone says nothing about the body. Never replace a snapshot or retire a draft on it.
+  let valid = data && typeof data === 'object' && !Array.isArray(data);
+  if (valid && body) valid = data.ok === true;
+  if (valid && path === '/owner/state') {
+    valid = ['projects', 'cards', 'questions', 'agents', 'open_tasks'].every((key) => Array.isArray(data[key]));
+  } else if (valid && path === '/owner/reply') {
+    valid = Boolean(data.reply_id_str ?? data.reply_id) && Number.isFinite(Date.parse(data.hold_until));
+  } else if (valid && path === '/owner/task') {
+    valid = Boolean(data.task_id_str ?? data.task_id);
+  } else if (valid && path.startsWith('/owner/todo/')) {
+    const todo = data.todo;
+    valid = todo?.id && Number.isInteger(todo.rev) && todo.project === body.project
+      && (body.id ? todo.id === body.id && todo.state === body.state : Boolean(todo.state));
+  } else if (valid && path === '/owner/login') valid = Boolean(data.session);
+  else if (valid && path === '/owner/todos') valid = Array.isArray(data.items);
+  else if (valid && path === '/owner/audit') valid = Array.isArray(data.entries);
+  if (valid) return { status: res.status, data };
+
+  // Replies and ticks reconcile their own group once, after settling their local state.
+  if (body && session && epoch === sessionEpoch && !loggingOut &&
+      !['/owner/login', '/owner/logout', '/owner/reply', '/owner/todo/state'].includes(path)) {
+    await load({ preservePages: true });
+  }
+  return { status: 0, data: { message: t(path === '/owner/task' ? 'newTaskNetErr' : 'ownerWriteFailed') } };
 }
 
 // Server-backed 5-second Undo state machine for Needs-you replies (strictly scoped by immutable question_id).
@@ -758,8 +788,9 @@ function labelReplyUndo(entries) {
   const item = undoStack.el.lastElementChild;
   const names = entries.map(({ questionSnapshot: q }) => {
     if (!q) return '';
-    const title = q.key ? aboutCard(q) : q.body;
-    return [projectLabel(q.project), title].filter(Boolean).join(' / ');
+    // Independent questions can share a card, and different cards can share a title.
+    const question = entries.length === 1 || !q.key ? q.body : '';
+    return [question, projectLabel(q.project), q.key && aboutCard(q)].filter(Boolean).join(' / ');
   }).filter(Boolean);
   if (!names.length) return;
   const about = names.join(', ');
@@ -871,6 +902,7 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
         if (!loggingOut) {
           render({ animateFlip: true });
           showStatusError(t('replyFailed'));
+          await load({ preservePages: true });
         }
       }
       return false;
@@ -902,6 +934,7 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
         } else {
           render({ animateFlip: true });
           showStatusError(tKnown(r.data?.error) || r.data?.message || r.data?.error || t('replyFailed'));
+          if (!r.status) await load({ preservePages: true });
         }
       }
       return false;
@@ -941,11 +974,13 @@ const replyNotes = new Map(); // question -> why its answer did not go through
 
 // Leave explanations and ambiguous matches for the individual card. Send the option as written.
 function suggestedOption({ suggest, options }) {
-  const unmark = (text) => text.replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, '');
+  // Only the suggestion may decorate an option. Signs, units and filename prefixes are meaningful.
+  const unmark = (text) => text.trim().replace(/(?:[!\uFF01\u3002]|(?<=\p{L})\.)$/u, '')
+    .replace(/^(?:"(.+)"|'(.+)'|\u201C(.+)\u201D|\u2018(.+)\u2019|\u300C(.+)\u300D)$/u, '$1$2$3$4$5').trim();
   const said = unmark(suggest ?? '');
   if (!said) return null;
   const matches = (options ?? []).filter((option) => unmark(option) === said);
-  return matches.length === 1 ? matches[0] : null;
+  return matches.length === 1 && (matches[0] === suggest || matches[0] === said) ? matches[0] : null;
 }
 
 function suggestedAnswers(d) {
@@ -972,13 +1007,14 @@ function openBatch() {
   $('batch-title').textContent = t('batchTitle');
   $('batch-close').textContent = t('close');
   $('batch-all').nextElementSibling.textContent = t('batchAll');
-  $('batch-list').replaceChildren(...batch.map(({ q, box }) => h('label', { class: 'batch-item' }, box,
+  $('batch-list').replaceChildren(...batch.map(({ q, option, box }) => h('label', { class: 'batch-item' }, box,
     h('span', { class: 'batch-what' },
       h('span', { class: 'batch-title', text: aboutCard(q) }),
       h('span', { class: 'batch-proj', text: projectLabel(q.project) }),
       h('span', { class: 'batch-question', text: q.body }),
       h('span', {}, h('span', { class: 'suggest-lab', text: t('suggestLabel') }),
-        h('span', { class: 'batch-pick', text: q.suggest }))))));
+        h('span', { class: 'batch-pick', text: q.suggest }),
+        option !== q.suggest && h('span', { text: ' \u2192 ' + option }))))));
   syncBatch();
   $('batch-dialog').showModal();
 }
@@ -1076,12 +1112,12 @@ async function signInFromLink() {
   history.replaceState(null, '', '/');
   if (!token) return;
   $('main').replaceChildren(h('div', { class: 'panel sign-in-box' }, t('signingIn')));
-  const { status, data } = await api('/owner/login', { token });
+  const { status, data } = await api('/owner/login', { token }).catch(() => ({ status: 0 }));
   if (status === 200 && data.session) {
     sessionEpoch += 1;
     keepSession(data.session);
   } else {
-    ui.error = t(data.error) || t('link_invalid');
+    ui.error = status === 0 ? t('loginUnconfirmed') : tKnown(data.error) || t('link_invalid');
   }
 }
 
@@ -1201,7 +1237,7 @@ $('load-again').addEventListener('click', async (ev) => {
   try { await readAgain(); } finally { button.ariaBusy = 'false'; }
 });
 
-// Only the displaced tab may recover this text. Never persist it or restore a recipient.
+// Only this tab may recover an interrupted task. Never persist it or restore a recipient.
 let recoveredTask = null;
 function discardRecoveredTask() {
   recoveredTask = null;
@@ -1218,7 +1254,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
     } catch { /* Storage is unavailable. */ }
   }
   const draft = $('compose-text').value;
-  if (sessionChanged && preserveUncommittedDrafts && !loggingOut && draft.trim()) {
+  if (preserveUncommittedDrafts && !loggingOut && draft.trim()) {
     recoveredTask = { text: draft, sending: composeSubmitting, epoch: sessionEpoch };
   }
   sessionEpoch += 1;
@@ -1269,7 +1305,14 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   render();
 }
 
-async function load({ preservePages = true, forceRender = false, userTriggered = false, reportFailure = userTriggered } = {}) {
+let boardRead = null;
+async function load(options) {
+  const read = readBoard(options);
+  boardRead = read;
+  try { await read; } finally { if (boardRead === read) boardRead = null; }
+}
+
+async function readBoard({ preservePages = true, forceRender = false, userTriggered = false, reportFailure = userTriggered } = {}) {
   const seq = ++loadSeq;
   const reqEpoch = sessionEpoch;
   if (!IS_DEMO && !session) {
@@ -1297,8 +1340,6 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
     if (forceRender || !ui.data) render();
     return;
   }
-  markRead('board', true);
-  ui.error = null;
   let allTasks = [...(data.open_tasks ?? [])];
   const seenTaskIds = new Set(allTasks.map((tk) => tk.id_str));
   let hasMore = Boolean(data.has_more_open_tasks);
@@ -1312,7 +1353,11 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
       handleUnauthorized(reqEpoch);
       return;
     }
-    if (nextRes.status !== 200) break;
+    if (nextRes.status !== 200) {
+      markRead('board', false);
+      if (reportFailure) showStatusError(t('loadFailed'));
+      return;
+    }
     const chunk = nextRes.data.open_tasks ?? [];
     for (const tk of chunk) {
       if (!seenTaskIds.has(tk.id_str)) {
@@ -1326,6 +1371,8 @@ async function load({ preservePages = true, forceRender = false, userTriggered =
     if (!chunk.length) break;
   }
   if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
+  markRead('board', true);
+  ui.error = null;
   data.has_more_open_tasks = hasMore;
   data.open_tasks_next_after = nextAfter;
   ui.taskPagesLoaded = pagesFetched;
@@ -2754,7 +2801,7 @@ const TODO_FOLDS = [['parked', 'todoParked'], ['done', 'todoDoneFold'], ['droppe
 const TODO_MOVED = { parked: 'todoParkedToast', dropped: 'todoDroppedToast', open: 'todoBackToast' };
 const todoPresses = new Map(); // id -> { todo: as the board last had it, want, held, sending, settled: load it beat }
 const todoAdds = new Map(); // cid -> a to-do the board has not answered for yet
-const todoFolds = new Map(); // "project state" -> { open, items, next, count, stale, loading, error }
+const todoFolds = new Map(); // "project state" -> { open, items, next, pages, snapshot, stale, loading, error }
 const todoBoxes = new Map(); // project (or all) -> its section
 const todoAll = new Set(); // project (or all) whose whole list is open
 let todoOpenRow = '';
@@ -2856,10 +2903,10 @@ async function sendTodo(press) {
       again = false;
       continue;
     }
-    unsayTodo(press, press.want);
+    unsayTodo(press.todo.id);
     press.want = press.todo.state;
     press.held = false;
-    showStatusError(tKnown(r?.data?.error) || t('todoFailed'));
+    showStatusError(tKnown(r?.data?.error) || r?.data?.message || t('todoFailed'));
   }
   press.sending = false;
   press.settled = loadSeq;
@@ -2868,6 +2915,7 @@ async function sendTodo(press) {
 }
 
 function pressTodo(todo, want, held = false) {
+  unsayTodo(todo.id);
   let press = todoPresses.get(todo.id);
   if (!press) todoPresses.set(todo.id, press = { todo, want: todo.state, held: false, sending: false });
   press.want = want;
@@ -2877,9 +2925,9 @@ function pressTodo(todo, want, held = false) {
 }
 
 function undoTodos(list) {
-  for (const { id, was, press: made } of list) {
+  for (const { id, was, state, press: made } of list) {
     const press = todoPresses.get(id) ?? made;
-    if (press.want === was) continue;
+    if (press !== made || press.want !== state) continue;
     todoPresses.set(id, press);
     press.want = was;
     press.held = false;
@@ -2892,7 +2940,10 @@ function undoTodos(list) {
 function sayTodos(list, said) {
   const id = undoStack.push(said(list), {
     duration: UNDO_WINDOW_MS, action: { label: t('undo'), run: () => undoTodos(list) },
-    onDismiss: () => todoToasts.delete(id),
+    onDismiss: (reason) => {
+      todoToasts.delete(id);
+      if (reason !== 'action') list.length = 0; // a retiring button can still receive a click
+    },
   });
   todoToasts.set(id, { list, said });
   return id;
@@ -2900,12 +2951,12 @@ function sayTodos(list, said) {
 
 const saidTicked = (list) => (list.length > 1 ? fill('todoWillTellMany', { n: list.length }) : t('todoWillTell'));
 
-// A press that was not taken leaves the message that says it will be told; the last one takes the message along.
-function unsayTodo(press, state) {
-  const lost = (entry) => entry.press === press && entry.state === state;
-  todoBatch = todoBatch.filter((entry) => !lost(entry));
+// A later press or a refusal retires that item's earlier undo, including in a grouped notice.
+function unsayTodo(todoId) {
+  const keep = (entry) => entry.id !== todoId;
+  if (todoBatch.some((entry) => entry.id === todoId)) todoBatch = todoBatch.filter(keep);
   for (const [id, { list, said }] of [...todoToasts]) {
-    const left = list.filter((entry) => !lost(entry));
+    const left = list.filter(keep);
     if (left.length === list.length) continue;
     undoStack.dismiss(id, 'replaced');
     if (!left.length) continue;
@@ -2923,12 +2974,12 @@ function settleTodos() {
 function tickTodo(todo) {
   const current = todoPresses.get(todo.id)?.want ?? todo.state;
   if (current === 'done') { // a second press takes the tick off where it stands
-    todoBatch = todoBatch.filter((x) => x.id !== todo.id);
     pressTodo(todo, 'open');
     render();
     return;
   }
-  todoBatch = [...todoBatch, { id: todo.id, was: current, state: 'done', press: pressTodo(todo, 'done', true) }];
+  const press = pressTodo(todo, 'done', true);
+  todoBatch = [...todoBatch, { id: todo.id, was: current, state: 'done', press }];
   if (todoToast) undoStack.dismiss(todoToast, 'replaced');
   todoToast = sayTodos(todoBatch, saidTicked);
   clearTimeout(todoHoldTimer);
@@ -2939,7 +2990,6 @@ function tickTodo(todo) {
 function moveTodo(todo, state) {
   const was = todoPresses.get(todo.id)?.want ?? todo.state;
   todoOpenRow = '';
-  todoBatch = todoBatch.filter((x) => x.id !== todo.id);
   const press = pressTodo(todo, state);
   sayTodos([{ id: todo.id, was, state, press }], () => t(TODO_MOVED[state]));
   render();
@@ -3136,15 +3186,24 @@ async function readTodoFold(project, state, more = false) {
   const fold = todoFolds.get(`${project} ${state}`);
   if (!fold || fold.loading) return;
   const epoch = sessionEpoch;
-  Object.assign(fold, { loading: true, error: false, stale: false, count: ui.data?.todos?.counts?.[project]?.[state] ?? 0 });
+  Object.assign(fold, { loading: true, error: false, stale: false, snapshot: ui.data.todos });
   try {
+    // Refresh every page the owner has opened, even if another device changed only a note.
     const query = new URLSearchParams({ project, state });
-    if (more && fold.next) query.set('cursor', fold.next);
-    const r = await api(`/owner/todos?${query}`);
-    if (epoch !== sessionEpoch) return;
-    if (r.status !== 200) throw new Error('refused');
-    fold.items = more ? [...fold.items, ...r.data.items.filter((x) => !fold.items.some((y) => y.id === x.id))] : r.data.items;
-    fold.next = r.data.next;
+    const items = new Map((more ? fold.items : []).map((item) => [item.id, item]));
+    let next = more ? fold.next : null;
+    let pages = more ? fold.pages || 0 : 0;
+    const target = more ? pages + 1 : fold.pages || 1;
+    do {
+      if (next) query.set('cursor', next);
+      const r = await api(`/owner/todos?${query}`);
+      if (epoch !== sessionEpoch) return;
+      if (r.status !== 200) throw new Error('refused');
+      for (const item of r.data.items) items.set(item.id, item);
+      next = r.data.next;
+      pages++;
+    } while (next && pages < target && !fold.stale);
+    if (!fold.stale) Object.assign(fold, { items: [...items.values()], next, pages });
   } catch {
     if (epoch !== sessionEpoch) return;
     fold.error = true;
@@ -3169,6 +3228,7 @@ function makeTodoFold(project, state, label) {
     todoFolds.set(key, fold);
     fold.open = !fold.open;
     if (fold.open) fold.stale = true;
+    else fold.snapshot = null;
     fold.error = false;
     render();
   });
@@ -3199,7 +3259,7 @@ function drawTodoFold(d, project, part) {
   part.button.setAttribute('aria-expanded', String(Boolean(fold?.open)));
   part.body.hidden = !fold?.open;
   if (!fold?.open) return;
-  if (!part.el.hidden && !fold.loading && !fold.error && (fold.stale || fold.count !== total)) readTodoFold(project, part.state);
+  if (!part.el.hidden && !fold.loading && !fold.error && (fold.stale || fold.snapshot !== d.todos)) readTodoFold(project, part.state);
   syncTodoList(part.list, part.rows, shown.map((item) => ({ key: `${part.state} ${item.id}`, todo: item })));
   part.say.textContent = fold.error ? t('loadFailed') : fold.loading && !fold.items.length ? t('todoLoading') : '';
   part.say.hidden = !part.say.textContent;
@@ -4757,7 +4817,7 @@ if (ui.view === 'activity' && ui.data) loadAudit();
 if (ui.view === 'speed' && ui.data) loadSpeed();
 if (!IS_DEMO) {
   setInterval(() => {
-    if (document.visibilityState === 'visible' && (ui.data || unread.has('board')) && !loadingMoreTasks && !loggingOut) {
+    if (document.visibilityState === 'visible' && (ui.data || unread.has('board')) && !boardRead && !loadingMoreTasks && !loggingOut) {
       const staleSpeed = ui.view === 'speed' && (ui.speedFailed || Date.now() - speedReadAt > 300_000);
       return Promise.all([load({ preservePages: true }), ui.view === 'activity' && loadAudit(), staleSpeed && loadSpeed()]);
     }

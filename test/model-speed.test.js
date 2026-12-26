@@ -206,8 +206,8 @@ function fakeHome() {
     { type: 'attachment', timestamp: iso(T + 700 * s), attachment: { type: 'thinking_drop' } },
     assistant(T + 741 * s, 'msg_4', 1000), // took 701 s: not timed
     assistant(T + 742 * s, 'msg_5', 1000, { model: '<synthetic>' }),
-    'not json {"type":"assistant"',
   ]);
+  fs.appendFileSync(path.join(claude, 'a.jsonl'), '{"type":"assistant"'); // still being written
   // a fork copies msg_1 with slightly other times: still one reply
   writeLog(path.join(claude, 'agent', 'fork.jsonl'), [
     user(T + 500, { forkedFrom: { sessionId: 'a' } }),
@@ -471,4 +471,43 @@ describe('Model speed page', () => {
     assert.ok(await demo.evalJs(`document.querySelectorAll('.speed-list li .speed-value').length`) >= 3);
     assert.deepEqual(demo.errors, []);
   });
+});
+
+test('an enumerated directory missing from a scan is not an optional log root', async (t) => {
+  const { collectSpeed } = await import('../src/speed-collect.js');
+  const home = fs.realpathSync(tempDir('missing-logs'));
+  const parent = path.join(home, '.claude', 'projects');
+  const dir = path.join(parent, 'moving');
+  const scan = () => collectSpeed({ env: { HOME: home }, since: 0 });
+  assert.deepEqual((await scan()).unread, []);
+  writeLog(path.join(dir, 'part.jsonl'), [user(Date.now())]);
+  const read = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', (folder, options) => {
+    const result = read(folder, options);
+    if (folder === parent) fs.renameSync(dir, path.join(home, 'moved'));
+    return result;
+  });
+  assert.deepEqual((await scan()).unread, ['Claude Code']);
+});
+
+test('a malformed complete line blocks upload but an unfinished tail does not', async (t) => {
+  const home = tempDir('split-record');
+  const file = path.join(home, '.claude', 'projects', 'sample.jsonl');
+  const now = Date.now() - 5000;
+  const rows = [user(now), assistant(now + 1000, 'one', 200), assistant(now + 2000, 'two', 400)];
+  writeLog(file, rows);
+  fs.appendFileSync(file, '{"type":');
+  const board = await startBoard();
+  t.after(() => board.close());
+  joinAs(home, 'sample', await board.addAgent('sample'));
+  const send = () => cli(home, ['--as', 'sample'], { BOARD_URL: board.base });
+  const read = async () => (await board.pool.query("select model_speed from agents where id='sample'")).rows[0].model_speed;
+  assert.equal((await send()).code, 0);
+  const before = await read();
+  writeLog(file, [rows[0], '{"type":', rows[2]]);
+  assert.equal((await send()).code, 1);
+  assert.deepEqual(await read(), before);
+  assert.equal(JSON.parse((await cli(home, ['--dry-run'])).out).days[0].rows[0][2], 1);
+  writeLog(file, [rows[0], ' ', rows[1], rows[2]]);
+  assert.equal((await send()).code, 0);
 });

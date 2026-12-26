@@ -673,7 +673,7 @@ async function completePendingAck({ home, state, item, baseUrl, token, hooks }) 
   return { outcome: 'ack_deferred' };
 }
 
-function normalizeBoardUrl(raw) {
+export function normalizeBoardUrl(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return null;
   try {
     const u = new URL(raw.trim());
@@ -682,6 +682,14 @@ function normalizeBoardUrl(raw) {
   } catch {
     return raw.trim().replace(/\/+$/, '');
   }
+}
+
+// Letter case, a default port or a trailing slash does not make it another board.
+export const sameBoard = (a, b) => normalizeBoardUrl(a) === normalizeBoardUrl(b);
+
+// Old service or installation records without an address keep their existing cleanup behavior.
+export function relayServes(service, manifest) {
+  return !service?.board_url || !manifest?.board_url || sameBoard(service.board_url, manifest.board_url);
 }
 
 export function discoverRelayAgents(home, targetsMap, { baseUrl = null } = {}) {

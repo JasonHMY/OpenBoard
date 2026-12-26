@@ -1,0 +1,1 @@
+- Fixed: Keep signs and units intact in suggested answers and show the option that will be sent.

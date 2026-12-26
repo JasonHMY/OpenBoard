@@ -1,0 +1,1 @@
+- Fixed: Show older read and write switch changes consistently with their effective access and undo results.

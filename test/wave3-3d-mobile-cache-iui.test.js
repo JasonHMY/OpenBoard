@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import { STRINGS } from '../public/i18n.js';
-import { findChrome, openCdp } from './chrome.js';
+import { findChrome, openCdp, ownPoll } from './chrome.js';
 import { startBoard, tempDir } from './helpers.js';
 
 test('shell, rewritten module graph and owner state agree on asset versions', async (t) => {
@@ -158,7 +158,7 @@ test('390px touch menu, live selections, keyed rows and rich card state under st
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     const interval = window.setInterval;
     window.setInterval = (fn, ms, ...args) => {
-      if (ms === 10000) { window.poll = fn; return 0; }
+      if (ms === 10000) { window.poll = ${ownPoll}(fn); return 0; }
       return interval(fn, ms, ...args);
     };
     const realFetch = window.fetch;

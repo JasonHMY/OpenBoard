@@ -42,33 +42,37 @@ async function* chunks(file) {
   }
 }
 
-// Hands every record of a JSON Lines file to take(). A line that is no record (cut off while being written)
-// is passed over. Waiting happens between pieces only: a wait per line would slow a long read by a quarter.
-async function eachRecord(file, take) {
+// A writer may still be finishing its last line. Bad complete lines make the scan preview-only.
+async function eachRecord(file, incomplete, take) {
   let parts = [];
-  function record(tail) {
-    let row = null;
-    try {
-      row = JSON.parse((parts.length ? Buffer.concat([...parts, tail]) : tail).toString('utf8'));
-    } catch { /* not JSON */ }
+  function record(tail, complete = true) {
+    const text = (parts.length ? Buffer.concat([...parts, tail]) : tail).toString('utf8');
     parts = [];
-    if (row && typeof row === 'object') take(row);
+    let row;
+    try {
+      row = JSON.parse(text);
+    } catch {
+      if (complete && text.trim()) incomplete();
+      return;
+    }
+    if (row && typeof row === 'object' && !Array.isArray(row)) take(row);
+    else incomplete();
   }
   for await (const chunk of chunks(file)) {
     let start = 0;
     for (let end; (end = chunk.indexOf(10, start)) !== -1; start = end + 1) record(chunk.subarray(start, end));
     if (start < chunk.length) parts.push(Buffer.from(chunk.subarray(start)));
   }
-  if (parts.length) record(Buffer.alloc(0));
+  if (parts.length) record(Buffer.alloc(0), file.endsWith('.zst'));
 }
 
 // Claude Code: one reply per message id. It starts when its request was recorded as sent (newer versions),
 // else at the last input before its first line: a tool result inside the same message is not its start.
-async function claudeReplies(file) {
+async function claudeReplies(file, incomplete) {
   const sent = new Map();
   const replies = new Map();
   let before = null;
-  await eachRecord(file, (row) => {
+  await eachRecord(file, incomplete, (row) => {
     const at = stamp(row.timestamp);
     if (at === null) return;
     if (row.type === 'assistant') {
@@ -115,7 +119,7 @@ function claudeDone({ model, end, tokens, sent, before }) {
 
 // Codex: a reply starts at the newest input before its first item. A token_usage_record ends it; files
 // without that record use token_count, whose own time (after tool output) is never used.
-async function codexReplies(file) {
+async function codexReplies(file, incomplete) {
   const found = [];
   let model = null;
   let total = null;
@@ -128,7 +132,7 @@ async function codexReplies(file) {
       found.push([key, { model: name, end, tokens, ms: start === null ? null : end - start }]);
     }
   };
-  await eachRecord(file, (row) => {
+  await eachRecord(file, incomplete, (row) => {
     const at = stamp(row.timestamp);
     const data = row.payload ?? {};
     const kind = typeof data.type === 'string' ? data.type : '';
@@ -167,18 +171,18 @@ async function codexReplies(file) {
   return found;
 }
 
-function* walk(dir, suffixes) {
+function* walk(dir, suffixes, root = true) {
   let entries;
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
   } catch (e) {
     // Missing optional log roots are normal. Other failures make this collection incomplete.
-    if (e.code !== 'ENOENT') yield null;
+    if (!root || e.code !== 'ENOENT') yield null;
     return;
   }
   for (const entry of entries) {
     const file = path.join(dir, entry.name);
-    if (entry.isDirectory()) yield* walk(file, suffixes);
+    if (entry.isDirectory()) yield* walk(file, suffixes, false);
     else if (entry.isFile() && suffixes.some((suffix) => entry.name.endsWith(suffix))) yield file;
   }
 }
@@ -222,11 +226,12 @@ export async function collectSpeed({ env = process.env, since, now = Date.now() 
   for (const source of SOURCES) {
     const replies = new Map();
     let failed = false;
+    const incomplete = () => { failed = true; };
     for (const file of source.files(env, home)) {
       if (!file) { failed = true; continue; }
       try {
         if (fs.statSync(file).mtimeMs < since) continue;
-        for (const [key, reply] of await source.read(file)) replies.set(key, replies.has(key) ? source.merge(replies.get(key), reply) : reply);
+        for (const [key, reply] of await source.read(file, incomplete)) replies.set(key, replies.has(key) ? source.merge(replies.get(key), reply) : reply);
       } catch {
         failed = true;
       }

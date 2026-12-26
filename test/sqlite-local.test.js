@@ -718,3 +718,27 @@ describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards
     assert.equal(after.rows[0].ok, 1);
   });
 });
+
+test('local uninstall retries residual cleanup without archiving twice', async () => {
+  const home = tempDir('resume-cleanup'), root = path.join(home, 'data');
+  fs.mkdirSync(path.join(home, '.Trash'));
+  fs.mkdirSync(root);
+  const db = path.join(root, 'board.db'), settings = path.join(root, 'local.env');
+  new DatabaseSync(db).close();
+  fs.writeFileSync(settings, `MODE=local-sqlite\nDATABASE_URL=sqlite:${db}\n`, { mode: 0o600 });
+  const env = cleanEnv({ HOME: home, BOARD_HOME: root, BOARD_SCAN_DIRS: home });
+  const runCleanup = () => run(path.join(REPO, 'bin', 'board'), ['uninstall', '--local', '--json'], { cwd: home, env });
+  const blocker = path.join(root, 'server.log');
+  fs.mkdirSync(blocker);
+  const first = await runCleanup();
+  assert.notEqual(first.code, 0);
+  const archive = JSON.parse(first.out).trashedTo;
+  assert.ok(archive && fs.existsSync(archive));
+  assert.equal(fs.existsSync(settings), true);
+  fs.rmdirSync(blocker);
+  const retry = await runCleanup();
+  assert.equal(retry.code, 0, retry.all);
+  assert.equal(JSON.parse(retry.out).trashedTo, null);
+  assert.equal(fs.existsSync(archive), true);
+  assert.equal(fs.existsSync(settings), false);
+});

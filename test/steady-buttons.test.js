@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { findChrome, openCdp } from './chrome.js';
+import { findChrome, openCdp, ownPoll } from './chrome.js';
 import { startBoard, tempDir } from './helpers.js';
 
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -20,7 +20,7 @@ async function open(t, width = 1280) {
   await cdp.send('Page.enable');
   // the ten second poll, run by hand here
   await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `{ const every = window.setInterval;
-    window.setInterval = (fn, ms) => ms === 10000 ? (window.pollNow = fn, 0) : every(fn, ms); }` });
+    window.setInterval = (fn, ms) => ms === 10000 ? (window.pollNow = ${ownPoll}(fn), 0) : every(fn, ms); }` });
   await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 860, deviceScaleFactor: 1, mobile: false });
   await cdp.send('Page.navigate', { url: (await board.admin('POST', '/admin/login-links', {})).data.url });
   const until = async (js, what) => {
