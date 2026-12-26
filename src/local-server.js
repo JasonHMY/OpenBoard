@@ -1029,6 +1029,8 @@ export function cleanupLocalFiles({ home, env = process.env, platform = process.
   if (deletedDbPath) notes.push(`permanently deleted database, not moved to Trash: ${deletedDbPath}`);
   let ok = true;
   for (const f of files) {
+    // Keep the installation marker (last) so uninstall --local can resume after a partial cleanup.
+    if (!ok && f === localEnvPath(home)) break;
     try { fs.unlinkSync(f); } catch (e) {
       if (e.code === 'ENOENT') continue;
       ok = false;
