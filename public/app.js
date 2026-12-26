@@ -430,7 +430,8 @@ function keepSession(value) {
   setNotifications(false);
   session = value;
   try {
-    if (value) localStorage.setItem('wb-session', value);
+    // Empty means expired. Removing the key means an explicit sign-out.
+    if (value !== null) localStorage.setItem('wb-session', value);
     else localStorage.removeItem('wb-session');
   } catch { /* ignore */ }
 }
@@ -1270,13 +1271,19 @@ function discardRecoveredTask() {
 
 function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedDrafts = true, sessionChanged = false } = {}) {
   if (expectedEpoch !== sessionEpoch) return;
+  let expired = preserveUncommittedDrafts && !loggingOut && !sessionChanged;
   // A response can beat the other tab's storage event to the event loop.
   if (!sessionChanged && session && !IS_DEMO) {
     try {
       const latest = localStorage.getItem('wb-session');
-      if (latest && latest !== session) sessionChanged = true;
-    } catch { /* Storage is unavailable. */ }
+      if (latest !== session && !(loggingOut && latest === '')) {
+        sessionChanged = true;
+        expired = expired && latest === '';
+        if (latest === null) preserveUncommittedDrafts = false;
+      }
+    } catch { expired = false; }
   }
+  recoveredTodos = expired ? todoDrafts() : [];
   const draft = $('compose-text').value;
   if (preserveUncommittedDrafts && !loggingOut && draft.trim()) {
     recoveredTask = { text: draft, sending: composeSubmitting, epoch: sessionEpoch };
@@ -1309,7 +1316,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
     session = null;
     notifyEnabled = false;
     notifyPending = false;
-  } else keepSession(null);
+  } else keepSession(expired ? '' : null);
   ui.data = null;
   unread.clear();
   ui.openTasks = [];
@@ -1992,6 +1999,12 @@ function render({ animateFlip = false } = {}) {
       h('h2', { text: t('signInTitle') }),
       ui.error ? h('p', { class: 'error-text', text: ui.error }) : null,
       h('p', { class: 'muted', text: t('signInBody') }),
+      recoveredTodos.length > 0 && h('details', { id: 'todo-recovery' },
+        h('summary', { text: t('recoverTodos') }),
+        h('p', { class: 'muted', text: t('recoverTodoHint') }),
+        ...recoveredTodos.map(({ project, title }) => h('label', {}, project,
+          h('textarea', { readonly: true, rows: 2, autocomplete: 'off', text: title }))),
+        h('button', { type: 'button', class: 'ghost-btn', text: t('discardTask'), onclick: discardRecoveredTodos })),
       recoveredTask && h('details', { id: 'task-recovery' },
         h('summary', { text: t('recoverTask') }),
         h('p', { class: 'muted', text: t(recoveredTask.sending ? 'recoverSending' : 'recoverUnsent') }),
@@ -2834,6 +2847,21 @@ let todoHoldTimer = null;
 let todoToast = 0;
 const todoToasts = new Map(); // toast id -> { list: what it says will be told, said: its words for a list }
 
+// Keep only the text and original add IDs in this tab, never a form that could resubmit.
+let recoveredTodos = [];
+function todoDrafts() {
+  const drafts = [...todoAdds.values()].map(({ project, title, cid }) => ({ project, title, cid }));
+  for (const [project, box] of todoBoxes) {
+    if (box.input?.value.trim()) drafts.push({ project, title: box.input.value });
+  }
+  return drafts;
+}
+
+function discardRecoveredTodos() {
+  recoveredTodos = [];
+  $('todo-recovery')?.remove();
+}
+
 function forgetTodos() {
   clearTimeout(todoHoldTimer);
   for (const kept of [todoPresses, todoAdds, todoFolds, todoBoxes, todoToasts, todoAll]) kept.clear();
@@ -3042,7 +3070,13 @@ async function sendTodoAdd(item) {
   try {
     r = await api('/owner/todo/add', { project, title, cid });
   } catch { /* told below */ }
-  if (epoch !== sessionEpoch) return;
+  if (epoch !== sessionEpoch) {
+    if (r?.status === 200 && recoveredTodos.some(draft => draft.cid === cid)) {
+      recoveredTodos = recoveredTodos.filter(draft => draft.cid !== cid);
+      render();
+    }
+    return;
+  }
   if (r?.status === 401) { handleUnauthorized(epoch); return; }
   if (r?.status === 200 && r.data.todo) {
     todoAdds.delete(cid);
@@ -4239,10 +4273,10 @@ const doLogout = async () => {
   }
   if (logoutEpoch !== sessionEpoch) return;
   loadSeq += 1;
-  try {
-    await api('/owner/logout', {});
-  } catch { /* ignore network errors on logout */ }
+  // Start the request with this session, then clear all tabs before a peer can mistake logout for expiry.
+  const request = api('/owner/logout', {}).catch(() => {});
   handleUnauthorized(logoutEpoch, { preserveUncommittedDrafts: false });
+  await request;
 };
 
 const toggleSidebar = () => {
@@ -4817,14 +4851,17 @@ function idleForUpdate() {
 $('refresh-now').addEventListener('click', () => location.reload());
 if (!IS_DEMO) {
   window.addEventListener('pagehide', discardRecoveredTask);
+  window.addEventListener('pagehide', discardRecoveredTodos);
   window.addEventListener('storage', event => {
     if (event.storageArea !== localStorage) return;
-    const signedOut = event.key === null || (event.key === 'wb-session' && !event.newValue);
-    if (signedOut) discardRecoveredTask();
-    if (!session) return;
-    if (signedOut || (event.key === 'wb-session' && event.newValue !== session)) {
-      // Never clear a replacement session written by another tab.
-      handleUnauthorized(sessionEpoch, { sessionChanged: true, preserveUncommittedDrafts: !signedOut });
+    if (event.key === null || event.key === 'wb-session') {
+      const peerExpired = event.key === 'wb-session' && event.newValue === '' && event.oldValue === session;
+      const signedOut = !peerExpired && !event.newValue;
+      if (signedOut) discardRecoveredTask();
+      if (!peerExpired && event.newValue !== '') discardRecoveredTodos();
+      if (!session || event.newValue === session) return;
+      // Recheck storage on expiry: a newer sign-in or logout may already have followed it.
+      handleUnauthorized(sessionEpoch, { sessionChanged: !peerExpired, preserveUncommittedDrafts: !signedOut });
     } else if (event.key === 'ob-notify' && event.newValue !== '1') {
       notifyEnabled = false;
       syncNotificationControls();

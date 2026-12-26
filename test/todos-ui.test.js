@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { findChrome, openCdp } from './chrome.js';
-import { startBoard, tempDir } from './helpers.js';
+import { findChrome, openBoardPage, openCdp } from './chrome.js';
+import { expireTokens, startBoard, tempDir } from './helpers.js';
 
 const chrome = findChrome();
 const skip = !chrome ? 'Chrome not found' : false;
@@ -297,3 +297,51 @@ test('an open fold picks up a replacement even when the count stays the same', {
   await until(name + ' === ' + JSON.stringify(two.title));
   await clean();
 });
+
+async function todoPage(t) {
+  const { b, owner } = await board(t);
+  const page = await openBoardPage(t, b, { before: "localStorage.setItem('wb-project', 'web')" });
+  await page.until("el('.todo-add input')");
+  await page.evalJs(`window.add = text => {
+    el('.todo-add input').value = text;
+    el('.todo-add').requestSubmit();
+  }`);
+  return { b, owner, ...page };
+}
+
+for (const reason of ['add', 'refresh', 'peer expiry', 'logout', 'peer logout', 'replacement']) {
+  test(`to-do text stays only in its original tab on expiry: ${reason}`, { skip }, async t => {
+    const { b, evalJs, until, clean } = await todoPage(t);
+    await evalJs(`window.posts = 0; const send = fetch;
+      window.fetch = async (url, init) => {
+        if (url === '/owner/todo/add' && ++posts === 1) throw new TypeError('offline');
+        return send(url, init);
+      };
+      add('First pending')`);
+    await until("el('.todo-it .todo-mark.bad')");
+    await evalJs(`el('.todo-add input').value = 'Next pending';
+      window.peerChange = newValue => {
+        const key = 'wb-session', oldValue = localStorage.getItem(key);
+        if (newValue === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, newValue);
+        dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue, storageArea: localStorage }));
+      }`);
+    if (reason === 'add' || reason === 'refresh') {
+      await expireTokens(b.pool, 'session');
+      await evalJs(reason === 'add' ? "el('.todo-add').requestSubmit()" : 'poll()');
+    } else if (reason === 'logout') await evalJs("el('#logout-side').click()");
+    else await evalJs(reason === 'peer expiry' ? "peerChange('')" : reason === 'replacement' ? "peerChange('replacement')" : 'peerChange(null)');
+    await until("el('.sign-in-box')");
+    const expired = ['add', 'refresh', 'peer expiry'].includes(reason);
+    const recovered = "all('#todo-recovery textarea[readonly]').map(x => x.value)";
+    assert.deepEqual(await evalJs(recovered), expired ? ['First pending', 'Next pending'] : []);
+    assert.equal(await evalJs("JSON.stringify([localStorage, sessionStorage]).includes('pending')"), false);
+    assert.equal(await evalJs('posts'), reason === 'add' ? 2 : 1);
+    if (expired) {
+      assert.equal(await evalJs("localStorage.getItem('wb-session')"), '');
+      await evalJs(reason === 'refresh' ? 'peerChange(null)' : "peerChange('replacement')");
+      assert.deepEqual(await evalJs(recovered), []);
+    }
+    await clean();
+  });
+}

@@ -39,6 +39,8 @@ export const BODY_PATTERNS = {
 
 export const STRINGS = {
   en: {
+    recoverTodos: 'Review unsaved to-dos',
+    recoverTodoHint: 'Copy these before leaving or signing in. Check the list before adding them again.',
     recoverTask: 'Review your task draft',
     recoverUnsent: 'Copy this unsent draft before leaving this tab.',
     recoverSending: 'Delivery is unconfirmed. Check the task list before resending.',
@@ -450,6 +452,8 @@ export const STRINGS = {
     f_look: 'to look at',
   },
   zh: {
+    recoverTodos: '查看未确认保存的待办',
+    recoverTodoHint: '请在离开或重新登录前复制。再次添加前，先核对待办清单。',
     recoverTask: '查看任务草稿',
     recoverUnsent: '任务还没发出。离开这个标签页前，请先复制草稿。',
     recoverSending: '还无法确认任务是否已发出。重新发送前，请先核对任务列表。',
