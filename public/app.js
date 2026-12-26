@@ -478,7 +478,7 @@ async function api(pathname, body, { keepalive = false } = {}) {
 
   // Replies and ticks reconcile their own group once, after settling their local state.
   if (body && session && epoch === sessionEpoch && !loggingOut &&
-      !['/owner/login', '/owner/logout', '/owner/reply', '/owner/todo/state'].includes(path)) {
+      !['/owner/login', '/owner/logout', '/owner/reply', '/owner/reply/undo', '/owner/todo/state'].includes(path)) {
     await load({ preservePages: true });
   }
   return { status: 0, data: { message: t(path === '/owner/task' ? 'newTaskNetErr' : 'ownerWriteFailed') } };
@@ -605,6 +605,13 @@ function pruneSyncedReplies(serverData, completedLoadSeq = loadSeq) {
   for (const [qKey, entry] of pendingReplies) {
     if (entry.state === 'sending') continue;
     const postCommitLoad = Number.isInteger(entry.committedLoadSeq) && completedLoadSeq > entry.committedLoadSeq;
+    if (entry.state === 'undoable' && entry.questionSnapshot.source !== 'card_you' && postCommitLoad) {
+      const answered = serverData.answered?.find(q => qIdStr(q) === qKey);
+      if (serverQIds.has(qKey) || (answered && (answered.reply_id_str !== entry.replyIdStr || answered.fetched_at))) {
+        clearPendingReplyByIds({ replyIdStr: entry.replyIdStr });
+        continue;
+      }
+    }
     if (!serverQIds.has(qKey) && (postCommitLoad || entry.state === 'committed_awaiting_sync')) {
       entry.serverSynced = true;
     }
@@ -679,7 +686,14 @@ async function undoReplies(entries) {
   }
   const expired = (r) => r?.status === 409 && r.data?.error === 'undo_expired';
   answers.forEach((r, i) => {
-    const { qKey, draftBackup } = list[i];
+    const entry = list[i];
+    const { qKey, draftBackup } = entry;
+    if ((!r?.status || r.status >= 500) && entry.questionSnapshot.source !== 'card_you'
+        && Date.parse(entry.holdUntil) > Date.now()) {
+      Object.assign(entry, { state: 'undoable', suppressedDismiss: false, committedLoadSeq: loadSeq });
+      pendingReplies.set(qKey, entry);
+      sayReplied([entry], t('undoRetry'), UNDO_WINDOW_MS);
+    }
     if (expired(r) && draftBackup && ui.drafts.get(qKey) === draftBackup) ui.drafts.delete(qKey);
   });
   persistDrafts();

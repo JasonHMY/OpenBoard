@@ -416,3 +416,29 @@ test('a stale typed reply stays editable for review', { skip }, async (t) => {
   assert.equal(await evalJs("el('.reply-form textarea:enabled').value"), 'Check again');
   await clean();
 });
+
+test('a failed independent Undo can retry the same held reply', { skip }, async (t) => {
+  const { b, act, owner } = await board(t);
+  await act('ask_owner', { project: 'web', question: 'Proceed?', options: ['Yes', 'No'] });
+  const { evalJs, until, clean } = await openBoardPage(t, b);
+  const undo = "el('.ds-toast-stack__item:not([data-leaving]) .ds-toast-stack__action')";
+  await evalJs("el('[data-question] .opt-first').click()");
+  await until(undo);
+  const [saved] = (await owner('GET', '/owner/state')).data.answered;
+  await evalJs(`window.tried = []; const send = fetch;
+    window.fetch = (url, init) => {
+      if (url === '/owner/reply/undo') {
+        tried.push(JSON.parse(init.body).reply_id);
+        if (tried.length === 1) return Promise.reject(new TypeError('offline'));
+      }
+      return send(url, init);
+    };
+    window.firstUndo = ${undo}; firstUndo.click()`);
+  await until(`${undo} && ${undo} !== firstUndo`);
+  assert.equal((await owner('GET', '/owner/state')).data.answered[0].hold_until, saved.hold_until);
+  await evalJs(`${undo}.click()`);
+  await until("tried.length === 2 && el('[data-question] .opt-first:enabled') && el('#async-pill').textContent.includes('Undone')");
+  assert.deepEqual(await evalJs('tried'), [saved.reply_id_str, saved.reply_id_str]);
+  assert.equal((await owner('GET', '/owner/state')).data.questions.length, 1);
+  await clean();
+});
