@@ -941,11 +941,13 @@ const replyNotes = new Map(); // question -> why its answer did not go through
 
 // Leave explanations and ambiguous matches for the individual card. Send the option as written.
 function suggestedOption({ suggest, options }) {
-  const unmark = (text) => text.replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, '');
+  // Only the suggestion may decorate an option. Signs, units and filename prefixes are meaningful.
+  const unmark = (text) => text.trim().replace(/[!\uFF01\u3002]$/u, '')
+    .replace(/^(?:"(.+)"|\u201C(.+)\u201D|\u300C(.+)\u300D)$/u, '$1$2$3').trim();
   const said = unmark(suggest ?? '');
   if (!said) return null;
   const matches = (options ?? []).filter((option) => unmark(option) === said);
-  return matches.length === 1 ? matches[0] : null;
+  return matches.length === 1 && (matches[0] === suggest || matches[0] === said) ? matches[0] : null;
 }
 
 function suggestedAnswers(d) {
@@ -972,13 +974,14 @@ function openBatch() {
   $('batch-title').textContent = t('batchTitle');
   $('batch-close').textContent = t('close');
   $('batch-all').nextElementSibling.textContent = t('batchAll');
-  $('batch-list').replaceChildren(...batch.map(({ q, box }) => h('label', { class: 'batch-item' }, box,
+  $('batch-list').replaceChildren(...batch.map(({ q, option, box }) => h('label', { class: 'batch-item' }, box,
     h('span', { class: 'batch-what' },
       h('span', { class: 'batch-title', text: aboutCard(q) }),
       h('span', { class: 'batch-proj', text: projectLabel(q.project) }),
       h('span', { class: 'batch-question', text: q.body }),
       h('span', {}, h('span', { class: 'suggest-lab', text: t('suggestLabel') }),
-        h('span', { class: 'batch-pick', text: q.suggest }))))));
+        h('span', { class: 'batch-pick', text: q.suggest }),
+        option !== q.suggest && h('span', { text: ' \u2192 ' + option }))))));
   syncBatch();
   $('batch-dialog').showModal();
 }

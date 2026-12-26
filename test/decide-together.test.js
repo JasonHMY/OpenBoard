@@ -67,6 +67,9 @@ describe('Decide together', () => {
 
   test('only an exact suggestion for one option is listed, and nothing is ticked beforehand', { skip }, async (t) => {
     const { b, act, ask } = await board(t);
+    for (const [i, [suggest, option]] of [['-3', '3'], ['.25', '25'], ['--force', 'force'], ['5%', '5'], ['go', '!go']].entries()) {
+      await ask('web', 'symbol-' + i, suggest, [option, 'Other']);
+    }
     await ask('web', 'same', 'Ship it', ['Hold', 'Ship it']);
     await ask('web', 'reason', 'Tag v2.0-rc.1 first, then watch it for a day', ['Tag v2.0', 'Tag v2.0-rc.1']);
     await ask('api', 'zh', '\u5148\u53d1\u5019\u9009\u7248\u518d\u770b\u4e00\u5929', ['\u5148\u53d1\u5019\u9009\u7248', '\u76f4\u63a5\u53d1']);
