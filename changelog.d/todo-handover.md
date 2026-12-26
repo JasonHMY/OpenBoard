@@ -1,0 +1,1 @@
+- Fixed: Route pending to-do updates to the current card holder when a handover overlaps pickup.

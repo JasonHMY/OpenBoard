@@ -461,3 +461,65 @@ describe('To-dos in the demo', () => {
     assert.ok((await state()).todos.items.some((i) => i.title === 'Try the demo'));
   });
 });
+
+test('a handover after the notice scan splits one project between its current holders', async (t) => {
+  const { b, card, add, press, age, inbox } = await setup(t);
+  const other = await b.addAgent('next');
+  for (const key of ['steady', 'moving', 'early']) {
+    await card(key);
+    await press(await add(key, { card: key }), 'done');
+  }
+  await age();
+  const handOver = async (key) => {
+    const ref = { project: 'web', key };
+    const base = (await b.act(other, 'read_card', ref)).data.card.write_base;
+    assert.equal((await b.act(other, 'write_card', { ...ref, base, body: 'Taken over' })).status, 200);
+  };
+  await handOver('early');
+  const query = b.pool.query.bind(b.pool);
+  let moved = false;
+  t.mock.method(b.pool, 'query', async (sql, ...args) => {
+    const result = await query(sql, ...args);
+    if (!moved && sql.includes('c.holder, t.pressed_at')) {
+      moved = true;
+      await handOver('moving');
+    }
+    return result;
+  });
+  const first = await inbox();
+  assert.ok(moved);
+  assert.equal(first.length, 1);
+  assert.match(first[0].text, /steady/);
+  assert.doesNotMatch(first[0].text, /moving|early/);
+  const second = await inbox(other);
+  assert.equal(second.length, 1);
+  assert.match(second[0].text, /moving/);
+  assert.match(second[0].text, /early/);
+  assert.doesNotMatch(second[0].text, /steady/);
+});
+
+if (process.env.WBCORE_TEST_PG) test('a handover cannot pass a pending notice insert, and rollback leaves it unsent', async (t) => {
+  const { sendTodoNotices } = await import('../src/todos.js');
+  const { b, card, add, press, age, inbox } = await setup(t);
+  await card('held');
+  await press(await add('Held item', { card: 'held' }), 'done');
+  await age();
+  const pool = Object.create(b.pool);
+  pool.connect = async () => {
+    const client = await b.pool.connect();
+    return {
+      release: () => client.release(),
+      async query(sql, args) {
+        const result = await client.query(sql, args);
+        if (sql.startsWith('insert into messages')) {
+          await assert.rejects(b.pool.query("select id from cards where key = 'held' for update nowait"), { code: '55P03' });
+          throw new Error('interrupt notice');
+        }
+        return result;
+      },
+    };
+  };
+  await assert.rejects(sendTodoNotices(pool, 'builder'), /interrupt notice/);
+  assert.equal((await b.pool.query('select notice_id from todos')).rows[0].notice_id, null);
+  assert.equal((await inbox()).length, 1);
+});

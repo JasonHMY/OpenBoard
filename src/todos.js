@@ -410,7 +410,7 @@ export async function sendTodoNotices(pool, agentId) {
   for (const [project, rows] of groups) {
     if (!due(rows, Date.now())) continue;
     await tx(pool, async (c) => {
-      // Lock order: agents, then to-dos, then messages.
+      // Lock order: agents, to-dos, source cards by id, then messages.
       const agent = await c.query('select permissions from agents where id = $1 and revoked_at is null for share', [agentId]);
       const permissions = agent.rows.length ? effectivePermissions(agent.rows[0].permissions) : null;
       if (!canHear(permissions) || !allows(permissions.projects, project)) return;
@@ -418,9 +418,22 @@ export async function sendTodoNotices(pool, agentId) {
         `select ${COLS} ${FROM} where t.id in (${idList(rows)}) and ${UNTOLD} order by t.id for update of t`,
         rows.map((row) => row.id),
       );
-      if (!locked.rows.length || !due(locked.rows, Date.now())) return;
+      if (!locked.rows.length) return;
+      // The scan only picked candidates. Hold their current source cards until the notice commits.
+      // Lock separately: the card is optional in FROM, and an outer join cannot lock its nullable side.
+      const keys = [...new Set(locked.rows.map((row) => row.card_key).filter(Boolean))];
+      if (keys.length) {
+        const cards = await c.query(
+          `select key, holder from cards where project_id = $1 and key in (${keys.map((_, i) => '$' + (i + 2)).join(', ')})
+           order by id for share`, [locked.rows[0].project_id, ...keys]);
+        const holders = new Map(cards.rows.map((card) => [card.key, card.holder]));
+        for (const row of locked.rows) row.holder = holders.get(row.card_key);
+      }
+      const current = await recipients(c, locked.rows, agentId);
+      const mine = locked.rows.filter((row) => current.of(row) === agentId);
+      if (!mine.length || !due(mine, Date.now())) return;
       // Added and dropped before anyone heard of it: there is nothing to say.
-      const say = locked.rows.filter((row) => !(row.told === null && row.state === 'dropped'));
+      const say = mine.filter((row) => !(row.told === null && row.state === 'dropped'));
       let notice = null;
       if (say.length) {
         const sent = await c.query(
@@ -430,7 +443,7 @@ export async function sendTodoNotices(pool, agentId) {
         notice = sent.rows[0].id;
         await audit(c, { actor: 'system', action: 'todo.notice', project, target: `task:${notice}`, detail: { agent: agentId, count: say.length } });
       }
-      const ids = locked.rows.map((row) => row.id);
+      const ids = mine.map((row) => row.id);
       await c.query(
         `update todos set told = state, untold_at = null, notice_id = cast($1 as bigint) where id in (${idList(ids, 2)})`,
         [notice, ...ids],
