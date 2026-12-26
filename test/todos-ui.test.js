@@ -345,3 +345,23 @@ for (const reason of ['add', 'refresh', 'peer expiry', 'logout', 'peer logout', 
     await clean();
   });
 }
+
+test('leaving warns for to-do drafts, unconfirmed adds and recovered text only', { skip }, async t => {
+  const { b, evalJs, until } = await todoPage(t);
+  const canLeave = () => evalJs("dispatchEvent(new Event('beforeunload', { cancelable: true }))");
+  assert.equal(await canLeave(), true);
+  await evalJs("el('.todo-add input').value = 'Keep'; el('.todo-add input').dispatchEvent(new Event('input'))");
+  assert.equal(await canLeave(), false);
+  await evalJs("el('.todo-add input').value = ''; el('.todo-add input').dispatchEvent(new Event('input'))");
+  assert.equal(await canLeave(), true);
+  await evalJs(`const send = fetch;
+    window.fetch = (url, init) => url === '/owner/todo/add' ? Promise.reject(new TypeError()) : send(url, init);
+    add('Keep')`);
+  await until("el('.todo-it .todo-mark.bad')");
+  assert.equal(await canLeave(), false);
+  await expireTokens(b.pool, 'session');
+  await evalJs('poll()');
+  assert.equal(await canLeave(), false);
+  await evalJs("el('#todo-recovery button').click()");
+  assert.equal(await canLeave(), true);
+});

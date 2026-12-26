@@ -1,0 +1,1 @@
+- Fixed: Ask the browser to warn before leaving a tab with unsaved to-dos.

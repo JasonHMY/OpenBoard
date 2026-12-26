@@ -1982,6 +1982,7 @@ function teardownBoardRegistry() {
 
 function render({ animateFlip = false } = {}) {
   clearAim();
+  syncTodoWarning();
   applyTheme();
   renderChrome();
   const main = $('main');
@@ -2860,6 +2861,20 @@ function todoDrafts() {
 function discardRecoveredTodos() {
   recoveredTodos = [];
   $('todo-recovery')?.remove();
+  syncTodoWarning();
+}
+
+const hasTodoDrafts = () => recoveredTodos.length || todoDrafts().length;
+function warnAboutTodos(event) {
+  if (!hasTodoDrafts()) return;
+  event.preventDefault();
+  event.returnValue = true;
+}
+
+function syncTodoWarning() {
+  if (IS_DEMO) return;
+  if (hasTodoDrafts()) window.addEventListener('beforeunload', warnAboutTodos);
+  else window.removeEventListener('beforeunload', warnAboutTodos);
 }
 
 function forgetTodos() {
@@ -3334,6 +3349,7 @@ function makeTodoBox(scope) {
   let input = null;
   if (scope !== ALL_PROJECT) {
     input = h('input', { type: 'text', maxlength: 80, enterkeyhint: 'done', autocomplete: 'off' });
+    input.addEventListener('input', syncTodoWarning);
     const form = h('form', { class: 'todo-add' }, h('span', { 'aria-hidden': 'true', text: '+' }), input);
     form.addEventListener('submit', (ev) => {
       ev.preventDefault();
@@ -4843,7 +4859,7 @@ function idleForUpdate() {
     && !document.querySelector('dialog[open]') && !composerOpen && !composeSubmitting && !recoveredTask
     && $('top-more').getAttribute('aria-expanded') === 'false'
     && !ui.drafts.size && !$('compose-text').value && !$('proj-new-slug').value && !$('proj-new-display').value
-    && !todoAdds.size && ![...todoBoxes.values()].some((box) => box.input?.value)
+    && !hasTodoDrafts()
     && !pendingReplies.size && !optimisticUndos.size
     && !loggingOut && !imeComposing && window.getSelection()?.isCollapsed;
 }
