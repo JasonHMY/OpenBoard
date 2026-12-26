@@ -318,3 +318,52 @@ describe('Wave 1 Batch 1C: Quick Start guard, targeted uninstall + Linux XDG Tra
     }
   });
 });
+
+test('a joined agent leaves only its own board, even on a machine managing another board', async (t) => {
+  const home = tempDir('two-boards');
+  const env = { HOME: home, BOARD_HOME: home, BOARD_ROOT: home, BOARD_PUBLIC_URL: 'https://local.example', BOARD_ADMIN_KEY: 'fixture' };
+  const calls = [];
+  const remote = 'https://invited.example';
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    calls.push(url);
+    if (url === remote + '/api/v1/join') return Response.json({ token: 'fixture' }, { status: 201 });
+    if (url === remote + '/api/v1/me') return Response.json({ agent: { id: 'visitor', permissions: { actions: [] } } });
+    if (url === remote + '/api/v1/me/manifest') return Response.json({ ok: true });
+    return Response.json({ error: 'unexpected' }, { status: 500 });
+  });
+  const joined = await runCli(['join', '--url', remote, '--id', 'visitor', '--code', 'sample', '--preset', 'generic'], env);
+  assert.equal(joined.code, 0);
+  calls.length = 0;
+  await runCli(['agent', 'remove', 'visitor'], env);
+  await runCli(['leave', '--as', 'visitor'], { ...env, BOARD_URL: env.BOARD_PUBLIC_URL });
+  assert.deepEqual(calls, []);
+  assert.match(joined.stdout, /Uninstall: .* leave --as visitor/);
+  await runCli(['leave', '--as', 'visitor'], env);
+  assert.deepEqual(calls, [remote + '/api/v1/me/leave']);
+});
+
+for (const fault of ['offline', 'cut', 'refused', 'check']) {
+  test('joining distinguishes uncertain registration from refusal and failed verification: ' + fault, async (t) => {
+    const home = tempDir('join-result');
+    const env = { HOME: home, BOARD_HOME: home, BOARD_ROOT: home };
+    const calls = [];
+    t.mock.method(globalThis, 'fetch', async (url) => {
+      calls.push(new URL(url).pathname);
+      if (fault === 'offline' || url.endsWith('/me')) throw new TypeError('offline');
+      if (fault === 'cut') return new Response('{', { status: 201 });
+      if (fault === 'refused') return Response.json({ error: 'invite_invalid' }, { status: 403 });
+      return Response.json({ token: 'fixture' }, { status: 201 });
+    });
+    const r = await runCli(['join', '--url', 'https://invited.example', '--code', 'sample', '--id', 'visitor', '--kind', 'other'], env);
+    assert.notEqual(r.code, 0);
+    const record = path.join(home, 'agents', 'wb-agent.visitor.manifest.json');
+    assert.equal(fs.existsSync(record), fault !== 'refused');
+    assert.equal(fs.existsSync(path.join(home, 'agents', 'wb-agent.visitor.token')), fault === 'check');
+    if (fault === 'check') assert.match(r.error.message, /leave --as visitor/);
+    else if (fault !== 'refused') {
+      assert.match(r.error.message, /not confirmed.*owner/i);
+      assert.equal(JSON.parse(fs.readFileSync(record)).entries[0].status, 'pending');
+      assert.deepEqual(calls, ['/api/v1/join']);
+    }
+  });
+}

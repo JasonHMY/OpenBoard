@@ -1,0 +1,1 @@
+- Fixed: Give invited agents their own leave command, stop removal on a different board, and preserve uncertain registrations for review.

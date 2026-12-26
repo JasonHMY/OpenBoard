@@ -183,13 +183,15 @@ async function call(s, method, pathname, { token, admin = false, body } = {}) {
 
 async function admin(s, method, pathname, body) {
   const r = await call(s, method, pathname, { admin: true, body });
-  if (r.status === 401) throw new CliError(2, 'The board refused the admin key in .env. Is this the right checkout?');
+  if (r.status === 401) throw Object.assign(new CliError(2, 'The board refused the admin key in .env. Is this the right checkout?'), { refused: true });
   return r;
 }
 
 function must(r, what) {
   if (r.status >= 200 && r.status < 300) return r.data;
-  throw new CliError(1, `${what} failed (${r.status}): ${r.data.message ?? r.data.error ?? 'no detail'}`);
+  const error = new CliError(1, `${what} failed (${r.status}): ${r.data.message ?? r.data.error ?? 'no detail'}`);
+  error.refused = r.status >= 400 && r.status < 500;
+  throw error;
 }
 
 function agentToken(s, id) {
@@ -378,14 +380,20 @@ async function installAgent(s, id, opts, register) {
     );
   }
   const manifest = newManifest(id, s.env);
-  if (opts.boardUrl) manifest.board_url = opts.boardUrl;
+  manifest.board_url = authoritativeBoardUrl(s, opts.boardUrl, s.publicUrl);
+  const command = shellQuote(entryCommand(s));
+  const undo = opts.boardUrl ? `${command} leave --as ${id}` : `${command} agent remove ${id}`;
   const site = beginEntry(s.home, manifest, { type: 'site_agent_row', target: `agents/${id}` });
   let registered;
   try {
     registered = await register();
+    if (typeof registered.token !== 'string' || !registered.token) throw new CliError(2, 'Missing registration result');
   } catch (e) {
-    fs.unlinkSync(manifestPath(s.home, id));
-    throw e;
+    if (e.refused) {
+      fs.unlinkSync(manifestPath(s.home, id));
+      throw e;
+    }
+    throw new CliError(2, `Registration of ${id} not confirmed. Check with the board owner before retrying. After checking, clear the local record with: ${command} agent remove ${id} --local`);
   }
   const { token, publicUrl, saveManifest: saveRemote } = registered;
   manifest.board_url = authoritativeBoardUrl(s, opts.boardUrl, publicUrl);
@@ -450,14 +458,17 @@ async function installAgent(s, id, opts, register) {
     }
     await saveRemote(manifest);
   } catch (e) {
-    throw new CliError(1, `Adding ${id} stopped: ${e.message}. Undo what was done with: ${shellQuote(entryCommand(s))} agent remove ${id}`);
+    const recovery = opts.boardUrl && !manifest.entries.some((e) => e.type === 'secret_ref' && e.status === 'done')
+      ? `Ask the board owner to remove ${id}, then run: ${command} agent remove ${id} --local`
+      : `Undo what was done with: ${undo}`;
+    throw new CliError(1, `Adding ${id} stopped: ${e.message}. ${recovery}`);
   }
   const entry = manifest.entries.find((e) => e.type === 'marker_block' || e.type === 'file_created');
   out(`Agent ${id} added.`);
   out(`Token ${fingerprint(token)} saved to ${tokenPath(s.home, id)} (0600); it is not shown anywhere else.`);
   out(`Instructions written to ${entry.path}${entry.type === 'file_created' ? ' (point your agent at this file)' : ''}.`);
   out(`Manifest: ${manifestPath(s.home, id)}`);
-  out(`Uninstall: ${shellQuote(entryCommand(s))} agent remove ${id}`);
+  out(`Uninstall: ${undo}`);
   return 0;
 }
 
@@ -601,6 +612,11 @@ async function ensureSharedRelayStoppedIfLast(s, id) {
 
 async function agentRemove(s, id, flags) {
   checkId(id, 'usage: board agent remove <id> [--force] [--local]');
+  const manifest = readManifest(s.home, id);
+  const otherBoard = manifest?.board_url && manifest.board_url !== authoritativeBoardUrl(s, null, s.publicUrl);
+  if (otherBoard && (!flags.local || (s.env.BOARD_URL && fs.existsSync(tokenPath(s.home, id))))) {
+    throw new CliError(2, `This install of ${id} belongs to a different board. Check the board address before removing it.`);
+  }
   // P1-3 Step 0: Check shared relay ownership BEFORE touching server row, manifest, token, or relay files.
   // If this agent is the last bound user of the shared relay, stopping it MUST succeed (even with --force).
   await ensureSharedRelayStoppedIfLast(s, id);
@@ -633,7 +649,6 @@ async function agentRemove(s, id, flags) {
     }
   }
   // Only the manifest this machine wrote is ever undone. The board's copy is for reading: an agent can write it.
-  const manifest = readManifest(s.home, id);
   const touched = [];
   if (manifest) {
     const undone = undoManifest(s.home, manifest, { force: Boolean(flags.force) });
@@ -662,11 +677,15 @@ async function agentRemove(s, id, flags) {
   removeAgentFromRelayTargets(s.home, id);
   purgeAgentFromRelayStateIfUnlocked(s.home, id);
   out('7. Residue check:');
-  return doctor(s, id, { ...flags, tokenState, extraPaths: touched });
+  return doctor(otherBoard ? { ...s, adminKey: null } : s, id, { ...flags, tokenState, extraPaths: touched });
 }
 
 async function leave(s, id, flags) {
   checkId(id, 'usage: board leave --as <id>');
+  const recorded = readManifest(s.home, id)?.board_url;
+  if (recorded && s.env.BOARD_URL && recorded !== s.url) {
+    throw new CliError(2, 'BOARD_URL differs from the joined board. Clear the override before leaving.');
+  }
   // P1-3 / P2-1: Stop shared relay BEFORE revoking on server if this is the last bound agent.
   await ensureSharedRelayStoppedIfLast(s, id);
   const token = agentToken(s, id);
