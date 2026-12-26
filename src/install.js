@@ -154,7 +154,7 @@ export function undoEntry(home, entry, id, { force = false } = {}) {
     case 'marker_block':
       return removeBlock(home, entry, id, force);
     case 'relay_binding':
-      return entry.status === 'done' ? undoRelayBinding(home, id) : { ok: true, note: 'unconfirmed relay binding left intact' };
+      return { ok: true, note: 'relay membership handled with the registration' };
     case 'hook_file':
       return undoHookFile(home, entry, id, force);
     case 'hook_config_entry':
@@ -952,9 +952,13 @@ export async function stopSharedRelay(home, { env = process.env, stopTimeoutMs }
   return { ok: true, note: 'shared relay stopped' };
 }
 
+// Each agent name has one local manifest. The service may have been installed
+// before the push route, and older manifests have no relay_binding entry.
+export const registrationConfirmed = (manifest) => manifest?.entries.some((e) => e.type === 'site_agent_row' && e.status === 'done');
+
 // A target configured before this installation, or on a different board, is not ours to undo.
 export function relayInstallRef(manifest) {
-  if (!manifest?.board_url || !manifest.created_at || !manifest.entries.some((e) => e.type === 'site_agent_row' && e.status === 'done')) return null;
+  if (!manifest?.board_url || !manifest.created_at || !registrationConfirmed(manifest)) return null;
   return sha(JSON.stringify([manifest.board_url, manifest.agent_id, manifest.created_at]));
 }
 
@@ -980,7 +984,7 @@ export function removeAgentFromRelayTargets(home, id, ref) {
   return kept;
 }
 
-export function purgeAgentFromRelayStateIfUnlocked(home, id, instanceId) {
+function purgeAgentFromRelayStateIfUnlocked(home, id, instanceId) {
   if (!instanceId || !fs.existsSync(relayStatePath(home))) return;
   if (probeRelayLock(home).held) return;
   const lock = acquireRelayLock(home);
@@ -1130,6 +1134,13 @@ function removeBlock(home, entry, id, force) {
 export function undoManifest(home, manifest, { force = false } = {}) {
   const id = manifest.agent_id;
   const steps = [];
+  if (registrationConfirmed(manifest)) {
+    // Purge before the last unbind so cleanup sees an empty state and removes
+    // the lock instead of recreating it after the service files are gone.
+    purgeAgentFromRelayStateIfUnlocked(home, id, manifest.board_instance_id);
+    const relay = undoRelayBinding(home, id);
+    if (!relay.ok) return { ok: false, steps: [{ type: 'relay_binding', ...relay }] };
+  }
   for (const entry of [...manifest.entries].sort((a, b) => b.seq - a.seq)) {
     if (entry.status === 'failed' || entry.undone_at) {
       steps.push({ seq: entry.seq, type: entry.type, path: entry.path, ok: true, note: entry.undone_at ? 'already undone' : 'never written' });

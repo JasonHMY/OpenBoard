@@ -12,7 +12,7 @@ import {
   agentsDir, applyHookConfigPlan, beginEntry, boardHome, cleanupSharedRelayFiles, defaultEntryPath, entryBlock,
   finishEntry, hookEntryId, hookScriptPath, insertBlock, installHookFile, isPidAlive,
   LAUNCHD_PLIST_NAME, machineName, manifestPath, mask, newManifest, planHookConfigEntry, planHookFile,
-  probeRelayLock, purgeAgentFromRelayStateIfUnlocked, readManifest, readRelayPid, readRelayService, readToken,
+  probeRelayLock, registrationConfirmed, readManifest, readRelayPid, readRelayService, readToken,
   relayInstallRef, removeAgentFromRelayTargets, relayLogPath, relayPidPath, relayServicePath, saveManifest, saveRelayService,
   saveRelayTargets, scanForId, scanForToken, shellQuote, step, stopSharedRelay, SYSTEMD_UNIT_NAME, tokenPath, undoManifest,
   writeStandalone, writeToken,
@@ -422,7 +422,7 @@ async function installAgent(s, id, opts, register) {
     step(s.home, manifest, { type: 'secret_ref', path: tokenPath(s.home, id), key: null }, () => {
       writeToken(s.home, id, token);
     });
-    if (opts.channel && String(opts.channel).startsWith('push-') && !readRelayService(s.home)?.bound_agents?.includes(id)) {
+    if (opts.channel && String(opts.channel).startsWith('push-')) {
       step(s.home, manifest, { type: 'relay_binding', path: relayServicePath(s.home) }, () => {
         const svc = readRelayService(s.home);
         const bound = new Set(svc?.bound_agents || []);
@@ -612,7 +612,7 @@ function checkId(id, usage) {
 }
 
 async function ensureSharedRelayStoppedIfLast(s, id, manifest) {
-  if (!manifest?.entries.some((e) => e.type === 'relay_binding' && e.status === 'done' && !e.undone_at)) return;
+  if (!registrationConfirmed(manifest)) return;
   const svcBefore = readRelayService(s.home);
   const wasBound = Boolean(svcBefore && Array.isArray(svcBefore.bound_agents) && svcBefore.bound_agents.includes(id));
   const isLastRelayUser = wasBound && svcBefore.bound_agents.filter((x) => x !== id).length === 0;
@@ -690,7 +690,6 @@ async function agentRemove(s, id, flags) {
   if (removeAgentFromRelayTargets(s.home, id, relayInstallRef(manifest))) {
     out('Kept unverified relay targets. Review with board relay target list. Only for an unused target, run board relay target remove <name>.');
   }
-  purgeAgentFromRelayStateIfUnlocked(s.home, id, manifest?.board_instance_id);
   out('7. Residue check:');
   return doctor(otherBoard ? { ...s, adminKey: null } : s, id, { ...flags, tokenState, extraPaths: touched });
 }
@@ -882,7 +881,7 @@ async function agentRoute(s, id, flags) {
       loaded: Boolean(svc?.loaded),
       bound_agents: [...bound],
     });
-    if (manifest && !svc?.bound_agents?.includes(id) && !manifest.entries.some((e) => e.type === 'relay_binding' && !e.undone_at && e.status === 'done')) {
+    if (manifest && !manifest.entries.some((e) => e.type === 'relay_binding' && !e.undone_at && e.status === 'done')) {
       const entry = beginEntry(s.home, manifest, { type: 'relay_binding', path: relayServicePath(s.home) });
       finishEntry(s.home, manifest, entry);
       await admin(s, 'PUT', `/admin/agents/${id}/manifest`, { manifest });

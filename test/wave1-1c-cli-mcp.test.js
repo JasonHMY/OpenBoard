@@ -418,6 +418,7 @@ for (const mode of ['offline', 'invalid', 'leave', 'local', 'missing']) {
         ...(mode === 'invalid' ? ['--route', '{'] : []));
       if (mode === 'invalid') {
         assert.match(joined.error.message, /--route must be JSON/);
+        assert.deepEqual(snapshot(), before);
         assert.equal(fs.existsSync(manifestPath(home, 'guest')), false);
         assert.deepEqual(calls, []);
         return;
@@ -426,7 +427,12 @@ for (const mode of ['offline', 'invalid', 'leave', 'local', 'missing']) {
       else assert.equal(joined.code, 0);
     }
     const cleanup = mode === 'leave' ? await run('leave', '--as', 'guest') : await run('agent', 'remove', 'guest', '--local');
-    assert.deepEqual(snapshot(), before);
+    // The service name follows the confirmed local installation. Old targets and
+    // another board's delivery history are separate and must survive byte for byte.
+    const [targets, service, state] = snapshot();
+    assert.equal(targets, before[0]);
+    assert.equal(state, before[2]);
+    assert.equal(service, mode === 'leave' || mode === 'local' ? null : before[1]);
     assert.equal(fs.existsSync(manifestPath(home, 'guest')), false);
     if (mode === 'offline') {
       assert.equal(cleanup.code, 0);

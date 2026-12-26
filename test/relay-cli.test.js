@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { describe, test } from 'node:test';
-import { startBoard } from './helpers.js';
+import { run as runProcess, startBoard } from './helpers.js';
 import { main as cli } from '../src/cli.js';
 import { defaultEntryPath, manifestPath, relayPidPath, relayServicePath, saveRelayService, tokenPath } from '../src/install.js';
 import { relayLockPath, relayStatePath, relayTargetsPath } from '../src/relay.js';
@@ -479,4 +479,60 @@ test('relay systemd unit quotes paths containing spaces', async (t) => {
   assert.ok(unit.includes(`Environment="BOARD_ROOT=${root}"`));
   assert.ok(unit.includes(`Environment="BOARD_HOME=${home}"`));
   assert.ok(unit.includes(`ExecStart="${process.execPath}" "${root}/src/cli.js" _relay-daemon --url "${ctx.env.BOARD_URL}"`));
+});
+
+for (const method of ['remove', 'leave']) {
+  for (const legacy of [false, true]) {
+    test(`preinstalled service: ${method} waits for stop before revoking and can retry${legacy ? ' (legacy manifest)' : ''}`, async (t) => {
+      const board = await startBoard();
+      t.after(() => board.close());
+      const { env, home } = mkEnv(t, board);
+      const id = 'worker';
+      const run = (...args) => runProcess(process.execPath, [path.join(ROOT, 'src/cli.js'), ...args], { env });
+      const push = ['--channel', 'push-webhook', '--route', '{"target":"notify"}'];
+      assert.equal((await run('relay', 'install-service', '--type', 'pid', '--no-load', '--agents', id)).code, 0);
+      assert.equal((await run('agent', 'add', id, '--kind', 'other', ...(method === 'remove' ? push : []))).code, 0);
+      assert.equal((await run('relay', 'target', 'add', 'notify', '--type', 'webhook', '--url', 'https://hook.example', '--agents', id)).code, 0);
+      if (method === 'leave') assert.equal((await run('agent', 'route', id, ...push)).code, 0);
+      const file = manifestPath(home, id);
+      const manifest = JSON.parse(fs.readFileSync(file));
+      if (legacy) {
+        manifest.entries = manifest.entries.filter((entry) => entry.type !== 'relay_binding');
+        fs.writeFileSync(file, JSON.stringify(manifest));
+      }
+      const items = { one: { agent_id: id, board_instance_id: manifest.board_instance_id, status: 'delivered_pending_ack' } };
+      fs.writeFileSync(relayStatePath(home), JSON.stringify({ version: 1, items }), { mode: 0o600 });
+      const stop = await spawnStubbornLockHolder(t, home);
+      const files = [file, tokenPath(home, id), defaultEntryPath(home, id), relayTargetsPath(home),
+        relayServicePath(home), relayStatePath(home), relayLockPath(home), relayPidPath(home)];
+      const original = files.map((f) => fs.readFileSync(f));
+      const remove = () => method === 'leave' ? run('leave', '--as', id) : run('agent', 'remove', id, '--force');
+      const refused = await remove();
+      assert.notEqual(refused.code, 0);
+      assert.match(refused.err, /Cannot stop shared relay/);
+      assert.equal((await board.admin('GET', '/admin/agents/' + id)).data.agent.revoked_at, null);
+      for (const [i, f] of files.entries()) assert.ok(fs.readFileSync(f).equals(original[i]), path.basename(f));
+      if (!legacy) assert.ok(manifest.entries.some((e) => e.type === 'relay_binding' && e.status === 'done'));
+      const exit = new Promise((resolve) => stop.once('exit', resolve));
+      stop.kill('SIGKILL');
+      await exit;
+      const retry = await remove();
+      assert.equal(retry.code, 0, retry.all);
+      assert.ok((await board.admin('GET', '/admin/agents/' + id)).data.agent.revoked_at);
+      for (const f of files) assert.equal(fs.existsSync(f), false, path.basename(f));
+    });
+  }
+}
+
+test('last confirmed binding leaves no empty relay state or recreated lock', async (t) => {
+  const board = await startBoard();
+  t.after(() => board.close());
+  const { home, env } = mkEnv(t, board);
+  const id = 'last-worker';
+  const run = (...args) => runProcess(process.execPath, [path.join(ROOT, 'src/cli.js'), ...args], { env });
+  assert.equal((await run('agent', 'add', id, '--kind', 'other', '--channel', 'push-webhook', '--route', '{"target":"notify"}')).code, 0);
+  const { board_instance_id } = JSON.parse(fs.readFileSync(manifestPath(home, id)));
+  fs.writeFileSync(relayStatePath(home), JSON.stringify({ version: 1, items: { one: { agent_id: id, board_instance_id } } }), { mode: 0o600 });
+  assert.equal((await run('agent', 'remove', id)).code, 0);
+  assert.deepEqual([relayStatePath(home), relayLockPath(home)].map((f) => fs.existsSync(f)), [false, false]);
 });
