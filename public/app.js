@@ -1901,33 +1901,29 @@ function renderChrome() {
     if (!liveNavKeys.has(key)) sideNavRegistry.delete(key);
   }
 
-  // Mobile nav bars
-  $('mobile-projects').replaceChildren(
-    h('button', {
-      type: 'button',
-      class: 'mtab',
-      'data-ds-instant': true,
-      'aria-selected': ui.view === 'board' && ui.project === ALL_PROJECT ? 'true' : 'false',
-      onclick: () => selectProject(ALL_PROJECT),
-    }, t('allFocus'), attentionPill(allCounts)),
-    ...visibleProjects.map((p) => h('button', {
-      type: 'button',
-      class: 'mtab',
-      'data-ds-instant': true,
-      'aria-selected': ui.view === 'board' && ui.project === p.name ? 'true' : 'false',
-      onclick: () => selectProject(p.name),
-    }, p.display_name || p.name, attentionPill(projectCounts(p.name, d)))),
-  );
-  $('mobile-views').replaceChildren(
-    ...views.map(([id, label, count]) => h('button', {
-      type: 'button',
-      class: 'mview',
-      'data-ds-instant': true,
-      'aria-selected': ui.view === id ? 'true' : 'false',
-      onclick: () => selectView(id),
-    }, count ? `${label} (${count})` : label)),
-    h('button', { type: 'button', class: 'mview', 'data-ds-instant': true, onclick: openProjectsDialog }, t('manageProjects')),
-  );
+  // Keep the actual focused tab through badge updates and reordering.
+  const buttons = [...$('mobile-projects').children, ...$('mobile-views').children];
+  const mobile = new Map(buttons.map(btn => [btn.dataset.mobileKey, btn]));
+  const tab = (key, cls, onclick, selected, label, pill) => {
+    const btn = mobile.get(key) ?? h('button', {
+      type: 'button', class: cls, 'data-ds-instant': true, 'data-mobile-key': key, onclick,
+    });
+    if (selected !== null) btn.setAttribute('aria-selected', String(selected));
+    btn.replaceChildren(label);
+    if (pill) btn.append(pill);
+    return btn;
+  };
+  const projectTab = (name, label, counts) => tab(`project:${name}`, 'mtab', () => selectProject(name),
+    ui.view === 'board' && ui.project === name, label, attentionPill(counts));
+  syncChildList($('mobile-projects'), [
+    projectTab(ALL_PROJECT, t('allFocus'), allCounts),
+    ...visibleProjects.map(p => projectTab(p.name, p.display_name || p.name, projectCounts(p.name, d))),
+  ]);
+  syncChildList($('mobile-views'), [
+    ...views.map(([id, label, count]) => tab(`view:${id}`, 'mview', () => selectView(id),
+      ui.view === id, count ? `${label} (${count})` : label)),
+    tab('manage', 'mview', openProjectsDialog, null, t('manageProjects')),
+  ]);
 
   syncSideGlide();
 }

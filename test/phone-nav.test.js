@@ -146,3 +146,18 @@ describe('Finding the way on a phone', () => {
     await clean();
   });
 });
+
+for (const button of ["all('.mtab')[1]", "el('.mview')"]) {
+  test(`phone navigation keeps focus across refreshes on ${button}`, { skip }, async t => {
+    const { b, write } = await board(t);
+    await write('web', 'work', 'doing');
+    const { evalJs, clean } = await openBoardPage(t, b, PHONE);
+    await evalJs(`${button}.focus()`);
+    for (const changed of [false, true]) {
+      if (changed) await write('web', 'ask', 'you', { ask: 'Ready?' });
+      await evalJs('poll()');
+      assert.equal(await evalJs(`document.activeElement === ${button}`), true);
+    }
+    await clean();
+  });
+}
