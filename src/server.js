@@ -765,6 +765,9 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
   async function ownerReply(body, { admin = false } = {}) {
     const questionId = parsePgBigInt(body?.question_id);
     if (!questionId) throw new HttpError(400, { error: 'invalid_input', message: 'question_id is required' });
+    if (!admin && !body.question_version) {
+      throw new HttpError(409, { error: 'question_version_required', message: 'Refresh the page and review the question before answering.' });
+    }
     let undoWindowMs = 0;
     if (body?.undo_window_ms !== undefined && body?.undo_window_ms !== null) {
       if (!Number.isInteger(body.undo_window_ms) || body.undo_window_ms < 0 || body.undo_window_ms > 15000) {
@@ -808,9 +811,6 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
         if (!card || card.state !== 'you' || card.holder !== q.agent_id) {
           throw new HttpError(409, { error: 'question_superseded', message: 'This card is no longer waiting on this decision' });
         }
-      }
-      if (!admin && q.source !== 'card_you' && q.card_key && body.question_version === undefined) {
-        throw new HttpError(409, { error: 'question_version_required', message: 'Refresh the page and review the linked card before answering.' });
       }
       if (body.question_version !== undefined) {
         const lastUndo = q.source === 'card_you' ? null : (await c.query(

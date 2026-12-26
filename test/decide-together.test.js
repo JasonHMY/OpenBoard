@@ -375,7 +375,7 @@ for (const change of ['title', 'undo', 'independent undo']) {
       const { card } = await act('read_card', { project: 'web', key: 'one' });
       await act('write_card', { project: 'web', key: 'one', state: 'you', title: 'Revised', base: card.write_base });
     } else {
-      const old = await reply();
+      const old = await reply(q.question_version);
       assert.equal(old.status, 200);
       assert.equal((await owner('POST', '/owner/reply/undo', { reply_id: old.data.reply_id_str })).status, 200);
     }
@@ -493,7 +493,8 @@ test('simultaneous batches with repeated titles identify each question', { skip 
 
 for (const attempt of ['stale', 'missing', 'after undo']) {
   test(`linked independent answer with ${attempt} version requires review`, async t => {
-    const { act, owner } = await board(t);
+    const { b, act } = await board(t);
+    const owner = await b.owner({ raw: true });
     const input = { project: 'web', key: 'order' };
     const { card } = await act('write_card', { ...input, title: 'Order one', state: 'doing', base: null });
     await act('ask_owner', { ...input, question: 'Approve?', options: ['Yes', 'No'] });
@@ -623,3 +624,18 @@ test('batch number contract records only four unsigned 32-bit values without rej
     assert.equal(audit.detail.batch_id_str, n === '4294967295' ? batch_id_str : undefined);
   }
 });
+
+for (const kind of ['card decision', 'independent question']) {
+  test(`raw owner reply requires a version for ${kind}`, async t => {
+    const { b, act, ask } = await board(t);
+    if (kind === 'card decision') await ask('web', 'one', 'Yes', ['Yes', 'No']);
+    else await act('ask_owner', { project: 'web', question: 'Proceed?' });
+    const raw = await b.owner({ raw: true });
+    const [q] = (await raw('GET', '/owner/state')).data.questions;
+    const reply = await raw('POST', '/owner/reply', { question_id: q.id_str, text: 'Yes' });
+    assert.equal(reply.status, 409);
+    assert.equal(reply.data.error, 'question_version_required');
+    assert.match(reply.data.message, /refresh/i);
+    assert.equal((await raw('GET', '/owner/state')).data.questions[0].id_str, q.id_str);
+  });
+}

@@ -183,7 +183,7 @@ export async function startBoard(env = {}) {
       if (r.status >= 300) throw new Error(`project ${name}: ${r.status}`);
     },
     // Signs in through a fresh one-time link and returns a fetch that carries the owner session.
-    async owner() {
+    async owner({ raw = false } = {}) {
       const link = await board.admin('POST', '/admin/login-links', {});
       const token = new URL(link.data.url).hash.slice('#t='.length);
       const res = await fetch(`${base}/owner/login`, {
@@ -191,13 +191,21 @@ export async function startBoard(env = {}) {
       });
       if (res.status !== 200) throw new Error(`owner login ${res.status}`);
       const { session } = await res.json();
-      return async (method, p, body) => {
+      const versions = new Map();
+      return async function request(method, p, body) {
+        if (!raw && method === 'POST' && p === '/owner/reply' && body?.question_version === undefined) {
+          await request('GET', '/owner/state');
+          body = { ...body, question_version: versions.get(String(body.question_id)) };
+        }
         const r = await fetch(base + p, {
           method,
           headers: { authorization: `Bearer ${session}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
           body: body === undefined ? undefined : JSON.stringify(body),
         });
-        return { status: r.status, data: await r.json().catch(() => ({})) };
+        const data = await r.json().catch(() => ({}));
+        // Closed questions retain the last version seen by this test owner.
+        for (const q of data?.questions ?? []) versions.set(q.id_str, q.question_version);
+        return { status: r.status, data };
       };
     },
   };

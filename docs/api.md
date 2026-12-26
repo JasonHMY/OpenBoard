@@ -296,8 +296,9 @@ The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`)
 - `POST /owner/reply`: answer a question (`question_id` plus `option` or `text`, and optional integer `undo_window_ms`
   from `0` to `15000`). Pass the displayed `question_version` string to detect an undo or a change to the decision's
   own card or the card referenced by an independent question. A mismatch returns `409 question_superseded`.
-  Independent questions linked to a card require this field on the owner page (`409 question_version_required`).
-  Other questions and legacy admin replies still accept its omission. Other conflicts include `409 agent_revoked`
+  Every owner page reply requires this field (`409 question_version_required` if omitted).
+  The admin CLI can answer by question ID alone and therefore does not check for intervening edits or undo.
+  Other conflicts include `409 agent_revoked`
   and `409 already_answered`. The optional `batch_id_str` identifies a group in the owner audit log. It consists of
   four unsigned 32-bit decimal integers (1 to 10 digits each) joined by dashes. Invalid group IDs are ignored.
 - `POST /owner/reply/undo`: cancel a reply (`reply_id`) while it is still inside its `hold_until` window and reopen the
