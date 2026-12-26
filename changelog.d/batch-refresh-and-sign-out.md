@@ -1,0 +1,2 @@
+- Fixed: Wait for the refreshed board before confirming batch answers or undoing them after a lost response.
+- Fixed: Clear unsent replies when a session expires during sign-out.

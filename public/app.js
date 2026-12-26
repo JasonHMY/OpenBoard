@@ -682,15 +682,13 @@ async function undoReplies(entries) {
     return;
   }
   const verify = typeof list[0].group === 'string' && answers.some(unconfirmed);
-  if (verify) {
-    await load({ forceRender: true });
-    if (reqEpoch !== sessionEpoch) return;
-  }
+  const board = verify && await readForBatch({ forceRender: true });
+  if (reqEpoch !== sessionEpoch) return;
   const expired = (r) => r?.status === 409 && r.data?.error === 'undo_expired';
   answers.forEach((r, i) => {
     const entry = list[i];
     const { qKey, draftBackup } = entry;
-    if (verify && !unread.has('board') && unconfirmed(r) && ui.data.questions.some(q => qIdStr(q) === qKey
+    if (board && unconfirmed(r) && board.questions.some(q => qIdStr(q) === qKey
         && q.question_version !== entry.questionSnapshot.question_version)) answers[i] = { status: 200 };
     if (unconfirmed(answers[i]) && entry.questionSnapshot.source !== 'card_you'
         && Date.parse(entry.holdUntil) > Date.now()) {
@@ -702,7 +700,7 @@ async function undoReplies(entries) {
   });
   persistDrafts();
   const bad = answers.filter((r) => r?.status !== 200);
-  if (verify && unread.has('board')) showStatusError(t('checkBatch'));
+  if (verify && !board) showStatusError(t('checkBatch'));
   else if (!bad.length) showStatusDone(t('undone'));
   else if (bad.length < list.length) showStatusError(fill('undoneSome', { n: list.length - bad.length, bad: bad.length }));
   else if (expired(bad[0])) showStatusError(t('undoExpired'));
@@ -1106,17 +1104,18 @@ async function answerTogether(rows) {
   const verify = uncertain.length > 0;
   if (verify) {
     // Identical answers from a different tab must never join this Undo.
-    const [audit] = await Promise.all([api('/owner/audit?limit=500'), load()]);
+    const [audit, read] = await Promise.all([api('/owner/audit?limit=500'), readForBatch()]);
     if (reqEpoch !== sessionEpoch) return;
+    const board = read && ui.data; // another read may have landed while the audit was on its way
     for (const entry of uncertain.splice(0)) {
       if (pendingReplies.get(entry.qKey) !== entry) continue;
-      const answer = ui.data?.answered.find(q => qIdStr(q) === entry.qKey);
-      if (!unread.has('board') && answer?.reply_id_str && audit.data?.entries?.some(e => e.action === 'reply.send'
+      const answer = board?.answered.find(q => qIdStr(q) === entry.qKey);
+      if (answer?.reply_id_str && audit.data?.entries?.some(e => e.action === 'reply.send'
           && e.detail?.batch_id_str === group && e.target === `reply:${answer.reply_id_str}`)) {
         replySaved(entry, answer);
       } else {
         pendingReplies.delete(entry.qKey);
-        const open = !unread.has('board') && ui.data.questions.some(q => qIdStr(q) === entry.qKey);
+        const open = board?.questions.some(q => qIdStr(q) === entry.qKey);
         (open ? bad : uncertain).push(entry);
         replyNotes.set(entry.qKey, t(open ? 'batchNotSent' : 'checkBatch'));
       }
@@ -1282,7 +1281,8 @@ function discardRecoveredTask() {
 
 function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedDrafts = true, sessionChanged = false } = {}) {
   if (expectedEpoch !== sessionEpoch) return;
-  let expired = preserveUncommittedDrafts && !loggingOut && !sessionChanged;
+  if (loggingOut) preserveUncommittedDrafts = false;
+  let expired = preserveUncommittedDrafts && !sessionChanged;
   // A response can beat the other tab's storage event to the event loop.
   if (!sessionChanged && session && !IS_DEMO) {
     try {
@@ -1296,7 +1296,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   }
   recoveredTodos = expired ? todoDrafts() : [];
   const draft = $('compose-text').value;
-  if (preserveUncommittedDrafts && !loggingOut && draft.trim()) {
+  if (preserveUncommittedDrafts && draft.trim()) {
     recoveredTask = { text: draft, sending: composeSubmitting, epoch: sessionEpoch };
   }
   sessionEpoch += 1;
@@ -1343,11 +1343,25 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   render();
 }
 
+// A refresh can supersede a batch check. Only the winning read can confirm it.
+const batchChecks = [];
+function readForBatch(options) {
+  const check = new Promise(resolve => batchChecks.push(resolve));
+  load(options);
+  return check;
+}
+
 let boardRead = null;
 async function load(options) {
+  const previous = ui.data;
   const read = readBoard(options);
   boardRead = read;
-  try { await read; } finally { if (boardRead === read) boardRead = null; }
+  try { await read; } finally {
+    if (boardRead === read) {
+      boardRead = null;
+      for (const resolve of batchChecks.splice(0)) resolve(ui.data === previous ? null : ui.data);
+    }
+  }
 }
 
 async function readBoard({ preservePages = true, forceRender = false, userTriggered = false, reportFailure = userTriggered } = {}) {
