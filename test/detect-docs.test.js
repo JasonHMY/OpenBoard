@@ -340,3 +340,15 @@ describe('Batch 4D: Zero-write bin/board detect, --preset defaults & agent setup
     assert.match(channels, /allowed_destinations/);
   });
 });
+
+for (const file of ['AGENT_INSTALL.md', 'SKILL.md']) {
+  const guide = fs.readFileSync(path.join(ROOT, file), 'utf8');
+  test(file + ' scopes the write check to allowed projects and actions', () => {
+    assert.match(guide, /whoami[\s\S]*write_card[\s\S]*read_card[\s\S]*skip/i);
+    assert.match(guide, /leave --as/);
+  });
+  test(file + ' explains how to use a long id', () => {
+    assert.match(guide, /41-48.*--label.*40/);
+    assert.match(guide, /owner.*admin.*system.*agents.*board/);
+  });
+}

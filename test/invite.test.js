@@ -101,3 +101,17 @@ describe('invitations', () => {
     assert.deepEqual(fs.readdirSync(path.join(home, '.config', 'openboard', 'agents')), []);
   });
 });
+
+test('long ids need a separate short display name', async () => {
+  const { checkAgentFields } = await import('../src/agents.js');
+  const fields = { kind: 'other', channel: 'pull' };
+  for (const size of [40, 41, 48]) {
+    const id = 'a'.repeat(size);
+    if (size > 40) assert.throws(() => checkAgentFields({ ...fields, id }), { code: 'invalid_label' });
+    else assert.equal(checkAgentFields({ ...fields, id }).label, id);
+    assert.equal(checkAgentFields({ ...fields, id, label: 'Short' }).id, id);
+  }
+  for (const id of ['b'.repeat(49), 'owner', 'admin', 'system', 'agents', 'board', 'end-']) {
+    assert.throws(() => checkAgentFields({ ...fields, id, label: 'Short' }), { code: 'invalid_id' });
+  }
+});
