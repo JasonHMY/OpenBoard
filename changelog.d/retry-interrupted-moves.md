@@ -1,1 +1,1 @@
-- Fixed: Restore a to-do immediately after an offline move and let the owner retry that item separately.
+- Fixed: Restore interrupted to-do moves immediately and stop retries if another tab has since changed the item.

@@ -497,3 +497,41 @@ test('read-back confirms only the matching add even with identical titles', { sk
   assert.deepEqual(await evalJs("[adds[2] === adds[0], el('.todo-add input').value]"), [true, 'Next']);
   assert.equal((await owner('GET', '/owner/state')).data.todos.items.filter(i => i.title === 'Extra').length, 2);
 });
+
+for (const act of ['park', 'back']) {
+  test(`retrying a lost ${act} must not reverse a later move in another tab`, { skip }, async t => {
+    const { owner, evalJs, until } = await todoPage(t);
+    const item = row('Sign the form');
+    if (act === 'back') {
+      const [one] = (await owner('GET', '/owner/state')).data.todos.items;
+      await owner('POST', '/owner/todo/state', { ...one, state: 'parked' });
+      await evalJs('poll()');
+      await evalJs("el('[data-todo-fold=parked]').click()");
+      await until(`${item}?.closest('.todo-fold')`);
+    }
+    await evalJs(`const send = fetch; window.writes = [];
+      window.fetch = async (url, init) => {
+        const r = await send(url, init);
+        if (url === '/owner/todo/state') {
+          writes.push(r.status);
+          if (writes.length === 1) {
+            window.saved = (await r.json()).todo;
+            throw new TypeError('lost');
+          }
+        }
+        if (writes.length > 1 && url.startsWith('/owner/state')) window.checked = true;
+        return r;
+      };
+      ${item}.querySelector('.todo-tx').click();
+      ${item}.querySelector('[data-todo-act=${act}]').click()`);
+    await until(`window.saved && ${todoAction}?.textContent === 'Try again'`);
+    const saved = await evalJs('saved');
+    const later = await owner('POST', '/owner/todo/state', { ...saved, state: act === 'park' ? 'open' : 'parked' });
+    assert.equal(later.status, 200);
+    await evalJs(`${todoAction}.click()`);
+    await until('window.checked');
+    assert.deepEqual(await evalJs('writes'), [200, 409]);
+    assert.equal((await owner('GET', '/owner/state')).data.todos.items.some(i => i.id === saved.id), act === 'park');
+    assert.match(await evalJs("el('#async-pill').textContent"), /changed.*choose again/i);
+  });
+}

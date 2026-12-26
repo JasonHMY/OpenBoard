@@ -2988,7 +2988,6 @@ async function sendTodo(press, verify = null) {
   if (press.sending) return;
   press.sending = true;
   const epoch = sessionEpoch;
-  let again = true;
   while (verify || press.want !== press.todo.state) {
     const had = press.todo;
     const checkingUndo = Boolean(verify);
@@ -3008,11 +3007,8 @@ async function sendTodo(press, verify = null) {
     }
     if (r?.data?.todo) press.todo = r.data.todo;
     if (r?.status === 200) continue;
-    // Only what is inside had changed: the press still stands.
-    if (again && r?.data?.error === 'todo_changed' && press.todo.state === had.state && press.todo.title === had.title) {
-      again = false;
-      continue;
-    }
+    // A conflict reports the current row. Never replay an old choice against its newer revision.
+    if (r?.data?.error === 'todo_changed' && press.todo.state === press.want) continue;
     unsayTodo(press.todo.id);
     if (checkingUndo && press.want === had.state && press.todo.rev === had.rev + 1 && press.todo.state === sent
         && press.todo.by === 'owner' && press.todo.title === had.title) {
