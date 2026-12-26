@@ -403,11 +403,12 @@ test('a refreshed batch drops changed selections only', { skip }, async (t) => {
   await evalJs('poll()');
   assert.deepEqual((await evalJs(rows)).map(([title,,, checked]) => [title, checked]).sort(),
     [['Card four', false], ['Card three', true], ['Card two', false], ['Revised', false]]);
-  assert.equal(await evalJs(`${field}.value`), 'Hold this');
+  assert.equal(await evalJs(`${field}.value`), '');
+  assert.match(await evalJs(`${field}.form.querySelector('.reply-status').textContent`), /Hold this/);
   await clean();
 });
 
-test('a stale typed reply stays editable for review', { skip }, async (t) => {
+test('a stale typed reply stays in a notice after a title change', { skip }, async (t) => {
   const { b, act, ask, states } = await board(t);
   await ask('web', 'one', 'Yes', ['Yes', 'No']);
   const { evalJs, until, clean } = await openBoardPage(t, b);
@@ -418,7 +419,8 @@ test('a stale typed reply stays editable for review', { skip }, async (t) => {
   await evalJs("el('.reply-form button').click()");
   await until("el('.card-title').textContent === 'Revised'");
   assert.equal((await states()).one, 'you');
-  assert.equal(await evalJs("el('.reply-form textarea:enabled').value"), 'Check again');
+  assert.equal(await evalJs("el('.reply-form textarea:enabled').value"), '');
+  assert.match(await evalJs("el('.reply-status').textContent"), /Check again/);
   await clean();
 });
 
@@ -534,47 +536,81 @@ test('a linked question refreshes its changed card title and keeps the typed ans
   await act('write_card', { ...input, title: 'Ten items', base: card.write_base });
   await evalJs("el('[data-question] .reply-form button').click()");
   await until("el('[data-question] .card-title')?.textContent.includes('Ten items')");
-  assert.equal(await evalJs("el('[data-question] textarea:enabled').value"), 'Keep this');
+  assert.equal(await evalJs("el('[data-question] textarea:enabled').value"), '');
+  assert.match(await evalJs("el('[data-question] .reply-status').textContent"), /Keep this/);
   assert.equal((await owner('GET', '/owner/state')).data.questions.length, 1);
-  await evalJs("el('[data-question] .reply-form button').click()");
+  await evalJs("el('[data-question] textarea').value = 'New answer'; el('[data-question] .reply-form button').click()");
   await until("el('.ds-toast-stack__action')");
-  assert.equal((await owner('GET', '/owner/state')).data.answered[0].reply, 'Keep this');
+  assert.equal((await owner('GET', '/owner/state')).data.answered[0].reply, 'New answer');
 });
 
-for (const occupied of [false, true]) {
-  test(`batch rewrite recovers the draft with an ${occupied ? 'occupied' : 'empty'} new input`, { skip }, async t => {
+for (const refreshFirst of [false, true]) {
+  test(`late batch rejection never fills a rewritten question (refresh first: ${refreshFirst})`, { skip }, async t => {
     const { b, act, ask, states } = await board(t);
     for (const key of ['one', 'two']) await ask('web', key, 'Yes', ['Yes', 'No']);
-    const { evalJs, until } = await openBoardPage(t, b);
+    const { evalJs, until, clean } = await openBoardPage(t, b);
     const box = `el('[data-card="web/two"] textarea')`;
     const note = `el('[data-card="web/two"] .reply-status')`;
     const type = value => evalJs(`${box}.value = '${value}'; ${box}.dispatchEvent(new Event('input'))`);
-    await type('Original note');
+    const rewrite = async ask => {
+      const { card } = await act('read_card', { project: 'web', key: 'two' });
+      await act('write_card', { project: 'web', key: 'two', base: card.write_base, ask });
+    };
+    await type('First draft');
     await evalJs(`const send = fetch;
       window.fetch = async (url, init) => {
         const r = await send(url, init);
         if (url === '/owner/reply' && r.status === 409) await new Promise(resolve => window.release = resolve);
+        if (url.startsWith('/owner/state') && window.released) window.checked = true;
         return r;
       };
       el('.batch-row').click(); el('#batch-all').click()`);
-    const { card } = await act('read_card', { project: 'web', key: 'two' });
-    await act('write_card', { project: 'web', key: 'two', base: card.write_base, ask: 'Revised question?' });
+    await rewrite('Second question?');
     await evalJs("el('#batch-send').click()");
     await until('window.release');
-    if (occupied) {
-      await evalJs('poll()');
-      await until(`el('[data-card="web/two"] .ask-text').textContent === 'Revised question?'`);
-      await type('Newer note');
-      await evalJs(`${box}.focus()`);
-    }
-    await evalJs('release()');
-    await until(`el('[data-card="web/two"] .ask-text').textContent === 'Revised question?'`);
-    await until(`${note}?.textContent.includes(${JSON.stringify(STRINGS.en.questionSuperseded)})`);
-    assert.equal(await evalJs(`${box}.value`), occupied ? 'Newer note' : 'Original note');
-    if (occupied) assert.match(await evalJs(`${note}.textContent`), /Original note/);
+    await evalJs('poll()');
+    await type('Second draft');
+    await rewrite('Third question?');
+    if (refreshFirst) await evalJs('poll()');
+    await evalJs('window.released = true; release()');
+    await until(`window.checked && el('[data-card="web/two"] .ask-text').textContent === 'Third question?'`);
+    assert.equal(await evalJs(`${box}.value`), '');
+    for (const draft of ['First draft', 'Second draft']) assert.ok((await evalJs(`${note}.textContent`)).includes(draft));
+    await evalJs(`${box}.form.requestSubmit()`);
     assert.equal((await states()).two, 'you');
+    await clean();
   });
 }
+
+test('earlier text stays copyable across refresh and rewrite until dismissed or answered', { skip }, async t => {
+  const { b, act, ask } = await board(t);
+  await ask('web', 'one', 'Yes', ['Yes', 'No']);
+  const { evalJs, until, clean } = await openBoardPage(t, b);
+  const rewrite = async ask => {
+    const { card } = await act('read_card', { project: 'web', key: 'one' });
+    await act('write_card', { project: 'web', key: 'one', base: card.write_base, ask });
+    await evalJs('poll()');
+  };
+  const type = () => evalJs(`el('.reply-form textarea').value = 'Old words';
+    el('.reply-form textarea').dispatchEvent(new Event('input'))`);
+  const note = "el('.reply-status')";
+  await type();
+  await rewrite('New question?');
+  await evalJs('poll()');
+  await rewrite('Another question?');
+  assert.equal(await evalJs("el('.reply-form textarea').value"), '');
+  assert.match(await evalJs(`${note}.textContent`), /Old words/);
+  await evalJs(`${note}.querySelector('button').click()`);
+  await evalJs('poll()');
+  assert.doesNotMatch(await evalJs(`${note}.textContent`), /Old words/);
+  await type();
+  await rewrite('Last question?');
+  assert.match(await evalJs(`${note}.textContent`), /Old words/);
+  await evalJs("el('.opt-first').click()");
+  await until("el('.ds-toast-stack__action')");
+  assert.equal(await evalJs("JSON.stringify(sessionStorage).includes('Old words')"), false);
+  await clean();
+});
 
 test('batch number contract records only four unsigned 32-bit values without rejecting the reply', async t => {
   const { act, owner } = await board(t);

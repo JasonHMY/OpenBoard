@@ -622,40 +622,11 @@ function pruneSyncedReplies(serverData, completedLoadSeq = loadSeq) {
   }
 }
 
-function moveReplyDraft(qKey, next, note) {
-  const draft = ui.drafts.get(qKey);
-  if (draft) {
-    if (ui.drafts.has(next)) note += '\n' + fill('earlierDraft', { text: draft });
-    else ui.drafts.set(next, draft);
-    ui.drafts.delete(qKey);
-    persistDrafts();
-  }
-  replyNotes.set(next, note);
-  replyNotes.delete(qKey);
-}
-
-function resolveSupersededOpenQuestion(oldQKey, cardKeyId) {
-  const data = ui.data;
-  if (!data) return null;
-  const openIds = new Set((data.questions ?? []).map((q) => qIdStr(q)));
-  const answeredById = new Map((data.answered ?? []).map((a) => [qIdStr(a), a]));
-  let cur = String(oldQKey);
-  const visited = new Set([cur]);
-  for (let hops = 0; hops < 10; hops += 1) {
-    const next = answeredById.get(cur)?.superseded_by_str;
-    if (!next || visited.has(String(next))) break;
-    cur = String(next);
-    visited.add(cur);
-    if (openIds.has(cur)) return cur;
-  }
-  if (cardKeyId) {
-    const match = (data.questions ?? []).find(
-      (q) => q.source === 'card_you' && q.project && q.key && `${q.project}/${q.key}` === cardKeyId,
-    );
-    if (match) return qIdStr(match);
-  }
-  return null;
-}
+// Only the exact question and version being edited may put text into the answer field.
+const replyTopic = q => q.source === 'card_you' ? cardId(q) : qIdStr(q);
+const draftKey = q => `${replyTopic(q)}:${qIdStr(q)}:${q.question_version}`;
+const earlierDrafts = q => [...ui.drafts.keys()].filter(key =>
+  key.startsWith(replyTopic(q) + ':') && key !== draftKey(q));
 
 function clearPendingReplyByIds({ replyIdStr = null, questionIdStr = null } = {}) {
   for (const [qKey, entry] of [...pendingReplies.entries()]) {
@@ -685,7 +656,7 @@ async function undoReplies(entries) {
     entry.suppressedDismiss = true;
     pendingReplies.delete(entry.qKey);
     optimisticUndos.set(entry.qKey, entry);
-    if (entry.draftBackup) ui.drafts.set(entry.qKey, entry.draftBackup);
+    if (entry.draftBackup) ui.drafts.set(entry.draftKey + ':undo', entry.draftBackup);
   }
   persistDrafts();
   render({ animateFlip: true });
@@ -714,7 +685,7 @@ async function undoReplies(entries) {
       pendingReplies.set(qKey, entry);
       sayReplied([entry], t('undoRetry'), UNDO_WINDOW_MS);
     }
-    if (expired(r) && draftBackup && ui.drafts.get(qKey) === draftBackup) ui.drafts.delete(qKey);
+    if (expired(r) && draftBackup && ui.drafts.get(entry.draftKey + ':undo') === draftBackup) ui.drafts.delete(entry.draftKey + ':undo');
   });
   persistDrafts();
   const bad = answers.filter((r) => r?.status !== 200);
@@ -875,7 +846,9 @@ function newReply({ questionSnapshot, payload, answerPreview, group = null, undo
     questionSnapshot,
     payload: { question_id: qKey, question_version: questionSnapshot.question_version, ...payload, undo_window_ms: undoMs },
     answerPreview,
-    draftBackup: ui.drafts.get(qKey) ?? (typeof payload.text === 'string' ? payload.text : ''),
+    draftKey: draftKey(questionSnapshot),
+    earlier: earlierDrafts(questionSnapshot),
+    draftBackup: ui.drafts.get(draftKey(questionSnapshot)) ?? (typeof payload.text === 'string' ? payload.text : ''),
     replyIdStr: null,
     holdUntil: null,
     committedLoadSeq: null,
@@ -885,13 +858,17 @@ function newReply({ questionSnapshot, payload, answerPreview, group = null, undo
     toastId: 0,
     sendPromise: null,
   };
-  replyNotes.delete(qKey);
+  if (entry.draftBackup && !ui.drafts.has(entry.draftKey)) {
+    ui.drafts.set(entry.draftKey, entry.draftBackup);
+    persistDrafts();
+  }
   pendingReplies.set(qKey, entry);
   return entry;
 }
 
 function replySaved(entry, data) {
-  ui.drafts.delete(entry.qKey);
+  for (const key of [entry.draftKey, ...entry.earlier]) ui.drafts.delete(key);
+  replyNotes.delete(replyTopic(entry.questionSnapshot));
   persistDrafts();
   entry.replyIdStr = String(data.reply_id_str ?? data.reply_id);
   entry.holdUntil = data.hold_until ?? null;
@@ -914,8 +891,6 @@ async function queueReplyWithUndo({ q, payload, answerPreview, buttonEl, cardEl 
   }
 
   const entry = newReply({ questionSnapshot: q, payload, answerPreview });
-  const { draftBackup } = entry;
-
   const restoreDraftOnFailure = () => {
     pendingReplies.delete(qKey);
     // A failed send must not leave a reused question row locked or marked as sent.
@@ -923,10 +898,6 @@ async function queueReplyWithUndo({ q, payload, answerPreview, buttonEl, cardEl 
       cardEl.querySelectorAll('.decision-box button, .decision-box textarea').forEach(el => { el.disabled = false; });
       buttonEl?.classList.remove('is-confirmed');
       if (buttonEl && payload.option) buttonEl.textContent = payload.option;
-    }
-    if (draftBackup) {
-      ui.drafts.set(qKey, draftBackup);
-      persistDrafts();
     }
   };
 
@@ -957,13 +928,6 @@ async function queueReplyWithUndo({ q, payload, answerPreview, buttonEl, cardEl 
         if (r.status === 409 && r.data?.error === 'question_superseded') {
           showStatusError(t('questionSuperseded'));
           await load({ preservePages: true, forceRender: true });
-          if (reqEpoch === sessionEpoch && draftBackup) {
-            const nextQKey = resolveSupersededOpenQuestion(qKey, entry.cardId);
-            if (nextQKey && nextQKey !== qKey) {
-              moveReplyDraft(qKey, nextQKey, t('questionSuperseded'));
-              render({ animateFlip: false });
-            }
-          }
         } else if (r.status === 409 && r.data?.error === 'agent_revoked') {
           showStatusError(t('agentRevokedReply'));
           await load({ preservePages: true, forceRender: true });
@@ -1117,7 +1081,7 @@ async function answerTogether(rows) {
       } else {
         bad.push(entry);
         pendingReplies.delete(entry.qKey);
-        replyNotes.set(entry.qKey, whyNotSent(r));
+        replyNotes.set(replyTopic(entry.questionSnapshot), whyNotSent(r));
         if (entry.cardId) ui.collapsedYou.delete(entry.cardId);
       }
       frame ??= requestAnimationFrame(announce);
@@ -1141,7 +1105,7 @@ async function answerTogether(rows) {
         pendingReplies.delete(entry.qKey);
         const open = !unread.has('board') && ui.data.questions.some(q => qIdStr(q) === entry.qKey);
         (open ? bad : uncertain).push(entry);
-        replyNotes.set(entry.qKey, t(open ? 'batchNotSent' : 'checkBatch'));
+        replyNotes.set(replyTopic(entry.questionSnapshot), t(open ? 'batchNotSent' : 'checkBatch'));
       }
     }
     frame ??= requestAnimationFrame(announce);
@@ -1151,16 +1115,6 @@ async function answerTogether(rows) {
     announce();
   }
   if (!verify) await load({ preservePages: true, forceRender: Boolean(bad.length) });
-  if (reqEpoch !== sessionEpoch) return;
-  // A question the agent rewrote meanwhile is another one now: what is said about it moves along.
-  let moved = false;
-  for (const { qKey, cardId: id } of bad) {
-    const next = resolveSupersededOpenQuestion(qKey, id);
-    if (!next || next === qKey || !replyNotes.has(qKey)) continue;
-    moveReplyDraft(qKey, next, replyNotes.get(qKey));
-    moved = true;
-  }
-  if (moved) render();
 }
 
 wireModalDialog($('batch-dialog'));
@@ -1338,10 +1292,6 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   loggingOut = false;
   loadSeq += 1;
   for (const entry of pendingReplies.values()) {
-    if (preserveUncommittedDrafts && entry.state === 'sending') {
-      const recoverable = entry.draftBackup || (typeof entry.payload?.text === 'string' ? entry.payload.text : '');
-      if (recoverable) ui.drafts.set(entry.qKey, recoverable);
-    }
     entry.suppressedDismiss = true;
     entry.state = 'aborted';
   }
@@ -1454,20 +1404,23 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
   ui.openTasks = allTasks;
   keepOpenedCards(data, asked);
   notifyNewAttention(ui.data, data);
+  // Drafts from older pages have no version. Offer them only for copying.
+  if (!ui.data && ui.drafts.size) {
+    for (const q of [...data.questions, ...(data.answered ?? [])]) {
+      const id = qIdStr(q);
+      if (!ui.drafts.has(id)) continue;
+      ui.drafts.set(`${replyTopic(q)}:${id}:legacy`, ui.drafts.get(id));
+      ui.drafts.delete(id);
+    }
+    persistDrafts();
+  }
   ui.data = data;
   pruneSyncedReplies(data, seq);
   pruneTodoPresses(seq);
   for (const item of data.todos?.items ?? []) {
     if (item.cid && todoAdds.get(item.cid)?.project === item.project) todoAdds.delete(item.cid);
   }
-  if ($('batch-dialog').open) {
-    for (const { q } of batch) {
-      const key = qIdStr(q);
-      const next = ui.drafts.has(key) && resolveSupersededOpenQuestion(key);
-      if (next) moveReplyDraft(key, next, t('questionSuperseded'));
-    }
-    openBatch();
-  }
+  if ($('batch-dialog').open) openBatch();
 
   const visibleProjects = data.projects.filter((p) => !p.hidden);
   if (ui.project !== ALL_PROJECT && !visibleProjects.some((p) => p.name === ui.project)) {
@@ -2168,21 +2121,32 @@ function renderDecisionBox(c, q, cardEl) {
 
   if (!qKey) return box;
 
-  const note = replyNotes.get(qKey);
+  const key = draftKey(q);
+  const earlier = earlierDrafts(q);
+  const note = earlier.length ? t('questionSuperseded') : replyNotes.get(replyTopic(q));
   const statusEl = h('span', { class: note ? 'reply-status bad' : 'reply-status', role: 'status', text: note });
+  if (earlier.length) {
+    for (const id of earlier) statusEl.append('\n' + fill('earlierDraft', { text: ui.drafts.get(id) }));
+    statusEl.append(h('button', { type: 'button', class: 'ghost-btn', text: t('close'), onclick: () => {
+      for (const id of earlier) ui.drafts.delete(id);
+      replyNotes.delete(replyTopic(q));
+      persistDrafts();
+      render();
+    } }));
+  }
   const textarea = h('textarea', {
     placeholder: t('replyPlaceholder'),
     maxlength: 4000,
     rows: 1,
     'data-qkey': qKey,
     oninput: (ev) => {
-      if (ev.target.value) ui.drafts.set(qKey, ev.target.value);
-      else ui.drafts.delete(qKey);
+      if (ev.target.value) ui.drafts.set(key, ev.target.value);
+      else ui.drafts.delete(key);
       persistDrafts();
     },
     onblur: () => { if (ui.dirtyWhileTyping) load(); },
   });
-  textarea.value = ui.drafts.get(qKey) ?? '';
+  textarea.value = ui.drafts.get(key) ?? '';
   const previous = cardEl?.querySelector('textarea[data-qkey]');
   if (previous?.dataset.qkey === qKey && previous.value === textarea.value) {
     textarea.setSelectionRange(previous.selectionStart, previous.selectionEnd, previous.selectionDirection);
@@ -2390,6 +2354,15 @@ async function ownerWrite(target, controls, path, payload) {
     if (epoch !== sessionEpoch) return;
     if (status === 401) { handleUnauthorized(epoch); return; }
     if (status === 200 && data?.ok) {
+      // Snoozing here changes only the due time of this exact question.
+      if (path === '/owner/card/snooze' && data.card?.state === 'you') {
+        const q = ui.data.questions.find(q => q.source === 'card_you' && cardId(q) === target);
+        if (q?.question_version === String(payload.version) && ui.drafts.has(draftKey(q))) {
+          ui.drafts.set(draftKey({ ...q, question_version: data.card.version }), ui.drafts.get(draftKey(q)));
+          ui.drafts.delete(draftKey(q));
+          persistDrafts();
+        }
+      }
       if (path === '/owner/agents/revoke') {
         const agent = ui.data.agents.find(a => a.id === payload.id);
         if (agent) agent.revoked_at = data.agent.revoked_at;
@@ -2459,16 +2432,7 @@ function populateCardBody(entry, c, { isYou, q }) {
     && active.getAttribute('data-qkey') === qIdStr(q)
     && entry.questionId === qIdStr(q) && entry.questionVersion === q.question_version,
   );
-  if (activeIsSameReply) {
-    const note = replyNotes.get(entry.questionId);
-    if (note) {
-      const status = active.form.querySelector('.reply-status');
-      status.textContent = note;
-      status.classList.add('bad');
-      if (!active.value) active.value = ui.drafts.get(entry.questionId) ?? '';
-    }
-    return;
-  }
+  if (activeIsSameReply) return;
 
   const nodes = [];
   const holder = holderOf(c);
@@ -3766,7 +3730,7 @@ function questionsView() {
     root: h('div', {}, open.panel, tasks.panel, answered.panel),
     update(d) {
       open.update(d.questions, q => renderStandaloneQuestionCard(q, true), d.questions.length,
-        q => [agentName(q.agent_id), projectLabel(q.project), ui.drafts.get(qIdStr(q)), replyNotes.get(qIdStr(q))]);
+        q => [agentName(q.agent_id), projectLabel(q.project), ui.drafts.get(draftKey(q)), earlierDrafts(q), replyNotes.get(replyTopic(q))]);
       tasks.update(ui.openTasks, openTaskRow, d.open_tasks_total ?? ui.openTasks.length, task => [
         projectLabel(task.project), agentName(task.agent_id),
         eligibleAgentsForProject(task.project).map(a => [a.id, a.label]),

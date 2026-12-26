@@ -1,1 +1,1 @@
-- Fixed: Check interrupted batch answers and undos, exclude other tabs and keep drafts when a question is rewritten.
+- Fixed: Keep earlier answers available to copy in a dismissible notice without prefilling a revised question.
