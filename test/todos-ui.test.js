@@ -532,6 +532,6 @@ for (const act of ['park', 'back']) {
     await until('window.checked');
     assert.deepEqual(await evalJs('writes'), [200, 409]);
     assert.equal((await owner('GET', '/owner/state')).data.todos.items.some(i => i.id === saved.id), act === 'park');
-    assert.match(await evalJs("el('#async-pill').textContent"), /changed.*choose again/i);
+    await until("/changed.*choose again/i.test(el('#async-pill').textContent)");
   });
 }
