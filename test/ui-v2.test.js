@@ -557,16 +557,20 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       const outer = card.querySelector('.card-body-outer');
       const sizer = card.querySelector('[data-ds-auto-height-content]');
       const initialInert = outer.inert;
-      card.querySelector('.card-top').click();
-      await new Promise((r) => setTimeout(r, 600));
+      const toggle = async () => {
+        card.querySelector('.card-top').click();
+        // The resize observer starts the height animation after layout.
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        await Promise.allSettled(outer.getAnimations().map(a => a.finished));
+      };
+      await toggle();
       const openState = {
         isOpen: card.classList.contains('open'),
         inertAfterOpen: outer.inert,
         settledHeight: outer.style.height,
         hasSizer: Boolean(sizer),
       };
-      card.querySelector('.card-top').click();
-      await new Promise((r) => setTimeout(r, 600));
+      await toggle();
       const closedState = {
         isOpen: card.classList.contains('open'),
         inertAfterClose: outer.inert,
