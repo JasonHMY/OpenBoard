@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { tx } from '../src/db.js';
-import { findChrome, openCdp } from './chrome.js';
+import { findChrome, openCdp, ownPoll } from './chrome.js';
 import { startBoard, tempDir } from './helpers.js';
 
 const HISTORY = [
@@ -133,7 +133,7 @@ test('long cards open on their newest entry, replies are confirmed plainly, and 
     window.el = (s) => document.querySelector(s);
     const interval = window.setInterval;
     window.setInterval = (fn, ms, ...args) => {
-      if (ms === 10000) { window.poll = fn; return 0; }
+      if (ms === 10000) { window.poll = ${ownPoll}(fn); return 0; }
       return interval(fn, ms, ...args);
     };` });
   const ready = async (condition) => {

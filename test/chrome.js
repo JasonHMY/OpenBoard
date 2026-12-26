@@ -102,6 +102,16 @@ export async function openCdp(chromeBin, userDataDir, extra = []) {
 }
 
 // The owner's page of a test board, signed in, or its demo. Waits for the first section.
+// The page skips a ten-second refresh while a board read is under way, such as the one a field starts on blur.
+// Wrap that refresh for a test that needs its own read: wait for the other one, then run it.
+export const ownPoll = `((refresh) => async () => {
+  for (let i = 0; i < 100; i += 1) {
+    const run = refresh();
+    if (run) return run;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+})`;
+
 export async function openBoardPage(t, b, { width = 1280, height = 900, mobile = false, demo = false, before = '' } = {}) {
   const { tempDir } = await import('./helpers.js');
   const cdp = await openCdp(findChrome(), tempDir('page-chrome'));

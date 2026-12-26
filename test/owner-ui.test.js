@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { findChrome, openCdp } from './chrome.js';
+import { findChrome, openCdp, ownPoll } from './chrome.js';
 import { startBoard, tempDir } from './helpers.js';
 
 test('owner controls, attention changes and invite lifetime in isolated Chrome', { timeout: 45000 }, async t => {
@@ -36,7 +36,7 @@ test('owner controls, attention changes and invite lifetime in isolated Chrome',
     } } });
     const interval = window.setInterval;
     window.setInterval = (fn, ms, ...args) => {
-      if (ms === 10000) { window.poll = fn; return 0; }
+      if (ms === 10000) { window.poll = ${ownPoll}(fn); return 0; }
       return interval(fn, ms, ...args);
     };
     const realFetch = window.fetch;
