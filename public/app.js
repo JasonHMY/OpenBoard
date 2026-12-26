@@ -975,8 +975,8 @@ const replyNotes = new Map(); // question -> why its answer did not go through
 // Leave explanations and ambiguous matches for the individual card. Send the option as written.
 function suggestedOption({ suggest, options }) {
   // Only the suggestion may decorate an option. Signs, units and filename prefixes are meaningful.
-  const unmark = (text) => text.trim().replace(/[!\uFF01\u3002]$/u, '')
-    .replace(/^(?:"(.+)"|\u201C(.+)\u201D|\u300C(.+)\u300D)$/u, '$1$2$3').trim();
+  const unmark = (text) => text.trim().replace(/(?:[!\uFF01\u3002]|(?<=\p{L})\.)$/u, '')
+    .replace(/^(?:"(.+)"|'(.+)'|\u201C(.+)\u201D|\u2018(.+)\u2019|\u300C(.+)\u300D)$/u, '$1$2$3$4$5').trim();
   const said = unmark(suggest ?? '');
   if (!said) return null;
   const matches = (options ?? []).filter((option) => unmark(option) === said);

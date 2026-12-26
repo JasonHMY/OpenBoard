@@ -339,3 +339,22 @@ test('two independent questions about one card have distinct Undo labels', { ski
   assert.deepEqual((await owner('GET', '/owner/state')).data.questions.map(q => q.body), [prompts[0]]);
   await clean();
 });
+
+test('an English full stop or single quotes decorate a recommendation without changing numeric options', { skip }, async (t) => {
+  const { b, ask, states } = await board(t);
+  await ask('web', 'period', 'Ship it.', ['Ship it', 'Wait']);
+  await ask('web', 'quotes', "'Yes'", ['Yes', 'No']);
+  await ask('web', 'decimal', '.50', ['50', '100']);
+  await ask('web', 'number', '10.', ['10', '20']);
+  await ask('web', 'percent', '10%', ['10', '20']);
+  await ask('web', 'negative', '-10', ['10', '20']);
+  const { evalJs, until, clean } = await openBoardPage(t, b);
+  await evalJs("el('.batch-row').click()");
+  assert.deepEqual(await evalJs(`${rows}.map(row => row[2]).sort()`), ["'Yes'", 'Ship it.']);
+  await evalJs("el('#batch-all').click(); el('#batch-send').click()");
+  await until(`${toasts}.includes('2 answered as suggested')`);
+  const saved = await states();
+  assert.equal(saved.period, 'waiting Ship it');
+  assert.equal(saved.quotes, 'waiting Yes');
+  await clean();
+});
