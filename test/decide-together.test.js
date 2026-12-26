@@ -511,6 +511,32 @@ for (const action of ['answer', 'undo']) {
   });
 }
 
+test('a batch check judges the board now on the page, not the one read before a slow audit', { skip }, async t => {
+  const { b, ask, owner } = await board(t);
+  for (const key of ['one', 'two']) await ask('web', key, 'Yes', ['Yes', 'No']);
+  const { evalJs, until, press, clean } = await openBoardPage(t, b);
+  await evalJs(`const send = fetch;
+    let lost, reads = 0;
+    window.fetch = async (url, init) => {
+      const r = await send(url, init);
+      if (!lost && url === '/owner/reply') { lost = JSON.parse(init.body).question_id; throw new TypeError('lost'); }
+      if (url.startsWith('/owner/audit')) await new Promise(resolve => window.audit = resolve);
+      if (url.startsWith('/owner/state')) setTimeout(() => reads++, 100);
+      return r;
+    };
+    el('.batch-row').click(); el('#batch-all').click(); el('#batch-send').click()`);
+  await until('window.audit && reads === 1');
+  const lost = await evalJs('lost');
+  const { reply_id_str } = (await owner('GET', '/owner/state')).data.answered.find(q => q.id_str === lost);
+  assert.equal((await owner('POST', '/owner/reply/undo', { reply_id: reply_id_str })).status, 200);
+  await press('r', 'KeyR', 82);
+  await until('reads === 2');
+  await evalJs('audit()');
+  await until("all('.decision-box .opt-first:enabled').length === 1");
+  assert.equal((await owner('GET', '/owner/state')).data.questions.length, 1);
+  await clean();
+});
+
 for (const source of ['reply', 'peer']) {
   test(`signing out clears both drafts when expiry comes from a ${source}`, { skip }, async t => {
     const { b, ask } = await board(t);

@@ -1104,8 +1104,9 @@ async function answerTogether(rows) {
   const verify = uncertain.length > 0;
   if (verify) {
     // Identical answers from a different tab must never join this Undo.
-    const [audit, board] = await Promise.all([api('/owner/audit?limit=500'), readForBatch()]);
+    const [audit, read] = await Promise.all([api('/owner/audit?limit=500'), readForBatch()]);
     if (reqEpoch !== sessionEpoch) return;
+    const board = read && ui.data; // another read may have landed while the audit was on its way
     for (const entry of uncertain.splice(0)) {
       if (pendingReplies.get(entry.qKey) !== entry) continue;
       const answer = board?.answered.find(q => qIdStr(q) === entry.qKey);
