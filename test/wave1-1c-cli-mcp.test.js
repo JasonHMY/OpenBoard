@@ -399,7 +399,7 @@ for (const mode of ['offline', 'invalid', 'leave', 'local', 'missing']) {
         '--agents', name === 'shared' ? 'guest,helper' : 'guest');
       assert.equal(saved.code, 0);
     }
-    saveRelayService(home, { bound_agents: ['guest'] });
+    saveRelayService(home, { board_url: env.BOARD_PUBLIC_URL, bound_agents: ['guest'] });
     fs.writeFileSync(relayStatePath(home), JSON.stringify({ version: 1, items: { one: { agent_id: 'guest', board_instance_id: 'first' } } }), { mode: 0o600 });
     const files = [relayTargetsPath(home), relayServicePath(home), relayStatePath(home)];
     const snapshot = () => files.map(file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null);
@@ -427,12 +427,8 @@ for (const mode of ['offline', 'invalid', 'leave', 'local', 'missing']) {
       else assert.equal(joined.code, 0);
     }
     const cleanup = mode === 'leave' ? await run('leave', '--as', 'guest') : await run('agent', 'remove', 'guest', '--local');
-    // The service name follows the confirmed local installation. Old targets and
-    // another board's delivery history are separate and must survive byte for byte.
-    const [targets, service, state] = snapshot();
-    assert.equal(targets, before[0]);
-    assert.equal(state, before[2]);
-    assert.equal(service, mode === 'leave' || mode === 'local' ? null : before[1]);
+    assert.deepEqual(snapshot(), before);
+    if (mode === 'leave' || mode === 'local') assert.equal(cleanup.code, 0);
     assert.equal(fs.existsSync(manifestPath(home, 'guest')), false);
     if (mode === 'offline') {
       assert.equal(cleanup.code, 0);
