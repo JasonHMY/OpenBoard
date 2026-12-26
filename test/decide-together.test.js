@@ -613,6 +613,47 @@ test('earlier text stays copyable across refresh and rewrite until dismissed or 
   await clean();
 });
 
+test('the next question on a card does not show what was written for the last one', { skip }, async t => {
+  const { b, act, ask, owner } = await board(t);
+  await ask('web', 'one', 'Yes', ['Yes', 'No']);
+  const { evalJs, until, clean } = await openBoardPage(t, b);
+  await evalJs(`el('.reply-form textarea').value = 'Room A only';
+    el('.reply-form textarea').dispatchEvent(new Event('input'))`);
+  const [q] = (await owner('GET', '/owner/state')).data.questions;
+  assert.equal((await owner('POST', '/owner/reply', { question_id: q.id_str, text: 'Room B' })).status, 200);
+  await evalJs('poll()');
+  await until("!el('.reply-form')");
+  const { card } = await act('read_card', { project: 'web', key: 'one' });
+  await act('write_card', { project: 'web', key: 'one', base: card.write_base, state: 'you', ask: 'What is the budget?' });
+  await evalJs('poll()');
+  await until("el('.ask-text')?.textContent === 'What is the budget?'");
+  assert.equal(await evalJs("el('.reply-form textarea').value"), '');
+  assert.equal(await evalJs("el('.reply-status').textContent"), '');
+  await clean();
+});
+
+test('signing out in another tab clears drafts in a tab that is already signed out', { skip }, async t => {
+  const { b, ask } = await board(t);
+  await ask('web', 'one', 'Yes', ['Yes', 'No']);
+  const { evalJs, until, clean } = await openBoardPage(t, b);
+  await evalJs(`el('.reply-form textarea').value = 'Old words';
+    el('.reply-form textarea').dispatchEvent(new Event('input'));
+    window.peer = newValue => {
+      const key = 'wb-session', oldValue = localStorage.getItem(key);
+      if (newValue === null) localStorage.removeItem(key); else localStorage.setItem(key, newValue);
+      dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue, storageArea: localStorage }));
+    };
+    peer('')`);
+  await until("el('.sign-in-box')");
+  const kept = "JSON.stringify(sessionStorage).includes('Old words')";
+  assert.equal(await evalJs(kept), true);
+  await evalJs("peer('another session')");
+  assert.equal(await evalJs(kept), true);
+  await evalJs('peer(null)');
+  assert.equal(await evalJs(kept), false);
+  await clean();
+});
+
 test('batch number contract records only four unsigned 32-bit values without rejecting the reply', async t => {
   const { act, owner } = await board(t);
   for (const n of ['4294967295', '4294967296']) {

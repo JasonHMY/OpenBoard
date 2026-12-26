@@ -623,10 +623,23 @@ function pruneSyncedReplies(serverData, completedLoadSeq = loadSeq) {
 }
 
 // Only the exact question and version being edited may put text into the answer field.
-const replyTopic = q => q.source === 'card_you' ? cardId(q) : qIdStr(q);
-const draftKey = q => `${replyTopic(q)}:${qIdStr(q)}:${q.question_version}`;
-const earlierDrafts = q => [...ui.drafts.keys()].filter(key =>
-  key.startsWith(replyTopic(q) + ':') && key !== draftKey(q));
+const draftKey = q => `${qIdStr(q)}:${q.question_version}`;
+// The question and the ones it was rewritten from. The next question on a card is another matter.
+const wordingsOf = q => {
+  const ids = [qIdStr(q)];
+  for (const id of ids) {
+    for (const a of ui.data?.answered ?? []) {
+      if (a.superseded_by_str === id && !ids.includes(qIdStr(a))) ids.push(qIdStr(a));
+    }
+  }
+  return ids;
+};
+const earlierDrafts = q => {
+  const ids = wordingsOf(q);
+  return [...ui.drafts.keys()].filter(key => key !== draftKey(q) && ids.includes(key.split(':')[0]));
+};
+const replyNote = q => wordingsOf(q).map(id => replyNotes.get(id)).find(Boolean);
+const dropReplyNote = q => wordingsOf(q).forEach(id => replyNotes.delete(id));
 
 function clearPendingReplyByIds({ replyIdStr = null, questionIdStr = null } = {}) {
   for (const [qKey, entry] of [...pendingReplies.entries()]) {
@@ -868,7 +881,7 @@ function newReply({ questionSnapshot, payload, answerPreview, group = null, undo
 
 function replySaved(entry, data) {
   for (const key of [entry.draftKey, ...entry.earlier]) ui.drafts.delete(key);
-  replyNotes.delete(replyTopic(entry.questionSnapshot));
+  dropReplyNote(entry.questionSnapshot);
   persistDrafts();
   entry.replyIdStr = String(data.reply_id_str ?? data.reply_id);
   entry.holdUntil = data.hold_until ?? null;
@@ -1081,7 +1094,7 @@ async function answerTogether(rows) {
       } else {
         bad.push(entry);
         pendingReplies.delete(entry.qKey);
-        replyNotes.set(replyTopic(entry.questionSnapshot), whyNotSent(r));
+        replyNotes.set(entry.qKey, whyNotSent(r));
         if (entry.cardId) ui.collapsedYou.delete(entry.cardId);
       }
       frame ??= requestAnimationFrame(announce);
@@ -1105,7 +1118,7 @@ async function answerTogether(rows) {
         pendingReplies.delete(entry.qKey);
         const open = !unread.has('board') && ui.data.questions.some(q => qIdStr(q) === entry.qKey);
         (open ? bad : uncertain).push(entry);
-        replyNotes.set(replyTopic(entry.questionSnapshot), t(open ? 'batchNotSent' : 'checkBatch'));
+        replyNotes.set(entry.qKey, t(open ? 'batchNotSent' : 'checkBatch'));
       }
     }
     frame ??= requestAnimationFrame(announce);
@@ -1404,16 +1417,6 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
   ui.openTasks = allTasks;
   keepOpenedCards(data, asked);
   notifyNewAttention(ui.data, data);
-  // Drafts from older pages have no version. Offer them only for copying.
-  if (!ui.data && ui.drafts.size) {
-    for (const q of [...data.questions, ...(data.answered ?? [])]) {
-      const id = qIdStr(q);
-      if (!ui.drafts.has(id)) continue;
-      ui.drafts.set(`${replyTopic(q)}:${id}:legacy`, ui.drafts.get(id));
-      ui.drafts.delete(id);
-    }
-    persistDrafts();
-  }
   ui.data = data;
   pruneSyncedReplies(data, seq);
   pruneTodoPresses(seq);
@@ -2123,13 +2126,13 @@ function renderDecisionBox(c, q, cardEl) {
 
   const key = draftKey(q);
   const earlier = earlierDrafts(q);
-  const note = earlier.length ? t('questionSuperseded') : replyNotes.get(replyTopic(q));
+  const note = earlier.length ? t('questionSuperseded') : replyNote(q);
   const statusEl = h('span', { class: note ? 'reply-status bad' : 'reply-status', role: 'status', text: note });
   if (earlier.length) {
     for (const id of earlier) statusEl.append('\n' + fill('earlierDraft', { text: ui.drafts.get(id) }));
     statusEl.append(h('button', { type: 'button', class: 'ghost-btn', text: t('close'), onclick: () => {
       for (const id of earlier) ui.drafts.delete(id);
-      replyNotes.delete(replyTopic(q));
+      dropReplyNote(q);
       persistDrafts();
       render();
     } }));
@@ -3730,7 +3733,7 @@ function questionsView() {
     root: h('div', {}, open.panel, tasks.panel, answered.panel),
     update(d) {
       open.update(d.questions, q => renderStandaloneQuestionCard(q, true), d.questions.length,
-        q => [agentName(q.agent_id), projectLabel(q.project), ui.drafts.get(draftKey(q)), earlierDrafts(q), replyNotes.get(replyTopic(q))]);
+        q => [agentName(q.agent_id), projectLabel(q.project), ui.drafts.get(draftKey(q)), earlierDrafts(q), replyNote(q)]);
       tasks.update(ui.openTasks, openTaskRow, d.open_tasks_total ?? ui.openTasks.length, task => [
         projectLabel(task.project), agentName(task.agent_id),
         eligibleAgentsForProject(task.project).map(a => [a.id, a.label]),
@@ -4916,7 +4919,11 @@ if (!IS_DEMO) {
     if (event.key === null || event.key === 'wb-session') {
       const peerExpired = event.key === 'wb-session' && event.newValue === '' && event.oldValue === session;
       const signedOut = !peerExpired && !event.newValue;
-      if (signedOut) discardRecoveredTask();
+      if (signedOut) {
+        discardRecoveredTask();
+        ui.drafts.clear();
+        persistDrafts();
+      }
       if (!peerExpired && event.newValue !== '') discardRecoveredTodos();
       if (!session || event.newValue === session) return;
       // Recheck storage on expiry: a newer sign-in or logout may already have followed it.
