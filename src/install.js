@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { redact } from './secrets.js';
-import { acquireRelayLock, loadRelayState, loadRelayTargets, relayLockPath, relayStatePath, relayTargetsPath, saveRelayState } from './relay.js';
+import { acquireRelayLock, loadRelayState, loadRelayTargets, normalizeBoardUrl, relayLockPath, relayServes, relayStatePath, relayTargetsPath, saveRelayState } from './relay.js';
 
 // The machine-side half of adding and removing an agent: the local manifest, the entry marker block,
 // the token file, undo in reverse, and the residue scan used by `board doctor <id>`.
@@ -829,6 +829,7 @@ export function readRelayService(home) {
 export function saveRelayService(home, meta) {
   const normalized = {
     version: 1,
+    board_url: normalizeBoardUrl(meta.board_url) ?? undefined,
     service_type: meta.service_type || 'none',
     service_path: meta.service_path ?? null,
     loaded: Boolean(meta.loaded),
@@ -1028,8 +1029,12 @@ export function cleanupSharedRelayFiles(home, { removeTargets = false } = {}) {
   return { ok: true, note: 'shared relay files removed' };
 }
 
-function undoRelayBinding(home, id) {
+function undoRelayBinding(home, manifest) {
   const svc = readRelayService(home);
+  if (!relayServes(svc, manifest)) return { ok: true };
+  const id = manifest.agent_id;
+  // Purge before the last unbind so the lock is not recreated after cleanup.
+  purgeAgentFromRelayStateIfUnlocked(home, id, manifest.board_instance_id);
   if (svc && Array.isArray(svc.bound_agents) && svc.bound_agents.includes(id)) {
     const remaining = svc.bound_agents.filter((x) => x !== id);
     if (remaining.length === 0) {
@@ -1135,10 +1140,7 @@ export function undoManifest(home, manifest, { force = false } = {}) {
   const id = manifest.agent_id;
   const steps = [];
   if (registrationConfirmed(manifest)) {
-    // Purge before the last unbind so cleanup sees an empty state and removes
-    // the lock instead of recreating it after the service files are gone.
-    purgeAgentFromRelayStateIfUnlocked(home, id, manifest.board_instance_id);
-    const relay = undoRelayBinding(home, id);
+    const relay = undoRelayBinding(home, manifest);
     if (!relay.ok) return { ok: false, steps: [{ type: 'relay_binding', ...relay }] };
   }
   for (const entry of [...manifest.entries].sort((a, b) => b.seq - a.seq)) {

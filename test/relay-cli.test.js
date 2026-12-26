@@ -7,8 +7,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { describe, test } from 'node:test';
 import { run as runProcess, startBoard } from './helpers.js';
 import { main as cli } from '../src/cli.js';
-import { defaultEntryPath, manifestPath, relayPidPath, relayServicePath, saveRelayService, tokenPath } from '../src/install.js';
-import { relayLockPath, relayStatePath, relayTargetsPath } from '../src/relay.js';
+import { defaultEntryPath, manifestPath, relayLogPath, relayPidPath, relayServicePath, saveRelayService, tokenPath } from '../src/install.js';
+import { relayLockPath, relayServes, relayStatePath, relayTargetsPath } from '../src/relay.js';
 
 const ROOT = path.resolve(new URL('..', import.meta.url).pathname);
 
@@ -171,6 +171,7 @@ describe('Batch 4B: Host relay CLI, shared service lifecycle & P1-3 fail-closed 
     r = await runCliCapture(['relay', 'status', '--json'], ctx.env);
     assert.equal(r.code, 0);
     const stUp = JSON.parse(r.stdout);
+    assert.equal(JSON.parse(fs.readFileSync(relayServicePath(ctx.home))).board_url, board.base);
     assert.equal(stUp.running, true);
     assert.equal(stUp.lock_held, true);
 
@@ -212,6 +213,7 @@ describe('Batch 4B: Host relay CLI, shared service lifecycle & P1-3 fail-closed 
     assert.equal(remA.code, 0, remA.error?.message || remA.stdout);
     const svcAfterA = JSON.parse(fs.readFileSync(relayServicePath(ctx.home), 'utf8'));
     assert.deepEqual(svcAfterA.bound_agents, ['share-b']);
+    assert.equal(svcAfterA.board_url, board.base);
     assert.equal(fs.existsSync(tokenPath(ctx.home, 'share-a')), false);
 
     // Now share-b IS the last user! Even with --force, stop failure MUST abort and preserve ALL of share-b's files + relay files!
@@ -380,6 +382,7 @@ describe('Batch 4B: Host relay CLI, shared service lifecycle & P1-3 fail-closed 
         if (pid > 1) process.kill(pid, 'SIGKILL');
       } catch {}
     });
+    assert.equal(JSON.parse(fs.readFileSync(relayServicePath(ctx.home))).board_url, boardBUrl);
     await new Promise((r) => setTimeout(r, 300));
     const rStop = await runCliCapture(['relay', 'stop'], ctx.env);
     assert.equal(rStop.code, 0, rStop.error?.message || rStop.stdout);
@@ -496,7 +499,11 @@ for (const method of ['remove', 'leave']) {
       if (method === 'leave') assert.equal((await run('agent', 'route', id, ...push)).code, 0);
       const file = manifestPath(home, id);
       const manifest = JSON.parse(fs.readFileSync(file));
+      const service = JSON.parse(fs.readFileSync(relayServicePath(home)));
+      assert.equal(service.board_url, board.base);
       if (legacy) {
+        delete service.board_url;
+        fs.writeFileSync(relayServicePath(home), JSON.stringify(service));
         manifest.entries = manifest.entries.filter((entry) => entry.type !== 'relay_binding');
         fs.writeFileSync(file, JSON.stringify(manifest));
       }
@@ -535,4 +542,93 @@ test('last confirmed binding leaves no empty relay state or recreated lock', asy
   fs.writeFileSync(relayStatePath(home), JSON.stringify({ version: 1, items: { one: { agent_id: id, board_instance_id } } }), { mode: 0o600 });
   assert.equal((await run('agent', 'remove', id)).code, 0);
   assert.deepEqual([relayStatePath(home), relayLockPath(home)].map((f) => fs.existsSync(f)), [false, false]);
+});
+
+for (const type of ['launchd', 'systemd']) {
+  for (const method of ['leave', 'remove']) {
+    for (const agents of ['worker', 'worker,helper']) {
+      test(`foreign relay survives ${method} on another board: ${type}, ${agents}`, async (t) => {
+        const board = await startBoard();
+        t.after(() => board.close());
+        const { home, env } = mkEnv(t, board);
+        const run = (...args) => runProcess(process.execPath, [path.join(ROOT, 'src/cli.js'), ...args], { env });
+        const first = 'https://first.example/site';
+        const install = await run('relay', 'install-service', '--type', type, '--no-load',
+          '--agents', agents, '--url', 'https://FIRST.example:443/site///');
+        assert.equal(install.code, 0, install.all);
+        const service = JSON.parse(fs.readFileSync(relayServicePath(home)));
+        fs.writeFileSync(relayLogPath(home), 'worker on the first board\n', { mode: 0o600 });
+        const files = [service.service_path, relayServicePath(home), relayLogPath(home)];
+        const before = files.map((file) => fs.readFileSync(file));
+        // The foreign service refuses to stop. A stray stop attempt must fail this test.
+        if (agents === 'worker') await spawnStubbornLockHolder(t, home);
+        if (method === 'leave') {
+          delete env.BOARD_URL;
+          delete env.BOARD_ADMIN_KEY;
+          env.BOARD_PUBLIC_URL = first;
+        }
+        const invite = await board.admin('POST', '/admin/invites', { minutes: 5 });
+        const joined = await run('join', '--url', board.base, '--id', 'worker', '--code', invite.data.code, '--kind', 'other');
+        assert.equal(joined.code, 0);
+        const result = method === 'leave' ? await run('leave', '--as', 'worker') : await run('agent', 'remove', 'worker');
+        for (const [i, file] of files.entries()) assert.ok(fs.readFileSync(file).equals(before[i]), path.basename(file));
+        assert.equal(service.board_url, first);
+        assert.equal(result.code, 0, result.all);
+        assert.equal(result.all.match(/relay belongs to another board/gi)?.length, 1);
+        assert.match(result.out, /doctor worker: 0 hits/);
+        assert.ok((await board.admin('GET', '/admin/agents/worker')).data.agent.revoked_at);
+      });
+    }
+  }
+}
+
+test('foreign relay membership is unchanged by push setup, routing to push or returning to pull', async (t) => {
+  const board = await startBoard();
+  t.after(() => board.close());
+  const { home, env } = mkEnv(t, board);
+  const run = (...args) => runProcess(process.execPath, [path.join(ROOT, 'src/cli.js'), ...args], { env });
+  await run('relay', 'install-service', '--type', 'pid', '--no-load', '--agents', 'worker', '--url', board.base + '/other');
+  const service = () => fs.readFileSync(relayServicePath(home), 'utf8');
+  const first = service();
+  const push = ['--channel', 'push-webhook', '--route', '{"target":"notify"}'];
+  assert.equal((await run('agent', 'add', 'worker', '--kind', 'other')).code, 0);
+  for (const args of [
+    ['agent', 'add', 'new-worker', '--kind', 'other', ...push],
+    ['agent', 'route', 'worker', '--channel', 'pull'],
+    ['agent', 'route', 'worker', ...push, '--json'],
+  ]) {
+    const result = await run(...args);
+    assert.equal(result.code, 0, result.all);
+    assert.equal(service(), first);
+    assert.match(result.all, /relay belongs to another board/i);
+    if (args.includes('--json')) assert.equal(JSON.parse(result.out).channel, 'push-webhook');
+  }
+  for (const id of ['worker', 'new-worker']) {
+    assert.equal(JSON.parse(fs.readFileSync(manifestPath(home, id))).entries.some(e => e.type === 'relay_binding'), false);
+  }
+  // A real leftover outside the foreign service must still be reported.
+  fs.writeFileSync(path.join(home, 'notes.txt'), 'worker');
+  const removed = await run('agent', 'remove', 'worker');
+  assert.equal(removed.code, 1);
+  assert.match(removed.out, /notes[.]txt/);
+  assert.doesNotMatch(removed.out, /HIT .*relay-service[.]json/);
+  assert.equal(service(), first);
+});
+
+test('service ownership uses normalized board addresses and keeps the legacy fallback', () => {
+  const board = { board_url: 'https://board.example/site' };
+  assert.equal(relayServes(board, { board_url: 'https://BOARD.example:443/site///' }), true);
+  assert.equal(relayServes(board, { board_url: 'https://board.example/other' }), false);
+  assert.equal(relayServes(board, {}), true);
+  assert.equal(relayServes({}, board), true);
+});
+
+test('uninstalling a service retains its board address with its configured names', async (t) => {
+  const { home, env } = mkEnv(t, { base: 'https://first.example' });
+  const run = (...args) => runProcess(process.execPath, [path.join(ROOT, 'src/cli.js'), ...args], { env });
+  assert.equal((await run('relay', 'install-service', '--type', 'pid', '--no-load', '--agents', 'worker')).code, 0);
+  assert.equal((await run('relay', 'uninstall-service')).code, 0);
+  const service = JSON.parse(fs.readFileSync(relayServicePath(home)));
+  assert.equal(service.board_url, env.BOARD_URL);
+  assert.deepEqual(service.bound_agents, ['worker']);
 });

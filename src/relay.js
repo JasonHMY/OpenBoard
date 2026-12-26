@@ -673,7 +673,7 @@ async function completePendingAck({ home, state, item, baseUrl, token, hooks }) 
   return { outcome: 'ack_deferred' };
 }
 
-function normalizeBoardUrl(raw) {
+export function normalizeBoardUrl(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return null;
   try {
     const u = new URL(raw.trim());
@@ -682,6 +682,13 @@ function normalizeBoardUrl(raw) {
   } catch {
     return raw.trim().replace(/\/+$/, '');
   }
+}
+
+// Old service or installation records without an address keep their existing cleanup behavior.
+export function relayServes(service, manifest) {
+  const board = normalizeBoardUrl(service?.board_url);
+  const installed = normalizeBoardUrl(manifest?.board_url);
+  return !board || !installed || board === installed;
 }
 
 export function discoverRelayAgents(home, targetsMap, { baseUrl = null } = {}) {
