@@ -177,7 +177,9 @@ describe('agent HTTP API', () => {
     const owner = await board.owner();
     const state = await owner('GET', '/owner/state');
     assert.equal(state.data.questions.length, 1);
-    const replied = await owner('POST', '/owner/reply', { question_id: asked.data.question.id, option: 'yes' });
+    const replied = await owner('POST', '/owner/reply', {
+      question_id: asked.data.question.id, question_version: state.data.questions[0].question_version, option: 'yes',
+    });
     assert.equal(replied.status, 200);
     const twice = await owner('POST', '/owner/reply', { question_id: asked.data.question.id, text: 'again' });
     assert.equal(twice.status, 409);

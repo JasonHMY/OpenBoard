@@ -483,3 +483,55 @@ test('simultaneous batches with repeated titles identify each question', { skip 
     assert.ok(names[Math.floor(i / 2)].every(name => name.includes(prompt)), prompt);
   }
 });
+
+for (const attempt of ['stale', 'missing', 'after undo']) {
+  test(`linked independent answer with ${attempt} version requires review`, async t => {
+    const { act, owner } = await board(t);
+    const input = { project: 'web', key: 'order' };
+    const { card } = await act('write_card', { ...input, title: 'Order one', state: 'doing', base: null });
+    await act('ask_owner', { ...input, question: 'Approve?', options: ['Yes', 'No'] });
+    const read = async () => (await owner('GET', '/owner/state')).data.questions[0];
+    const q = await read();
+    const answer = question_version => owner('POST', '/owner/reply', {
+      question_id: q.id_str, option: 'Yes', question_version, undo_window_ms: 15000,
+    });
+    if (attempt === 'after undo') {
+      const saved = await answer(q.question_version);
+      assert.equal(saved.status, 200);
+      assert.equal((await owner('POST', '/owner/reply/undo', { reply_id: saved.data.reply_id_str })).status, 200);
+    } else {
+      await act('write_card', { ...input, title: 'Order ten', base: card.write_base });
+    }
+    const result = await answer(attempt === 'missing' ? undefined : q.question_version);
+    assert.equal(result.status, 409);
+    assert.equal(result.data.error, attempt === 'missing' ? 'question_version_required' : 'question_superseded');
+    assert.match(result.data.message, /refresh/i);
+    assert.equal((await answer((await read()).question_version)).status, 200);
+    assert.equal((await act('read_card', input)).card.state, 'doing');
+  });
+}
+
+test('legacy admin replies still accept a linked question without the new version', async t => {
+  const { b, act } = await board(t);
+  const input = { project: 'web', key: 'meeting' };
+  await act('write_card', { ...input, title: 'Plan meeting', state: 'doing', base: null });
+  const { question } = await act('ask_owner', { ...input, question: 'Ready?' });
+  assert.equal((await b.admin('POST', '/admin/reply', { question_id: question.id_str, text: 'Yes' })).status, 200);
+});
+
+test('a linked question refreshes its changed card title and keeps the typed answer', { skip }, async t => {
+  const { b, act, owner } = await board(t);
+  const input = { project: 'web', key: 'order' };
+  const { card } = await act('write_card', { ...input, title: 'One item', state: 'doing', base: null });
+  await act('ask_owner', { ...input, question: 'Approve?' });
+  const { evalJs, until } = await openBoardPage(t, b);
+  await evalJs(`const box = el('[data-question] textarea'); box.value = 'Keep this'; box.dispatchEvent(new Event('input'))`);
+  await act('write_card', { ...input, title: 'Ten items', base: card.write_base });
+  await evalJs("el('[data-question] .reply-form button').click()");
+  await until("el('[data-question] .card-title')?.textContent.includes('Ten items')");
+  assert.equal(await evalJs("el('[data-question] textarea:enabled').value"), 'Keep this');
+  assert.equal((await owner('GET', '/owner/state')).data.questions.length, 1);
+  await evalJs("el('[data-question] .reply-form button').click()");
+  await until("el('.ds-toast-stack__action')");
+  assert.equal((await owner('GET', '/owner/state')).data.answered[0].reply, 'Keep this');
+});
