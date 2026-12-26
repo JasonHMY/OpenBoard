@@ -97,9 +97,9 @@ export async function closeAccess(pool, body, actor) {
   });
 }
 
-// The state a change replaced, as it can be put back now: access whose time has passed is not reopened.
-function restorable(before) {
-  return { actions: before.actions, until: before.until && Date.parse(before.until) > Date.now() ? before.until : null };
+// Expand older action lists exactly as live permissions do. History retains the original end time.
+function recorded(name, state, now = -Infinity) {
+  return switchState({ actions: state.actions, until: { [name]: state.until } }, name, now);
 }
 
 // {change_id}: puts one recorded change back, unless that switch has changed since.
@@ -119,7 +119,7 @@ export async function undoAccess(pool, body, actor) {
       const { on } = describeSwitch(name, switchState(agent.permissions, name));
       throw new AgentError(409, 'access_changed', `This switch changed again since; it is ${on ? 'on' : 'off'} now`);
     }
-    const done = await apply(c, agent, name, restorable(row.detail.before), { actor, undoOf: changeId });
+    const done = await apply(c, agent, name, recorded(name, row.detail.before, Date.now()), { actor, undoOf: changeId });
     if (!done.id) throw new AgentError(409, 'nothing_to_undo', 'The access this change replaced has ended');
     return result(agent.id, done.permissions, true);
   });
@@ -145,7 +145,7 @@ export async function listAccessChanges(pool, { agent = null } = {}) {
     const holder = byId.get(row.target);
     let undo = null;
     if (latest && holder && !holder.revoked_at) {
-      const restored = restorable(row.detail.before);
+      const restored = recorded(name, row.detail.before, Date.now());
       if (!sameState(switchState(holder.permissions, name), restored)) {
         const { on, until } = describeSwitch(name, restored);
         undo = { on, until };
@@ -157,8 +157,8 @@ export async function listAccessChanges(pool, { agent = null } = {}) {
       actor: row.actor,
       agent: row.target,
       switch: name,
-      before: describeSwitch(name, row.detail.before),
-      after: describeSwitch(name, row.detail.after),
+      before: describeSwitch(name, recorded(name, row.detail.before)),
+      after: describeSwitch(name, recorded(name, row.detail.after)),
       undo,
     };
   });
