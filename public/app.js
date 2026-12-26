@@ -1254,7 +1254,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
     } catch { /* Storage is unavailable. */ }
   }
   const draft = $('compose-text').value;
-  if ((sessionChanged || composeSubmitting) && preserveUncommittedDrafts && !loggingOut && draft.trim()) {
+  if (preserveUncommittedDrafts && !loggingOut && draft.trim()) {
     recoveredTask = { text: draft, sending: composeSubmitting, epoch: sessionEpoch };
   }
   sessionEpoch += 1;

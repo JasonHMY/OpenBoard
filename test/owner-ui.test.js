@@ -224,6 +224,7 @@ test('a replacement login preserves task text in the old tab only, without resub
     await send('Page.navigate', { url: await link() });
     await loaded;
     await until("document.querySelector('.signed-in')");
+    assert.equal(await evalJs("!document.querySelector('#recovered-task') && !document.querySelector('#compose-text').value"), true);
     await evalJs(`(() => {
       const el = id => document.getElementById(id);
       el('compose-toggle').click();
@@ -271,6 +272,17 @@ test('a replacement login preserves task text in the old tab only, without resub
     await until("!localStorage.getItem('wb-session') && !document.querySelector('#recovered-task')");
     await evalJs('peer.close()');
   }
+  // A session can expire before the owner ever presses Send. Keep a copy in
+  // the old tab only, with no recipient and no transfer into a new sign-in.
+  await draft(false);
+  await evalJs(`document.activeElement.blur(); window.fetch = async () => Response.json({}, { status: 401 });
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }))`);
+  await until("document.querySelector('.sign-in-box')");
+  assert.deepEqual(await evalJs(`[
+    document.querySelector('#recovered-task')?.value, document.querySelector('#task-recovery')?.open,
+    document.querySelector('#compose-text').value, JSON.stringify([localStorage,sessionStorage]).includes('keep in old tab'), posts
+  ]`), ['keep in old tab', false, '', false, 0]);
+
   await draft(false);
   await evalJs("document.querySelector('#logout-side').click()");
   await until("document.querySelector('.sign-in-box')");
