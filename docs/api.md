@@ -294,9 +294,12 @@ The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`)
 - `GET /owner/search?query=`: up to 20 cards older than the snapshot whose title, key, project or state contains
   `query`, hidden projects left out, in the same shape as the snapshot's `cards`, computed fields included.
 - `POST /owner/reply`: answer a question (`question_id` plus `option` or `text`, and optional integer `undo_window_ms`
-  from `0` to `15000`). Include the optional `question_version` string from the displayed question to reject an answer
-  after a card edit or undo. An optional `batch_id_str` (four decimal uint32 values joined by dashes) identifies
-  the group in the owner audit log. Omitting these fields preserves the original behavior. Distinguishes `409 agent_revoked` from `409 question_superseded` and `409 already_answered`.
+  from `0` to `15000`). Pass the displayed `question_version` string to detect an undo or a change to the decision's
+  own card or the card referenced by an independent question. A mismatch returns `409 question_superseded`.
+  Independent questions linked to a card require this field on the owner page (`409 question_version_required`).
+  Other questions and legacy admin replies still accept its omission. Other conflicts include `409 agent_revoked`
+  and `409 already_answered`. The optional `batch_id_str` identifies a group in the owner audit log. It consists of
+  four unsigned 32-bit decimal integers (1 to 10 digits each) joined by dashes. Invalid group IDs are ignored.
 - `POST /owner/reply/undo`: cancel a reply (`reply_id`) while it is still inside its `hold_until` window and reopen the
   question/card (`409 undo_expired` after release or delivery).
 - `POST /owner/reply/retry`: retry delivery (`action: "retry"`, supersedes the old reply with a fresh one) or reopen the

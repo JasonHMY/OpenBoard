@@ -1,1 +1,1 @@
-- Fixed: Include the questions in Undo labels for batches with matching project and card titles.
+- Fixed: Distinguish batches with repeated card titles and ignore out-of-range group numbers when recording replies.

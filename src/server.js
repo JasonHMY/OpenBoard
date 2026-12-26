@@ -862,6 +862,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
           kind,
           text,
           ...(typeof body.batch_id_str === 'string' && /^\d{1,10}(-\d{1,10}){3}$/.test(body.batch_id_str)
+            && body.batch_id_str.split('-').every(part => Number(part) <= 0xffffffff)
             ? { batch_id_str: body.batch_id_str } : {}),
           ...(holdUntil ? { hold_until: holdUntil } : {}),
         },

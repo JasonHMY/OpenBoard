@@ -575,3 +575,15 @@ for (const occupied of [false, true]) {
     assert.equal((await states()).two, 'you');
   });
 }
+
+test('batch number contract records only four unsigned 32-bit values without rejecting the reply', async t => {
+  const { act, owner } = await board(t);
+  for (const n of ['4294967295', '4294967296']) {
+    const { question } = await act('ask_owner', { project: 'web', question: 'Proceed?' });
+    const batch_id_str = `1-0-${n}-3`;
+    const result = await owner('POST', '/owner/reply', { question_id: question.id_str, text: 'Yes', batch_id_str });
+    assert.equal(result.status, 200);
+    const audit = (await owner('GET', '/owner/audit')).data.entries.find(e => e.target === `reply:${result.data.reply_id_str}`);
+    assert.equal(audit.detail.batch_id_str, n === '4294967295' ? batch_id_str : undefined);
+  }
+});
