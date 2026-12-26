@@ -365,3 +365,40 @@ test('leaving warns for to-do drafts, unconfirmed adds and recovered text only',
   await evalJs("el('#todo-recovery button').click()");
   assert.equal(await canLeave(), true);
 });
+
+const todoAction = "el('.ds-toast-stack__item:not([data-leaving]) .ds-toast-stack__action')";
+for (const target of ['parked', 'done', 'done with another edit']) {
+  test(`a lost ${target} response preserves a subsequent Undo`, { skip }, async t => {
+    const { evalJs, until, owner } = await todoPage(t);
+    await evalJs(`const send = fetch;
+      window.fetch = async (url, init) => {
+        const response = await send(url, init);
+        if (url === '/owner/todo/state' && !window.lose) {
+          await new Promise(resolve => window.lose = resolve);
+          throw new TypeError('lost');
+        }
+        if (url === '/owner/todo/state' && response.ok) window.saved = true;
+        return response;
+      };
+      ${target.startsWith('done') ? "el('.todo-ck').click()" : "el('.todo-tx').click(); el('[data-todo-act=park]').click()"}`);
+    await until('window.lose');
+    if (target.includes('edit')) {
+      const [item] = (await owner('GET', '/owner/todos?project=web&state=done')).data.items;
+      for (const state of ['open', 'parked']) {
+        const r = await owner('POST', '/owner/todo/state', { ...item, state });
+        assert.equal(r.status, 200);
+        item.rev = r.data.todo.rev;
+      }
+      await evalJs(`${todoAction}.click(); lose()`);
+      await until("el('[data-todo-fold=parked] .sec-count').textContent === '1'");
+      assert.equal(await evalJs(`Boolean(${todoAction})`), false);
+      return;
+    }
+    await evalJs(`${todoAction}.click(); lose()`);
+    await until(`${todoAction} && ${todoAction}.parentElement.textContent.includes('Sign the form')`);
+    assert.equal((await owner('GET', '/owner/state')).data.todos.counts.web[target], 1);
+    await evalJs(`${todoAction}.click()`);
+    await until(`window.saved && ${row('Sign the form')} && !el('[data-todo-fold=${target}] .sec-count').textContent`);
+    assert.ok((await owner('GET', '/owner/state')).data.todos.items.some(i => i.title === 'Sign the form'));
+  });
+}

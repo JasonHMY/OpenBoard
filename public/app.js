@@ -2957,12 +2957,20 @@ async function sendTodo(press) {
   let again = true;
   while (press.want !== press.todo.state) {
     const had = press.todo;
+    const sent = press.want;
     let r = null;
     try {
-      r = await api('/owner/todo/state', { project: had.project, id: had.id, rev: had.rev, state: press.want });
+      r = await api('/owner/todo/state', { project: had.project, id: had.id, rev: had.rev, state: sent });
     } catch { /* told below */ }
     if (epoch !== sessionEpoch) return;
     if (r?.status === 401) { handleUnauthorized(epoch); return; }
+    const checkingUndo = (!r?.status || r.status >= 500) && press.want === had.state;
+    if (checkingUndo) {
+      // At the original revision this is a no-op. A change returns the current row, even in a fold.
+      r = await api('/owner/todo/state', { project: had.project, id: had.id, rev: had.rev, state: had.state }).catch(() => null);
+      if (epoch !== sessionEpoch) return;
+      if (r?.status === 401) { handleUnauthorized(epoch); return; }
+    }
     if (r?.data?.todo) press.todo = r.data.todo;
     if (r?.status === 200) continue;
     // Only what is inside had changed: the press still stands.
@@ -2971,6 +2979,11 @@ async function sendTodo(press) {
       continue;
     }
     unsayTodo(press.todo.id);
+    if (checkingUndo && press.want === had.state && press.todo.rev === had.rev + 1 && press.todo.state === sent
+        && press.todo.by === 'owner' && press.todo.title === had.title) {
+      // Another tab could have made the same change. Let the owner confirm before reversing it.
+      sayTodos([{ id: had.id, was: had.state, state: sent, press }], () => had.title + ' - ' + t('todo_changed'));
+    }
     press.want = press.todo.state;
     press.held = false;
     showStatusError(tKnown(r?.data?.error) || r?.data?.message || t('todoFailed'));
