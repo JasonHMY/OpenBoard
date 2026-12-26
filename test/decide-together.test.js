@@ -632,25 +632,30 @@ test('the next question on a card does not show what was written for the last on
   await clean();
 });
 
-test('signing out in another tab clears drafts in a tab that is already signed out', { skip }, async t => {
+test('a signed-out tab keeps unsent words when another tab expires, and drops them when it signs out', { skip }, async t => {
   const { b, ask } = await board(t);
   await ask('web', 'one', 'Yes', ['Yes', 'No']);
   const { evalJs, until, clean } = await openBoardPage(t, b);
   await evalJs(`el('.reply-form textarea').value = 'Old words';
     el('.reply-form textarea').dispatchEvent(new Event('input'));
+    el('#compose-text').value = 'Old task';
     window.peer = newValue => {
       const key = 'wb-session', oldValue = localStorage.getItem(key);
       if (newValue === null) localStorage.removeItem(key); else localStorage.setItem(key, newValue);
       dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue, storageArea: localStorage }));
     };
-    peer('')`);
+    window.fetch = async () => new Response('{}', { status: 401 });
+    poll()`);
   await until("el('.sign-in-box')");
-  const kept = "JSON.stringify(sessionStorage).includes('Old words')";
-  assert.equal(await evalJs(kept), true);
-  await evalJs("peer('another session')");
-  assert.equal(await evalJs(kept), true);
+  const kept = "[JSON.stringify(sessionStorage).includes('Old words'), Boolean(el('#task-recovery'))]";
+  assert.deepEqual(await evalJs(kept), [true, true]);
+  // The other tab's expiry can arrive after this tab's own.
+  for (const value of ['', 'another session', '']) {
+    await evalJs(`peer('${value}')`);
+    assert.deepEqual(await evalJs(kept), [true, true], value);
+  }
   await evalJs('peer(null)');
-  assert.equal(await evalJs(kept), false);
+  assert.deepEqual(await evalJs(kept), [false, false]);
   await clean();
 });
 

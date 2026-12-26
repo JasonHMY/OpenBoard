@@ -4917,6 +4917,7 @@ if (!IS_DEMO) {
   window.addEventListener('storage', event => {
     if (event.storageArea !== localStorage) return;
     if (event.key === null || event.key === 'wb-session') {
+      if (!session && event.newValue === '') return; // already expired here too
       const peerExpired = event.key === 'wb-session' && event.newValue === '' && event.oldValue === session;
       const signedOut = !peerExpired && !event.newValue;
       if (signedOut) {
