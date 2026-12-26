@@ -788,8 +788,9 @@ function labelReplyUndo(entries) {
   const item = undoStack.el.lastElementChild;
   const names = entries.map(({ questionSnapshot: q }) => {
     if (!q) return '';
-    const title = q.key ? aboutCard(q) : q.body;
-    return [projectLabel(q.project), title].filter(Boolean).join(' / ');
+    // Independent questions can share a card, and different cards can share a title.
+    const question = entries.length === 1 || !q.key ? q.body : '';
+    return [question, projectLabel(q.project), q.key && aboutCard(q)].filter(Boolean).join(' / ');
   }).filter(Boolean);
   if (!names.length) return;
   const about = names.join(', ');

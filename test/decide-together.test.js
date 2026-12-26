@@ -306,3 +306,36 @@ test('a cut batch receipt keeps the draft and does not hide an unanswered questi
   assert.deepEqual(await evalJs(`[sent, all('textarea[data-qkey]').some(x => x.value === 'My notes'), ${toasts}.length]`), [2, true, 0]);
   await clean();
 });
+
+test('two independent questions about one card have distinct Undo labels', { skip }, async (t) => {
+  const { b, act, owner } = await board(t);
+  await act('write_card', { project: 'web', key: 'event', title: 'Event', state: 'doing', base: null });
+  const prompts = ['Change dates?', 'Change rooms?'];
+  for (const question of prompts) await act('ask_owner', { project: 'web', key: 'event', question, options: ['Yes', 'No'] });
+  const { evalJs, until, resize, clean } = await openBoardPage(t, b);
+  const stack = '.ds-toast-stack__item:not([data-leaving])';
+  await evalJs("all('[data-question] .opt-first').forEach(b => b.click())");
+  await until(`all('${stack} button').length === 2`);
+  for (const width of [390, 1280]) {
+    await resize(width, 844);
+    await until("!el('.ds-toast-stack').getAnimations({ subtree: true }).length");
+    const rows = await evalJs(`all('${stack}').map(el => ({
+      title: el.innerText, name: el.querySelector('button').getAttribute('aria-label'),
+      box: el.getBoundingClientRect().toJSON(), overflow: el.scrollWidth - el.clientWidth }))`);
+    for (const prompt of prompts) assert.ok(rows.some((x) => x.title.includes(prompt) && x.name.includes(prompt)));
+    assert.ok(rows.every(({ box, overflow }) => box.left >= 0 && box.right <= width && overflow <= 0));
+    assert.ok(rows[0].box.bottom <= rows[1].box.top);
+  }
+  await evalJs(`const sendUndo = fetch;
+    window.fetch = async (...args) => {
+      const response = await sendUndo(...args);
+      if (args[0] === '/owner/reply/undo') window.takenBack = response.ok;
+      return response;
+    };
+    all('${stack} button').find(b => b.getAttribute('aria-label').includes('Change dates?')).click()`);
+  await until('window.takenBack');
+  await until("el('[data-question] .ask-text')?.textContent.includes('Change dates?')");
+  await until("!el('[data-question] .decision-box button:disabled')");
+  assert.deepEqual((await owner('GET', '/owner/state')).data.questions.map(q => q.body), [prompts[0]]);
+  await clean();
+});
