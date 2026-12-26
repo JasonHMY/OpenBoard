@@ -2800,7 +2800,7 @@ const TODO_FOLDS = [['parked', 'todoParked'], ['done', 'todoDoneFold'], ['droppe
 const TODO_MOVED = { parked: 'todoParkedToast', dropped: 'todoDroppedToast', open: 'todoBackToast' };
 const todoPresses = new Map(); // id -> { todo: as the board last had it, want, held, sending, settled: load it beat }
 const todoAdds = new Map(); // cid -> a to-do the board has not answered for yet
-const todoFolds = new Map(); // "project state" -> { open, items, next, count, stale, loading, error }
+const todoFolds = new Map(); // "project state" -> { open, items, next, pages, snapshot, stale, loading, error }
 const todoBoxes = new Map(); // project (or all) -> its section
 const todoAll = new Set(); // project (or all) whose whole list is open
 let todoOpenRow = '';
@@ -2902,7 +2902,7 @@ async function sendTodo(press) {
       again = false;
       continue;
     }
-    unsayTodo(press, press.want);
+    unsayTodo(press.todo.id);
     press.want = press.todo.state;
     press.held = false;
     showStatusError(tKnown(r?.data?.error) || r?.data?.message || t('todoFailed'));
@@ -2914,6 +2914,7 @@ async function sendTodo(press) {
 }
 
 function pressTodo(todo, want, held = false) {
+  unsayTodo(todo.id);
   let press = todoPresses.get(todo.id);
   if (!press) todoPresses.set(todo.id, press = { todo, want: todo.state, held: false, sending: false });
   press.want = want;
@@ -2923,9 +2924,9 @@ function pressTodo(todo, want, held = false) {
 }
 
 function undoTodos(list) {
-  for (const { id, was, press: made } of list) {
+  for (const { id, was, state, press: made } of list) {
     const press = todoPresses.get(id) ?? made;
-    if (press.want === was) continue;
+    if (press !== made || press.want !== state) continue;
     todoPresses.set(id, press);
     press.want = was;
     press.held = false;
@@ -2938,7 +2939,10 @@ function undoTodos(list) {
 function sayTodos(list, said) {
   const id = undoStack.push(said(list), {
     duration: UNDO_WINDOW_MS, action: { label: t('undo'), run: () => undoTodos(list) },
-    onDismiss: () => todoToasts.delete(id),
+    onDismiss: (reason) => {
+      todoToasts.delete(id);
+      if (reason !== 'action') list.length = 0; // a retiring button can still receive a click
+    },
   });
   todoToasts.set(id, { list, said });
   return id;
@@ -2946,12 +2950,12 @@ function sayTodos(list, said) {
 
 const saidTicked = (list) => (list.length > 1 ? fill('todoWillTellMany', { n: list.length }) : t('todoWillTell'));
 
-// A press that was not taken leaves the message that says it will be told; the last one takes the message along.
-function unsayTodo(press, state) {
-  const lost = (entry) => entry.press === press && entry.state === state;
-  todoBatch = todoBatch.filter((entry) => !lost(entry));
+// A later press or a refusal retires that item's earlier undo, including in a grouped notice.
+function unsayTodo(todoId) {
+  const keep = (entry) => entry.id !== todoId;
+  if (todoBatch.some((entry) => entry.id === todoId)) todoBatch = todoBatch.filter(keep);
   for (const [id, { list, said }] of [...todoToasts]) {
-    const left = list.filter((entry) => !lost(entry));
+    const left = list.filter(keep);
     if (left.length === list.length) continue;
     undoStack.dismiss(id, 'replaced');
     if (!left.length) continue;
@@ -2969,12 +2973,12 @@ function settleTodos() {
 function tickTodo(todo) {
   const current = todoPresses.get(todo.id)?.want ?? todo.state;
   if (current === 'done') { // a second press takes the tick off where it stands
-    todoBatch = todoBatch.filter((x) => x.id !== todo.id);
     pressTodo(todo, 'open');
     render();
     return;
   }
-  todoBatch = [...todoBatch, { id: todo.id, was: current, state: 'done', press: pressTodo(todo, 'done', true) }];
+  const press = pressTodo(todo, 'done', true);
+  todoBatch = [...todoBatch, { id: todo.id, was: current, state: 'done', press }];
   if (todoToast) undoStack.dismiss(todoToast, 'replaced');
   todoToast = sayTodos(todoBatch, saidTicked);
   clearTimeout(todoHoldTimer);
@@ -2985,7 +2989,6 @@ function tickTodo(todo) {
 function moveTodo(todo, state) {
   const was = todoPresses.get(todo.id)?.want ?? todo.state;
   todoOpenRow = '';
-  todoBatch = todoBatch.filter((x) => x.id !== todo.id);
   const press = pressTodo(todo, state);
   sayTodos([{ id: todo.id, was, state, press }], () => t(TODO_MOVED[state]));
   render();
@@ -3182,15 +3185,24 @@ async function readTodoFold(project, state, more = false) {
   const fold = todoFolds.get(`${project} ${state}`);
   if (!fold || fold.loading) return;
   const epoch = sessionEpoch;
-  Object.assign(fold, { loading: true, error: false, stale: false, count: ui.data?.todos?.counts?.[project]?.[state] ?? 0 });
+  Object.assign(fold, { loading: true, error: false, stale: false, snapshot: ui.data.todos });
   try {
+    // Refresh every page the owner has opened, even if another device changed only a note.
     const query = new URLSearchParams({ project, state });
-    if (more && fold.next) query.set('cursor', fold.next);
-    const r = await api(`/owner/todos?${query}`);
-    if (epoch !== sessionEpoch) return;
-    if (r.status !== 200) throw new Error('refused');
-    fold.items = more ? [...fold.items, ...r.data.items.filter((x) => !fold.items.some((y) => y.id === x.id))] : r.data.items;
-    fold.next = r.data.next;
+    const items = new Map((more ? fold.items : []).map((item) => [item.id, item]));
+    let next = more ? fold.next : null;
+    let pages = more ? fold.pages || 0 : 0;
+    const target = more ? pages + 1 : fold.pages || 1;
+    do {
+      if (next) query.set('cursor', next);
+      const r = await api(`/owner/todos?${query}`);
+      if (epoch !== sessionEpoch) return;
+      if (r.status !== 200) throw new Error('refused');
+      for (const item of r.data.items) items.set(item.id, item);
+      next = r.data.next;
+      pages++;
+    } while (next && pages < target && !fold.stale);
+    if (!fold.stale) Object.assign(fold, { items: [...items.values()], next, pages });
   } catch {
     if (epoch !== sessionEpoch) return;
     fold.error = true;
@@ -3215,6 +3227,7 @@ function makeTodoFold(project, state, label) {
     todoFolds.set(key, fold);
     fold.open = !fold.open;
     if (fold.open) fold.stale = true;
+    else fold.snapshot = null;
     fold.error = false;
     render();
   });
@@ -3245,7 +3258,7 @@ function drawTodoFold(d, project, part) {
   part.button.setAttribute('aria-expanded', String(Boolean(fold?.open)));
   part.body.hidden = !fold?.open;
   if (!fold?.open) return;
-  if (!part.el.hidden && !fold.loading && !fold.error && (fold.stale || fold.count !== total)) readTodoFold(project, part.state);
+  if (!part.el.hidden && !fold.loading && !fold.error && (fold.stale || fold.snapshot !== d.todos)) readTodoFold(project, part.state);
   syncTodoList(part.list, part.rows, shown.map((item) => ({ key: `${part.state} ${item.id}`, todo: item })));
   part.say.textContent = fold.error ? t('loadFailed') : fold.loading && !fold.items.length ? t('todoLoading') : '';
   part.say.hidden = !part.say.textContent;
