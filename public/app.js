@@ -1448,6 +1448,9 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
   ui.data = data;
   pruneSyncedReplies(data, seq);
   pruneTodoPresses(seq);
+  for (const item of data.todos?.items ?? []) {
+    if (item.cid && todoAdds.get(item.cid)?.project === item.project) todoAdds.delete(item.cid);
+  }
   if ($('batch-dialog').open) openBatch();
 
   const visibleProjects = data.projects.filter((p) => !p.hidden);
@@ -3146,6 +3149,7 @@ async function sendTodoAdd(item) {
     return;
   }
   if (r?.status === 401) { handleUnauthorized(epoch); return; }
+  if (!todoAdds.has(cid)) return; // A snapshot already confirmed this submission.
   if (r?.status === 200 && r.data.todo) {
     todoAdds.delete(cid);
     const items = ui.data?.todos?.items;

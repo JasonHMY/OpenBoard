@@ -309,7 +309,7 @@ The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`)
 - `GET /owner/state` also carries `todos`: every `open` to-do, any whose notice could not reach an agent (`problem`
   `no_agent` or `not_delivered`), and per-project `counts` and content `versions` for folded lists. `GET /owner/todos?project=&state=&cursor=`
   reads one fold (`parked`, `done` or `dropped`). `POST /owner/todo/add` (`{"project", "title", "cid"?}`; the same `cid`
-  adds once) and `POST /owner/todo/state` (`{"project", "id", "rev", "state"}`; `409` `todo_changed` with the current
+  adds once and is returned with that item in the owner snapshot) and `POST /owner/todo/state` (`{"project", "id", "rev", "state"}`; `409` `todo_changed` with the current
   `todo`) are the page's two presses.
 - `POST /owner/seen`: mark a completed `look: true` card as seen.
 - `POST /owner/task`, `POST /owner/task/retry`, `POST /owner/task/withdraw`: dispatch, retry/reassign, or cancel tasks.

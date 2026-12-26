@@ -142,6 +142,7 @@ function problemOf(row, anyone) {
 function shape(row, anyone) {
   return {
     id: String(row.id),
+    ...(row.cid ? { cid: row.cid } : {}), // Only the owner snapshot selects this.
     project: row.project,
     title: row.title,
     note: row.note,
@@ -335,7 +336,7 @@ export async function ownerSetTodo(pool, { project, id, rev, state }) {
 export async function todoSnapshot(pool) {
   const [rows, counts] = await Promise.all([
     pool.query(
-      `select ${COLS} ${FROM}
+      `select ${COLS}, t.cid ${FROM}
        where t.state = 'open' or ${UNTOLD} or m.receipt = 'failed' or m.withdrawn_at is not null
        order by t.due_on asc nulls last, t.created_at, t.id`,
     ),

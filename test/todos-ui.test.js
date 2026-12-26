@@ -138,7 +138,7 @@ describe('To-dos on the page', () => {
     await clean();
   });
 
-  test('an offline add and a lost response keep their own retry without touching the next draft', { skip }, async (t) => {
+  test('when read-back also fails each add keeps its own retry without touching the next draft', { skip }, async (t) => {
     const { b, owner } = await board(t);
     const { evalJs, until, toProject, clean } = await page(t, b);
     await toProject();
@@ -146,6 +146,7 @@ describe('To-dos on the page', () => {
       const real = window.fetch;
       window.adds = [];
       window.fetch = async (url, opts) => {
+        if (String(url).startsWith('/owner/state') && window.adds.length <= 2) throw new TypeError('offline');
         if (!String(url).endsWith('/owner/todo/add')) return real(url, opts);
         window.adds.push(JSON.parse(opts.body));
         if (window.adds.length === 1) throw new TypeError('offline');
@@ -474,3 +475,25 @@ for (const mode of ['late', 'error', 'retry', 'unchanged']) {
     assert.equal(await evalJs("seen.includes('Sign the form')"), false);
   });
 }
+
+test('read-back confirms only the matching add even with identical titles', { skip }, async t => {
+  const { evalJs, until, owner } = await todoPage(t);
+  await evalJs(`const send = fetch; window.adds = [];
+    window.fetch = async (url, init) => {
+      if (url !== '/owner/todo/add') return send(url, init);
+      adds.push(JSON.parse(init.body).cid);
+      if (adds.length === 1) throw new TypeError('offline');
+      const response = await send(url, init);
+      if (adds.length === 2) throw new TypeError('lost');
+      return response;
+    };
+    add('Extra')`);
+  await until("el('.todo-it .todo-mark.bad')");
+  await evalJs("add('Extra'); el('.todo-add input').value = 'Next'");
+  await until("all('.todo-it:not(.gone):not([data-todo^=\"new:\"]) .todo-title').some(x => x.textContent === 'Extra')");
+  assert.equal(await evalJs(`${titles}.filter(s => s === 'Extra').length`), 2);
+  await evalJs("el('.todo-it:not(.gone) .todo-mark.bad').closest('button').click()");
+  await until("!el('.todo-it:not(.gone)[data-todo^=\"new:\"]')");
+  assert.deepEqual(await evalJs("[adds[2] === adds[0], el('.todo-add input').value]"), [true, 'Next']);
+  assert.equal((await owner('GET', '/owner/state')).data.todos.items.filter(i => i.title === 'Extra').length, 2);
+});

@@ -52,6 +52,7 @@ describe('To-dos: what the owner adds, ticks and sees', () => {
     const { todos } = await state();
     assert.deepEqual(todos.items.map((i) => i.title), ['Call the venue']);
     assert.deepEqual(todos.counts, {});
+    assert.equal(todos.items[0].cid, 'press-1');
   });
 
   test('a tick is kept, counted, and undone; an old revision is refused with the row as it is now', async (t) => {
