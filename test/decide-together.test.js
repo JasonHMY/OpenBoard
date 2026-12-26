@@ -462,3 +462,24 @@ for (const lost of [1, 2]) {
     assert.deepEqual(await states(), { one: 'you', two: 'you' });
   });
 }
+
+test('simultaneous batches with repeated titles identify each question', { skip }, async t => {
+  const { b, act } = await board(t);
+  const prompts = ['Move tables?', 'Book chairs?', 'Send maps?', 'Order lunch?'];
+  for (const [i, ask] of prompts.entries()) {
+    await act('write_card', { project: 'web', key: 'item' + i, base: null, title: 'Event',
+      state: 'you', ask, suggest: 'Yes', options: ['Yes', 'No'] });
+  }
+  const { evalJs, until } = await openBoardPage(t, b);
+  for (const count of [1, 2]) {
+    await evalJs(`el('.batch-row').click();
+      all('#batch-list input').slice(0, 2).forEach(box => box.click());
+      el('#batch-send').click()`);
+    await until(`${toasts}.filter(x => x === '2 answered as suggested').length === ${count}`);
+  }
+  const names = await evalJs(`all('.ds-toast-stack__item:not([data-leaving])').map(item =>
+    [item.querySelector('.undo-about').textContent, item.querySelector('button').getAttribute('aria-label')])`);
+  for (const [i, prompt] of prompts.entries()) {
+    assert.ok(names[Math.floor(i / 2)].every(name => name.includes(prompt)), prompt);
+  }
+});

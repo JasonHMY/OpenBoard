@@ -812,8 +812,10 @@ function labelReplyUndo(entries) {
   const names = entries.map(({ questionSnapshot: q }) => {
     if (!q) return '';
     // Independent questions can share a card, and different cards can share a title.
-    const question = entries.length === 1 || !q.key ? q.body : '';
-    return [question, projectLabel(q.project), q.key && aboutCard(q)].filter(Boolean).join(' / ');
+    const title = q.key && aboutCard(q);
+    const repeated = ui.data.cards.some(c => c.project === q.project && c.key !== q.key && c.title === title);
+    const question = entries.length === 1 || !title || repeated ? q.body : '';
+    return [question, projectLabel(q.project), title].filter(Boolean).join(' / ');
   }).filter(Boolean);
   if (!names.length) return;
   const about = names.join(', ');
