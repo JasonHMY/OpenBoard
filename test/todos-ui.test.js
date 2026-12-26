@@ -301,7 +301,7 @@ test('an open fold picks up a replacement even when the count stays the same', {
 
 async function todoPage(t) {
   const { b, owner } = await board(t);
-  const page = await openBoardPage(t, b, { before: "localStorage.setItem('wb-project', 'web')" });
+  const page = await openBoardPage(t, b, { before: "if (self === top) localStorage.setItem('wb-project', 'web')" });
   await page.until("el('.todo-add input')");
   await page.evalJs(`window.add = text => {
     el('.todo-add input').value = text;
