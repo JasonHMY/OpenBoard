@@ -684,11 +684,12 @@ export function normalizeBoardUrl(raw) {
   }
 }
 
+// Letter case, a default port or a trailing slash does not make it another board.
+export const sameBoard = (a, b) => normalizeBoardUrl(a) === normalizeBoardUrl(b);
+
 // Old service or installation records without an address keep their existing cleanup behavior.
 export function relayServes(service, manifest) {
-  const board = normalizeBoardUrl(service?.board_url);
-  const installed = normalizeBoardUrl(manifest?.board_url);
-  return !board || !installed || board === installed;
+  return !service?.board_url || !manifest?.board_url || sameBoard(service.board_url, manifest.board_url);
 }
 
 export function discoverRelayAgents(home, targetsMap, { baseUrl = null } = {}) {

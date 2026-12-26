@@ -632,3 +632,24 @@ test('uninstalling a service retains its board address with its configured names
   assert.equal(service.board_url, env.BOARD_URL);
   assert.deepEqual(service.bound_agents, ['worker']);
 });
+
+for (const method of ['remove', 'leave']) {
+  test(`one board under two spellings of its address is still one board: ${method}`, async (t) => {
+    const board = await startBoard();
+    t.after(() => board.close());
+    const { home, env } = mkEnv(t, board);
+    const run = (...args) => runProcess(process.execPath, [path.join(ROOT, 'src/cli.js'), ...args], { env });
+    const invite = await board.admin('POST', '/admin/invites', { minutes: 5 });
+    const joined = await run('join', '--url', board.base.replace('http:', 'HTTP:'), '--id', 'worker', '--code', invite.data.code, '--kind', 'other');
+    assert.equal(joined.code, 0, joined.all);
+    env.BOARD_URL = board.base;
+    const target = await run('relay', 'target', 'add', 'notify', '--type', 'webhook', '--url', 'https://hooks.example/one', '--agents', 'worker');
+    assert.equal(target.code, 0, target.all);
+    const routed = await run('agent', 'route', 'worker', '--channel', 'push-webhook', '--route', '{"target":"notify"}');
+    assert.equal(routed.code, 0, routed.all);
+    const gone = method === 'leave' ? await run('leave', '--as', 'worker') : await run('agent', 'remove', 'worker');
+    assert.equal(gone.code, 0, gone.all);
+    assert.doesNotMatch(gone.all, /another board|Kept unverified/i);
+    for (const file of [relayTargetsPath, relayServicePath]) assert.equal(fs.existsSync(file(home)), false, file(home));
+  });
+}

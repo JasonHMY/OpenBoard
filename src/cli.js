@@ -17,7 +17,7 @@ import {
   saveRelayTargets, scanForId, scanForToken, shellQuote, step, stopSharedRelay, SYSTEMD_UNIT_NAME, tokenPath, undoManifest,
   writeStandalone, writeToken,
 } from './install.js';
-import { isAllowedUrlIp, loadRelayState, loadRelayTargets, relayLockPath, relayServes, relayStatePath, relayTargetsPath, runRelayOnce, startRelayLoop } from './relay.js';
+import { isAllowedUrlIp, loadRelayState, loadRelayTargets, relayLockPath, relayServes, relayStatePath, relayTargetsPath, runRelayOnce, sameBoard, startRelayLoop } from './relay.js';
 import {
   assertNotNpxRoot, cleanupLocalFiles, detectModeConflict, getBoardStatus, localDoctorCheck, localHistoryMatcher,
   localEnvPath, localLockPath, localServiceInstall, localServiceUninstall, localUp,
@@ -639,7 +639,7 @@ async function agentRemove(s, id, flags) {
     out('Cleared only the pending local registration. Check the board with its owner.');
     return 0;
   }
-  const otherBoard = manifest?.board_url && manifest.board_url !== authoritativeBoardUrl(s, null, s.publicUrl);
+  const otherBoard = manifest?.board_url && !sameBoard(manifest.board_url, authoritativeBoardUrl(s, null, s.publicUrl));
   if (otherBoard && (!flags.local || (s.env.BOARD_URL && fs.existsSync(tokenPath(s.home, id))))) {
     throw new CliError(2, `This install of ${id} belongs to a different board. Check the board address before removing it.`);
   }
@@ -701,7 +701,7 @@ async function leave(s, id, flags) {
   checkId(id, 'usage: board leave --as <id>');
   const manifest = readManifest(s.home, id);
   const recorded = manifest?.board_url;
-  if (recorded && s.env.BOARD_URL && recorded !== s.url) {
+  if (recorded && s.env.BOARD_URL && !sameBoard(recorded, s.url)) {
     throw new CliError(2, 'BOARD_URL differs from the joined board. Clear the override before leaving.');
   }
   // P1-3 / P2-1: Stop shared relay BEFORE revoking on server if this is the last bound agent.
@@ -879,7 +879,7 @@ async function agentRoute(s, id, flags) {
     throw new CliError(2, 'usage: board agent route <id> --channel pull|push-<name> [--route JSON]');
   }
   const manifest = readManifest(s.home, id);
-  if (manifest?.board_url && manifest.board_url !== authoritativeBoardUrl(s, null, s.publicUrl)) {
+  if (manifest?.board_url && !sameBoard(manifest.board_url, authoritativeBoardUrl(s, null, s.publicUrl))) {
     throw new CliError(2, 'This installation belongs to a different board. Check the board address before changing the route.');
   }
   const channel = String(flags.channel);
@@ -1031,7 +1031,7 @@ function relayTargetCmd(s, actionName, name, flags) {
   for (const id of entry.allowed_agent_ids) {
     const manifest = readManifest(s.home, id);
     const ref = relayInstallRef(manifest);
-    if (ref && manifest.board_url === board) (entry.installs ??= {})[id] = ref;
+    if (ref && sameBoard(manifest.board_url, board)) (entry.installs ??= {})[id] = ref;
   }
   doc.targets[name] = entry;
   saveRelayTargets(s.home, doc);
