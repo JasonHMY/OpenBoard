@@ -685,11 +685,18 @@ async function undoReplies(entries) {
     handleUnauthorized(reqEpoch);
     return;
   }
+  const verify = typeof list[0].group === 'string' && answers.some(unconfirmed);
+  if (verify) {
+    await load({ forceRender: true });
+    if (reqEpoch !== sessionEpoch) return;
+  }
   const expired = (r) => r?.status === 409 && r.data?.error === 'undo_expired';
   answers.forEach((r, i) => {
     const entry = list[i];
     const { qKey, draftBackup } = entry;
-    if ((!r?.status || r.status >= 500) && entry.questionSnapshot.source !== 'card_you'
+    if (verify && !unread.has('board') && unconfirmed(r) && ui.data.questions.some(q => qIdStr(q) === qKey
+        && q.question_version !== entry.questionSnapshot.question_version)) answers[i] = { status: 200 };
+    if (unconfirmed(answers[i]) && entry.questionSnapshot.source !== 'card_you'
         && Date.parse(entry.holdUntil) > Date.now()) {
       Object.assign(entry, { state: 'undoable', suppressedDismiss: false, committedLoadSeq: loadSeq });
       pendingReplies.set(qKey, entry);
@@ -699,11 +706,12 @@ async function undoReplies(entries) {
   });
   persistDrafts();
   const bad = answers.filter((r) => r?.status !== 200);
-  if (!bad.length) showStatusDone(t('undone'));
+  if (verify && unread.has('board')) showStatusError(t('checkBatch'));
+  else if (!bad.length) showStatusDone(t('undone'));
   else if (bad.length < list.length) showStatusError(fill('undoneSome', { n: list.length - bad.length, bad: bad.length }));
   else if (expired(bad[0])) showStatusError(t('undoExpired'));
   else showStatusError(tKnown(bad[0]?.data?.error) || bad[0]?.data?.message || bad[0]?.data?.error || t('undoFailed'));
-  await load({ preservePages: true, forceRender: true });
+  if (!verify) await load({ preservePages: true, forceRender: true });
 }
 
 async function undoCardPendingReply(c, btnEl) {
@@ -1050,18 +1058,20 @@ function whyNotSent(r) {
   return tKnown(r?.data?.error) || r?.data?.message || t('batchNotSent');
 }
 
+const unconfirmed = r => !r?.status || r.status >= 500;
+
 async function answerTogether(rows) {
   const reqEpoch = sessionEpoch;
-  const group = `batch ${++replyEntrySeq}`;
+  const group = crypto.getRandomValues(new Uint32Array(4)).join('-');
   const entries = rows.filter(({ q }) => !pendingReplies.has(qIdStr(q)) && !optimisticUndos.has(qIdStr(q)))
-    .map(({ q, option }) => newReply({ questionSnapshot: q, payload: { option }, answerPreview: option, group, undoMs: BATCH_UNDO_MS }));
+    .map(({ q, option }) => newReply({ questionSnapshot: q, payload: { option, batch_id_str: group }, answerPreview: option, group, undoMs: BATCH_UNDO_MS }));
   if (!entries.length || loggingOut) return;
   flushOldestUndoableIfAtCap();
   render();
   pillApi?.busy(t('saving'));
   let frame;
   let toastId;
-  const bad = [];
+  const bad = [], uncertain = [];
   // Combine answers that arrive in the same frame. Never wait for the slowest one to offer Undo.
   const announce = () => {
     frame = null;
@@ -1073,6 +1083,7 @@ async function answerTogether(rows) {
     settleReplies(saved.filter((e) => Date.parse(e.holdUntil) <= now));
     const active = saved.filter((e) => Date.parse(e.holdUntil) > now);
     if (expired.length) showStatusError(fill('batchExpired', { n: expired.length }));
+    else if (uncertain.length) showStatusError(t('checkBatch'));
     else if (bad.length === entries.length) showStatusError(t('batchNone'));
     else if (active.length) pillApi?.dismiss();
     if (active.length) {
@@ -1089,6 +1100,8 @@ async function answerTogether(rows) {
       if (pendingReplies.get(entry.qKey) !== entry) return true; // already undone on the card
       if (r?.status === 200) {
         replySaved(entry, r.data);
+      } else if (unconfirmed(r)) {
+        uncertain.push(entry);
       } else {
         bad.push(entry);
         pendingReplies.delete(entry.qKey);
@@ -1100,12 +1113,32 @@ async function answerTogether(rows) {
     })();
   }
   await Promise.all(entries.map((entry) => entry.sendPromise));
-  if (reqEpoch !== sessionEpoch || loggingOut) return;
+  if (reqEpoch !== sessionEpoch) return;
+  const verify = uncertain.length > 0;
+  if (verify) {
+    // Identical answers from a different tab must never join this Undo.
+    const [audit] = await Promise.all([api('/owner/audit?limit=500'), load()]);
+    if (reqEpoch !== sessionEpoch) return;
+    for (const entry of uncertain.splice(0)) {
+      if (pendingReplies.get(entry.qKey) !== entry) continue;
+      const answer = ui.data?.answered.find(q => qIdStr(q) === entry.qKey);
+      if (!unread.has('board') && answer?.reply_id_str && audit.data?.entries?.some(e => e.action === 'reply.send'
+          && e.detail?.batch_id_str === group && e.target === `reply:${answer.reply_id_str}`)) {
+        replySaved(entry, answer);
+      } else {
+        pendingReplies.delete(entry.qKey);
+        const open = !unread.has('board') && ui.data.questions.some(q => qIdStr(q) === entry.qKey);
+        (open ? bad : uncertain).push(entry);
+        replyNotes.set(entry.qKey, t(open ? 'batchNotSent' : 'checkBatch'));
+      }
+    }
+    frame ??= requestAnimationFrame(announce);
+  }
   if (frame != null) {
     cancelAnimationFrame(frame);
     announce();
   }
-  await load({ preservePages: true, forceRender: Boolean(bad.length) });
+  if (!verify) await load({ preservePages: true, forceRender: Boolean(bad.length) });
   if (reqEpoch !== sessionEpoch) return;
   // A question the agent rewrote meanwhile is another one now: what is said about it moves along.
   let moved = false;
@@ -2966,7 +2999,7 @@ async function sendTodo(press, verify = null) {
     } catch { /* told below */ }
     if (epoch !== sessionEpoch) return;
     if (r?.status === 401) { handleUnauthorized(epoch); return; }
-    const unknown = !r?.status || r.status >= 500;
+    const unknown = unconfirmed(r);
     if (unknown && !checkingUndo && press.want === had.state) {
       // At the original revision this is a no-op. A change returns the current row, even in a fold.
       verify = sent;

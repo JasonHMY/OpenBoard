@@ -442,3 +442,23 @@ test('a failed independent Undo can retry the same held reply', { skip }, async 
   assert.equal((await owner('GET', '/owner/state')).data.questions.length, 1);
   await clean();
 });
+
+for (const lost of [1, 2]) {
+  test(`reconcile ${lost} lost batch receipts and a lost Undo receipt`, { skip }, async t => {
+    const { b, ask, states } = await board(t);
+    for (const key of ['one', 'two']) await ask('web', key, 'Yes', ['Yes', 'No']);
+    const { evalJs, until } = await openBoardPage(t, b);
+    await evalJs(`const send = fetch;
+      let lose = ${lost}, undo = 1;
+      window.fetch = async (url, init) => {
+        const r = await send(url, init);
+        if ((url === '/owner/reply' && lose-- > 0) || (url === '/owner/reply/undo' && undo-- > 0)) throw new TypeError('lost');
+        return r;
+      };
+      el('.batch-row').click(); el('#batch-all').click(); el('#batch-send').click()`);
+    await until(`${toasts}.includes('2 answered as suggested')`);
+    await evalJs("el('.ds-toast-stack__item:not([data-leaving]) button').click()");
+    await until("el('#async-pill .ds-async-pill__text').textContent === 'Undone'");
+    assert.deepEqual(await states(), { one: 'you', two: 'you' });
+  });
+}
