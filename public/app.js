@@ -3240,7 +3240,7 @@ function updateTodoRow(row, key, todo, project) {
   row.tx.disabled = Boolean(todo.pending && !todo.failed);
   if (todo.pending) row.tx.removeAttribute('aria-expanded');
   else row.tx.setAttribute('aria-expanded', String(open));
-  row.titleText.textContent = todo.title;
+  if (row.titleText.textContent !== todo.title) row.titleText.textContent = todo.title;
   row.proj.textContent = project ?? '';
   const problem = todo.failed ? 'todoRetryAdd' : todo.problem === 'no_agent' ? 'todoNoAgent' : todo.problem === 'not_delivered' ? 'todoNotDelivered' : null;
   row.mark.textContent = problem ? t(problem) : done && todo.by === 'agent' ? t('todoByAgent') : '';
@@ -3306,11 +3306,15 @@ function syncTodoList(list, rows, lines) {
   if (active && active !== document.activeElement && list.contains(active)) active.focus({ preventScroll: true });
 }
 
+const foldVersion = (todos, project, state) => todos.versions?.[`${project} ${state}`] ?? todos;
+
 async function readTodoFold(project, state, more = false) {
   const fold = todoFolds.get(`${project} ${state}`);
   if (!fold || fold.loading) return;
   const epoch = sessionEpoch;
-  Object.assign(fold, { loading: true, error: false, stale: false, snapshot: ui.data.todos });
+  const snapshot = ui.data.todos;
+  Object.assign(fold, { loading: true, error: false, stale: false, snapshot: foldVersion(snapshot, project, state) });
+  const current = () => !fold.stale && fold.snapshot === foldVersion(ui.data.todos, project, state);
   try {
     // Refresh every page the owner has opened, even if another device changed only a note.
     const query = new URLSearchParams({ project, state });
@@ -3326,11 +3330,11 @@ async function readTodoFold(project, state, more = false) {
       for (const item of r.data.items) items.set(item.id, item);
       next = r.data.next;
       pages++;
-    } while (next && pages < target && !fold.stale);
-    if (!fold.stale) Object.assign(fold, { items: [...items.values()], next, pages });
+    } while (next && pages < target && current());
+    if (current()) Object.assign(fold, { items: [...items.values()], next, pages });
   } catch {
     if (epoch !== sessionEpoch) return;
-    fold.error = true;
+    if (current()) fold.error = snapshot;
   }
   fold.loading = false;
   render();
@@ -3383,7 +3387,8 @@ function drawTodoFold(d, project, part) {
   part.button.setAttribute('aria-expanded', String(Boolean(fold?.open)));
   part.body.hidden = !fold?.open;
   if (!fold?.open) return;
-  if (!part.el.hidden && !fold.loading && !fold.error && (fold.stale || fold.snapshot !== d.todos)) readTodoFold(project, part.state);
+  const refresh = fold.error ? fold.error !== d.todos : fold.stale || fold.snapshot !== foldVersion(d.todos, project, part.state);
+  if (!part.el.hidden && !fold.loading && refresh) readTodoFold(project, part.state);
   syncTodoList(part.list, part.rows, shown.map((item) => ({ key: `${part.state} ${item.id}`, todo: item })));
   part.say.textContent = fold.error ? t('loadFailed') : fold.loading && !fold.items.length ? t('todoLoading') : '';
   part.say.hidden = !part.say.textContent;

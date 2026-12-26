@@ -1,0 +1,1 @@
+- Fixed: Reuse unchanged open lists and leave their to-do titles in place across refreshes.

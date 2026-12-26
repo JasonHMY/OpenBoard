@@ -1,7 +1,7 @@
 import { allows, effectivePermissions } from './access.js';
 import { audit, isSqlite, tx } from './db.js';
 import { parsePgBigInt } from './ids.js';
-import { containsBoardSecret } from './secrets.js';
+import { containsBoardSecret, sha256 } from './secrets.js';
 
 // To-dos: what only the owner can do and no agent waits for. One row each, changed item by item. The page
 // (src/server.js) and the agent actions (src/actions.js) both write through here, so the rules are in one place:
@@ -339,16 +339,22 @@ export async function todoSnapshot(pool) {
        where t.state = 'open' or ${UNTOLD} or m.receipt = 'failed' or m.withdrawn_at is not null
        order by t.due_on asc nulls last, t.created_at, t.id`,
     ),
-    pool.query(`select p.name as project, t.state, cast(count(*) as integer) as n from todos t
-      join projects p on p.id = t.project_id where t.state <> 'open' group by p.name, t.state`),
+    pool.query(`select p.name as project, t.state, cast(count(*) as integer) as n,
+      string_agg(cast(t.id as text) || ':' || t.rev || ':' || coalesce(c.version, 0), ',' order by t.id) as revisions
+      from todos t join projects p on p.id = t.project_id
+      left join cards c on c.project_id = t.project_id and c.key = t.card_key
+      where t.state <> 'open' group by p.name, t.state`),
   ]);
-  const byProject = {};
-  for (const { project, state, n } of counts.rows) {
+  const byProject = {}, versions = {};
+  const items = (await shaped(pool, rows.rows)).filter((item) => item.state === 'open' || item.problem);
+  const problems = Map.groupBy(items.filter(i => i.problem), i => `${i.project} ${i.state}`);
+  for (const { project, state, n, revisions } of counts.rows) {
+    const key = `${project} ${state}`;
+    versions[key] = sha256(revisions + JSON.stringify(problems.get(key) ?? []));
     byProject[project] ??= { parked: 0, done: 0, dropped: 0 };
     byProject[project][state] = Number(n);
   }
-  const items = (await shaped(pool, rows.rows)).filter((item) => item.state === 'open' || item.problem);
-  return { items, counts: byProject };
+  return { items, counts: byProject, versions };
 }
 
 // ---- telling the agent

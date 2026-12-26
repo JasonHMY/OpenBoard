@@ -432,3 +432,45 @@ for (const act of ['park', 'back']) {
     assert.equal((await owner('GET', '/owner/state')).data.todos.items.some(i => i.id === first.id), act === 'back');
   });
 }
+
+for (const mode of ['late', 'error', 'retry', 'unchanged']) {
+  test(`fold read: ${mode}`, { skip }, async t => {
+    const { owner, evalJs, until } = await todoPage(t);
+    const set = async (todo, state) => (await owner('POST', '/owner/todo/state', { ...todo, state })).data.todo;
+    const [one, two] = (await owner('GET', '/owner/state')).data.todos.items;
+    const first = await set(one, 'parked');
+    await evalJs('poll()');
+    await evalJs(`const send = fetch; window.reads = 0;
+      window.fetch = async (url, init) => {
+        const r = await send(url, init);
+        if (url.startsWith('/owner/todos?') && ++reads === 1) {
+          await new Promise(resolve => window.release = resolve);
+          if (['error', 'retry'].includes('${mode}')) throw new TypeError('offline');
+        }
+        return r;
+      };
+      el('[data-todo-fold=parked]').click()`);
+    await until('window.release');
+    if (mode === 'unchanged' || mode === 'retry') {
+      await evalJs('release()');
+      if (mode === 'retry') {
+        await until("el('.todo-fold .todo-more:not([hidden])')");
+        await evalJs('poll()');
+      }
+      await until("el('.todo-fold .todo-title')");
+      await evalJs("window.titleNode = el('.todo-fold .todo-title').firstChild.firstChild");
+      for (let i = 0; i < 3; i++) await evalJs('poll()');
+      assert.deepEqual(await evalJs("[reads, titleNode === el('.todo-fold .todo-title').firstChild.firstChild]"), [mode === 'retry' ? 2 : 1, true]);
+      return;
+    }
+    await set(first, 'open');
+    await set(two, 'parked');
+    await evalJs('poll()');
+    await evalJs(`window.seen = [];
+      new MutationObserver(() => seen.push(el('.todo-fold .todo-title')?.textContent))
+        .observe(el('#main'), { childList: true, subtree: true });
+      release()`);
+    await until("reads > 1 && el('.todo-fold .todo-title')?.textContent === 'Book the room'");
+    assert.equal(await evalJs("seen.includes('Sign the form')"), false);
+  });
+}

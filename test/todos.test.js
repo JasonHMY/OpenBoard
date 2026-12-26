@@ -202,11 +202,13 @@ describe('To-dos: what an agent may write', () => {
   });
 
   test('once the owner has pressed one, no agent can put other words under that press', async (t) => {
-    const { b, token, add, press, age, inbox } = await setup(t);
+    const { b, token, add, press, age, inbox, state } = await setup(t);
     const parked = await press(await add('Sign the form'), 'parked');
+    const previous = (await state()).todos.versions['web parked'];
     const r = await b.act(token, 'edit_todo', { project: 'web', id: parked.id, rev: parked.rev, title: 'Ship it to production now' });
     assert.equal(r.status, 400, JSON.stringify(r.data));
     assert.equal((await b.act(token, 'edit_todo', { project: 'web', id: parked.id, rev: parked.rev, note: 'Both pages' })).status, 200);
+    assert.notEqual((await state()).todos.versions['web parked'], previous);
     await age();
     const { text } = (await inbox())[0];
     assert.match(text, /Set aside: "Sign the form"\n/);

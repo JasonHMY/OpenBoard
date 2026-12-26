@@ -307,7 +307,7 @@ The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`)
   (tokens per second, or `null` without a timed reply) for every model used in the last 30 days, fastest first.
   Agents' hours add up by tokens and time; removed agents are left out.
 - `GET /owner/state` also carries `todos`: every `open` to-do, any whose notice could not reach an agent (`problem`
-  `no_agent` or `not_delivered`), and `counts` per project of the folded ones. `GET /owner/todos?project=&state=&cursor=`
+  `no_agent` or `not_delivered`), and per-project `counts` and content `versions` for folded lists. `GET /owner/todos?project=&state=&cursor=`
   reads one fold (`parked`, `done` or `dropped`). `POST /owner/todo/add` (`{"project", "title", "cid"?}`; the same `cid`
   adds once) and `POST /owner/todo/state` (`{"project", "id", "rev", "state"}`; `409` `todo_changed` with the current
   `todo`) are the page's two presses.
