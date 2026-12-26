@@ -1,1 +1,1 @@
-- Fixed: Check interrupted group answers and undos against saved replies and keep other tabs out of the group.
+- Fixed: Check interrupted batch answers and undos, exclude other tabs and keep drafts when a question is rewritten.

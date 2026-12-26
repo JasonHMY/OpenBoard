@@ -388,9 +388,13 @@ for (const change of ['title', 'undo', 'independent undo']) {
 
 test('a refreshed batch drops changed selections only', { skip }, async (t) => {
   const { b, ask, act, owner } = await board(t);
-  for (const key of ['one', 'two', 'three']) await ask('web', key, 'Yes', ['Yes', 'No']);
+  for (const key of ['one', 'two', 'three', 'four']) await ask('web', key, 'Yes', ['Yes', 'No']);
   const { evalJs, clean } = await openBoardPage(t, b);
+  const field = `el('[data-card="web/four"] textarea')`;
+  await evalJs(`${field}.value = 'Hold this'; ${field}.dispatchEvent(new Event('input'))`);
   await evalJs("el('.batch-row').click(); el('#batch-all').click()");
+  const four = (await act('read_card', { project: 'web', key: 'four' })).card;
+  await act('write_card', { project: 'web', key: 'four', ask: 'New wording?', base: four.write_base });
   const { card } = await act('read_card', { project: 'web', key: 'one' });
   await act('write_card', { project: 'web', key: 'one', state: 'you', title: 'Revised', base: card.write_base });
   const q = (await owner('GET', '/owner/state')).data.questions.find(q => q.key === 'two');
@@ -398,7 +402,8 @@ test('a refreshed batch drops changed selections only', { skip }, async (t) => {
   await owner('POST', '/owner/reply/undo', { reply_id: r.data.reply_id_str });
   await evalJs('poll()');
   assert.deepEqual((await evalJs(rows)).map(([title,,, checked]) => [title, checked]).sort(),
-    [['Card three', true], ['Card two', false], ['Revised', false]]);
+    [['Card four', false], ['Card three', true], ['Card two', false], ['Revised', false]]);
+  assert.equal(await evalJs(`${field}.value`), 'Hold this');
   await clean();
 });
 
@@ -535,3 +540,38 @@ test('a linked question refreshes its changed card title and keeps the typed ans
   await until("el('.ds-toast-stack__action')");
   assert.equal((await owner('GET', '/owner/state')).data.answered[0].reply, 'Keep this');
 });
+
+for (const occupied of [false, true]) {
+  test(`batch rewrite recovers the draft with an ${occupied ? 'occupied' : 'empty'} new input`, { skip }, async t => {
+    const { b, act, ask, states } = await board(t);
+    for (const key of ['one', 'two']) await ask('web', key, 'Yes', ['Yes', 'No']);
+    const { evalJs, until } = await openBoardPage(t, b);
+    const box = `el('[data-card="web/two"] textarea')`;
+    const note = `el('[data-card="web/two"] .reply-status')`;
+    const type = value => evalJs(`${box}.value = '${value}'; ${box}.dispatchEvent(new Event('input'))`);
+    await type('Original note');
+    await evalJs(`const send = fetch;
+      window.fetch = async (url, init) => {
+        const r = await send(url, init);
+        if (url === '/owner/reply' && r.status === 409) await new Promise(resolve => window.release = resolve);
+        return r;
+      };
+      el('.batch-row').click(); el('#batch-all').click()`);
+    const { card } = await act('read_card', { project: 'web', key: 'two' });
+    await act('write_card', { project: 'web', key: 'two', base: card.write_base, ask: 'Revised question?' });
+    await evalJs("el('#batch-send').click()");
+    await until('window.release');
+    if (occupied) {
+      await evalJs('poll()');
+      await until(`el('[data-card="web/two"] .ask-text').textContent === 'Revised question?'`);
+      await type('Newer note');
+      await evalJs(`${box}.focus()`);
+    }
+    await evalJs('release()');
+    await until(`el('[data-card="web/two"] .ask-text').textContent === 'Revised question?'`);
+    await until(`${note}?.textContent.includes(${JSON.stringify(STRINGS.en.questionSuperseded)})`);
+    assert.equal(await evalJs(`${box}.value`), occupied ? 'Newer note' : 'Original note');
+    if (occupied) assert.match(await evalJs(`${note}.textContent`), /Original note/);
+    assert.equal((await states()).two, 'you');
+  });
+}

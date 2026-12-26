@@ -1175,7 +1175,7 @@ dialog.modal::backdrop { background: rgb(0 0 0 / 48%); }
 .batch-proj { color: var(--muted); font-size: 13px; }
 .batch-question, .batch-pick { white-space: pre-wrap; }
 .batch-pick { color: var(--accent-text); font-size: 14px; }
-.reply-status.bad { flex-basis: 100%; color: var(--stop); }
+.reply-status.bad { flex-basis: 100%; color: var(--stop); white-space: pre-wrap; overflow-wrap: anywhere; }
 .proj-edit-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
 .proj-edit-row {
   border: 1px solid var(--line);

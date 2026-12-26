@@ -622,6 +622,18 @@ function pruneSyncedReplies(serverData, completedLoadSeq = loadSeq) {
   }
 }
 
+function moveReplyDraft(qKey, next, note) {
+  const draft = ui.drafts.get(qKey);
+  if (draft) {
+    if (ui.drafts.has(next)) note += '\n' + fill('earlierDraft', { text: draft });
+    else ui.drafts.set(next, draft);
+    ui.drafts.delete(qKey);
+    persistDrafts();
+  }
+  replyNotes.set(next, note);
+  replyNotes.delete(qKey);
+}
+
 function resolveSupersededOpenQuestion(oldQKey, cardKeyId) {
   const data = ui.data;
   if (!data) return null;
@@ -947,10 +959,8 @@ async function queueReplyWithUndo({ q, payload, answerPreview, buttonEl, cardEl 
           await load({ preservePages: true, forceRender: true });
           if (reqEpoch === sessionEpoch && draftBackup) {
             const nextQKey = resolveSupersededOpenQuestion(qKey, entry.cardId);
-            if (nextQKey && !ui.drafts.has(nextQKey)) {
-              ui.drafts.set(nextQKey, draftBackup);
-              ui.drafts.delete(qKey);
-              persistDrafts();
+            if (nextQKey && nextQKey !== qKey) {
+              moveReplyDraft(qKey, nextQKey, t('questionSuperseded'));
               render({ animateFlip: false });
             }
           }
@@ -1147,8 +1157,7 @@ async function answerTogether(rows) {
   for (const { qKey, cardId: id } of bad) {
     const next = resolveSupersededOpenQuestion(qKey, id);
     if (!next || next === qKey || !replyNotes.has(qKey)) continue;
-    replyNotes.set(next, replyNotes.get(qKey));
-    replyNotes.delete(qKey);
+    moveReplyDraft(qKey, next, replyNotes.get(qKey));
     moved = true;
   }
   if (moved) render();
@@ -1451,7 +1460,14 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
   for (const item of data.todos?.items ?? []) {
     if (item.cid && todoAdds.get(item.cid)?.project === item.project) todoAdds.delete(item.cid);
   }
-  if ($('batch-dialog').open) openBatch();
+  if ($('batch-dialog').open) {
+    for (const { q } of batch) {
+      const key = qIdStr(q);
+      const next = ui.drafts.has(key) && resolveSupersededOpenQuestion(key);
+      if (next) moveReplyDraft(key, next, t('questionSuperseded'));
+    }
+    openBatch();
+  }
 
   const visibleProjects = data.projects.filter((p) => !p.hidden);
   if (ui.project !== ALL_PROJECT && !visibleProjects.some((p) => p.name === ui.project)) {
@@ -2443,7 +2459,16 @@ function populateCardBody(entry, c, { isYou, q }) {
     && active.getAttribute('data-qkey') === qIdStr(q)
     && entry.questionId === qIdStr(q) && entry.questionVersion === q.question_version,
   );
-  if (activeIsSameReply) return;
+  if (activeIsSameReply) {
+    const note = replyNotes.get(entry.questionId);
+    if (note) {
+      const status = active.form.querySelector('.reply-status');
+      status.textContent = note;
+      status.classList.add('bad');
+      if (!active.value) active.value = ui.drafts.get(entry.questionId) ?? '';
+    }
+    return;
+  }
 
   const nodes = [];
   const holder = holderOf(c);
@@ -3741,7 +3766,7 @@ function questionsView() {
     root: h('div', {}, open.panel, tasks.panel, answered.panel),
     update(d) {
       open.update(d.questions, q => renderStandaloneQuestionCard(q, true), d.questions.length,
-        q => [agentName(q.agent_id), projectLabel(q.project), ui.drafts.get(qIdStr(q))]);
+        q => [agentName(q.agent_id), projectLabel(q.project), ui.drafts.get(qIdStr(q)), replyNotes.get(qIdStr(q))]);
       tasks.update(ui.openTasks, openTaskRow, d.open_tasks_total ?? ui.openTasks.length, task => [
         projectLabel(task.project), agentName(task.agent_id),
         eligibleAgentsForProject(task.project).map(a => [a.id, a.label]),
