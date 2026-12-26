@@ -611,8 +611,12 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
                   from cards c join projects p on p.id = c.project_id
                   order by c.updated_at desc, c.id desc limit ${STATE_CARDS}`),
       pool.query(`select q.id, q.source, q.card_id, q.agent_id, a.label as agent_label, p.name as project, q.card_key as key,
-                         q.body, q.suggest, q.options, q.created_at
+                         q.body, q.suggest, q.options, q.created_at, cast(coalesce(c.version, last_reply.id, 0) as text) as question_version
                   from messages q join agents a on a.id = q.agent_id join projects p on p.id = q.project_id
+                  left join cards c on c.id = q.card_id
+                  left join (select question_id, max(id) as id from messages
+                             where kind = 'reply' and cancelled_at is not null group by question_id) last_reply
+                    on last_reply.question_id = q.id
                   where q.kind = 'question' and q.answered_at is null and q.withdrawn_at is null order by q.id`),
       pool.query(`select q.id, q.source, q.card_id, q.agent_id, a.label as agent_label, a.revoked_at as agent_revoked_at, p.name as project,
                          q.card_key as key, q.body, q.created_at, q.answered_at, q.withdrawn_at, q.superseded_by,
@@ -652,6 +656,8 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     ]);
     const newest = new Set(cards.rows.map((c) => String(c._card_id)));
     const older = kept.rows.filter((c) => !newest.has(String(c._card_id)));
+    // Bind answers to the title actually shown, even if the parallel reads straddled an edit.
+    const versions = new Map([...cards.rows, ...older].map(c => [String(c._card_id), c.version]));
     const mappedCards = withCardStatus([...cards.rows, ...older], agents, cardYouReplies.rows);
     const hasMoreOpenTasks = openTasksRes.rows.length > tasksLimit;
     const openTaskRows = hasMoreOpenTasks ? openTasksRes.rows.slice(0, tasksLimit) : openTasksRes.rows;
@@ -684,6 +690,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
         ...q,
         id: formatWireId(q.id),
         id_str: formatWireIdStr(q.id),
+        question_version: String(versions.get(String(q.card_id)) ?? q.question_version),
         card_id: q.card_id === null ? null : formatWireId(q.card_id),
         card_id_str: formatWireIdStr(q.card_id),
       })),
@@ -790,6 +797,15 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       if (q.source === 'card_you') {
         if (!card || card.state !== 'you' || card.holder !== q.agent_id) {
           throw new HttpError(409, { error: 'question_superseded', message: 'This card is no longer waiting on this decision' });
+        }
+      }
+      if (body.question_version !== undefined) {
+        // Undo reopens the same question. Standalone questions have no card version.
+        const version = card?.version ?? (await c.query(
+          "select cast(max(id) as text) as id from messages where question_id = cast($1 as bigint) and cancelled_at is not null", [q.id],
+        )).rows[0].id ?? 0;
+        if (body.question_version !== String(version)) {
+          throw new HttpError(409, { error: 'question_superseded', message: 'This decision changed. Review it before answering again.' });
         }
       }
       let text;

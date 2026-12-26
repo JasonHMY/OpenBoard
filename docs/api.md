@@ -294,7 +294,8 @@ The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`)
 - `GET /owner/search?query=`: up to 20 cards older than the snapshot whose title, key, project or state contains
   `query`, hidden projects left out, in the same shape as the snapshot's `cards`, computed fields included.
 - `POST /owner/reply`: answer a question (`question_id` plus `option` or `text`, and optional integer `undo_window_ms`
-  from `0` to `15000`). Distinguishes `409 agent_revoked` from `409 question_superseded` and `409 already_answered`.
+  from `0` to `15000`). Include the optional `question_version` string from the displayed question to reject an answer
+  after a card edit or undo. Omitting it preserves the original behavior. Distinguishes `409 agent_revoked` from `409 question_superseded` and `409 already_answered`.
 - `POST /owner/reply/undo`: cancel a reply (`reply_id`) while it is still inside its `hold_until` window and reopen the
   question/card (`409 undo_expired` after release or delivery).
 - `POST /owner/reply/retry`: retry delivery (`action: "retry"`, supersedes the old reply with a fresh one) or reopen the

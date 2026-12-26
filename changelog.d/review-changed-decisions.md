@@ -1,0 +1,1 @@
+- Fixed: Ask for a fresh decision after a card changes or an answer is undone, keeping typed replies and unaffected selections.

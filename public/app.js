@@ -826,17 +826,17 @@ function sayReplied(entries, message, longest) {
   return toastId;
 }
 
-function newReply({ qKey, card = null, payload, answerPreview, group = null, undoMs = UNDO_WINDOW_MS }) {
-  const questionSnapshot = (ui.data?.questions ?? []).find((q) => qIdStr(q) === qKey) ?? null;
+function newReply({ questionSnapshot, payload, answerPreview, group = null, undoMs = UNDO_WINDOW_MS }) {
+  const qKey = qIdStr(questionSnapshot);
   const id = ++replyEntrySeq;
   const entry = {
     id,
     group: group ?? id,
     sessionEpoch,
     qKey,
-    cardId: card ? cardId(card) : (questionSnapshot?.source === 'card_you' && questionSnapshot?.key ? `${questionSnapshot.project}/${questionSnapshot.key}` : null),
+    cardId: questionSnapshot.source === 'card_you' ? cardId(questionSnapshot) : null,
     questionSnapshot,
-    payload: { question_id: qKey, ...payload, undo_window_ms: undoMs },
+    payload: { question_id: qKey, question_version: questionSnapshot.question_version, ...payload, undo_window_ms: undoMs },
     answerPreview,
     draftBackup: ui.drafts.get(qKey) ?? (typeof payload.text === 'string' ? payload.text : ''),
     replyIdStr: null,
@@ -862,7 +862,8 @@ function replySaved(entry, data) {
   entry.state = 'undoable';
 }
 
-async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl, cardEl }) {
+async function queueReplyWithUndo({ q, payload, answerPreview, buttonEl, cardEl }) {
+  const qKey = qIdStr(q);
   if (!qKey || loggingOut || pendingReplies.has(qKey) || optimisticUndos.has(qKey)) return;
 
   // 1. Keep draft intact until the server durably persists the reply with a 5-second undo hold window.
@@ -875,7 +876,7 @@ async function queueReplyWithUndo({ qKey, card, payload, answerPreview, buttonEl
     if (payload.option) buttonEl.textContent = `\u2713 ${payload.option}`;
   }
 
-  const entry = newReply({ qKey, card, payload, answerPreview });
+  const entry = newReply({ questionSnapshot: q, payload, answerPreview });
   const { draftBackup } = entry;
 
   const restoreDraftOnFailure = () => {
@@ -1002,8 +1003,17 @@ function syncBatch() {
 }
 
 function openBatch() {
-  batch = suggestedAnswers(getDisplayData()).map((row) => ({ ...row, box: h('input', { type: 'checkbox', onchange: syncBatch }) }));
-  if (!batch.length) return;
+  const dialog = $('batch-dialog');
+  const rows = suggestedAnswers(getDisplayData());
+  if (!rows.length) { if (dialog.open) dialog.close(); return; }
+  const previous = new Map(dialog.open ? batch.map(row => [qIdStr(row.q), row]) : []);
+  const unchanged = q => previous.has(qIdStr(q)) && previous.get(qIdStr(q)).q.question_version === q.question_version;
+  if (previous.size === rows.length && rows.every(({ q }) => unchanged(q))) return;
+  batch = rows.map(({ q, option }) => {
+    const box = h('input', { type: 'checkbox', onchange: syncBatch });
+    box.checked = unchanged(q) && Boolean(previous.get(qIdStr(q))?.box.checked);
+    return { q, option, box };
+  });
   $('batch-title').textContent = t('batchTitle');
   $('batch-close').textContent = t('close');
   $('batch-all').nextElementSibling.textContent = t('batchAll');
@@ -1016,7 +1026,7 @@ function openBatch() {
         h('span', { class: 'batch-pick', text: q.suggest }),
         option !== q.suggest && h('span', { text: ' \u2192 ' + option }))))));
   syncBatch();
-  $('batch-dialog').showModal();
+  if (!dialog.open) dialog.showModal();
 }
 
 function whyNotSent(r) {
@@ -1029,7 +1039,7 @@ async function answerTogether(rows) {
   const reqEpoch = sessionEpoch;
   const group = `batch ${++replyEntrySeq}`;
   const entries = rows.filter(({ q }) => !pendingReplies.has(qIdStr(q)) && !optimisticUndos.has(qIdStr(q)))
-    .map(({ q, option }) => newReply({ qKey: qIdStr(q), payload: { option }, answerPreview: option, group, undoMs: BATCH_UNDO_MS }));
+    .map(({ q, option }) => newReply({ questionSnapshot: q, payload: { option }, answerPreview: option, group, undoMs: BATCH_UNDO_MS }));
   if (!entries.length || loggingOut) return;
   flushOldestUndoableIfAtCap();
   render();
@@ -1382,6 +1392,7 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
   ui.data = data;
   pruneSyncedReplies(data, seq);
   pruneTodoPresses(seq);
+  if ($('batch-dialog').open) openBatch();
 
   const visibleProjects = data.projects.filter((p) => !p.hidden);
   if (ui.project !== ALL_PROJECT && !visibleProjects.some((p) => p.name === ui.project)) {
@@ -2107,8 +2118,7 @@ function renderDecisionBox(c, q, cardEl) {
         onclick: (ev) => {
           ev.stopPropagation();
           queueReplyWithUndo({
-            qKey,
-            card: c.project && c.key ? c : null,
+            q,
             payload: { option: opt },
             answerPreview: opt,
             buttonEl: btn,
@@ -2128,8 +2138,7 @@ function renderDecisionBox(c, q, cardEl) {
       const text = textarea.value.trim();
       if (!text) return;
       queueReplyWithUndo({
-        qKey,
-        card: c.project && c.key ? c : null,
+        q,
         payload: { text },
         answerPreview: text,
         buttonEl: sendBtn,
@@ -2370,7 +2379,7 @@ function populateCardBody(entry, c, { isYou, q }) {
     && bodyWrap.contains(active)
     && active.tagName === 'TEXTAREA'
     && active.getAttribute('data-qkey') === qIdStr(q)
-    && entry.questionId === qIdStr(q),
+    && entry.questionId === qIdStr(q) && entry.questionVersion === q.question_version,
   );
   if (activeIsSameReply) return;
 
@@ -2400,6 +2409,7 @@ function populateCardBody(entry, c, { isYou, q }) {
     choices()[focusedChoice].focus({ preventScroll: true });
   }
   entry.questionId = isYou ? qIdStr(q) : null;
+  entry.questionVersion = q?.question_version;
 }
 
 function toggleCardExpanded(entry, id, isYou) {
@@ -2695,11 +2705,11 @@ function renderStandaloneQuestionCard(q, showProject) {
 function ensureStandaloneQuestionNode(q, showProject) {
   const qKey = qIdStr(q);
   const existing = standaloneQRegistry.get(qKey);
-  if (existing && existing.el.contains(document.activeElement) && document.activeElement?.getAttribute('data-qkey') === qKey) {
+  if (existing && existing.version === q.question_version && existing.el.contains(document.activeElement) && document.activeElement?.getAttribute('data-qkey') === qKey) {
     return existing.el;
   }
   const el = renderStandaloneQuestionCard(q, showProject);
-  standaloneQRegistry.set(qKey, { el });
+  standaloneQRegistry.set(qKey, { el, version: q.question_version });
   return el;
 }
 

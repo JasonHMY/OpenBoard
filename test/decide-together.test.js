@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { findChrome, openBoardPage } from './chrome.js';
-import { startBoard } from './helpers.js';
+import { setNextSeq, startBoard } from './helpers.js';
 import { STRINGS } from '../public/i18n.js';
 
 const skip = findChrome() ? false : 'Chrome not found';
@@ -356,5 +356,63 @@ test('an English full stop or single quotes decorate a recommendation without ch
   const saved = await states();
   assert.equal(saved.period, 'waiting Ship it');
   assert.equal(saved.quotes, 'waiting Yes');
+  await clean();
+});
+
+for (const change of ['title', 'undo', 'independent undo']) {
+  test(`only stale replies with a version are refused after ${change}`, async (t) => {
+    const { b, act, ask, owner } = await board(t);
+    if (change === 'independent undo') {
+      await act('ask_owner', { project: 'web', question: 'Ready?' });
+      await setNextSeq(b.pool, 'messages', '9007199254740993');
+    } else await ask('web', 'one', 'Yes', ['Yes', 'No']);
+    const read = async () => (await owner('GET', '/owner/state')).data.questions[0];
+    const q = await read();
+    const reply = (version) => owner('POST', '/owner/reply', {
+      question_id: q.id_str, text: 'No', undo_window_ms: 15000, question_version: version,
+    });
+    if (change === 'title') {
+      const { card } = await act('read_card', { project: 'web', key: 'one' });
+      await act('write_card', { project: 'web', key: 'one', state: 'you', title: 'Revised', base: card.write_base });
+    } else {
+      const old = await reply();
+      assert.equal(old.status, 200);
+      assert.equal((await owner('POST', '/owner/reply/undo', { reply_id: old.data.reply_id_str })).status, 200);
+    }
+    const stale = await reply(q.question_version);
+    assert.equal(stale.status, 409);
+    assert.equal(stale.data.error, 'question_superseded');
+    assert.equal((await reply((await read()).question_version)).status, 200);
+  });
+}
+
+test('a refreshed batch drops changed selections only', { skip }, async (t) => {
+  const { b, ask, act, owner } = await board(t);
+  for (const key of ['one', 'two', 'three']) await ask('web', key, 'Yes', ['Yes', 'No']);
+  const { evalJs, clean } = await openBoardPage(t, b);
+  await evalJs("el('.batch-row').click(); el('#batch-all').click()");
+  const { card } = await act('read_card', { project: 'web', key: 'one' });
+  await act('write_card', { project: 'web', key: 'one', state: 'you', title: 'Revised', base: card.write_base });
+  const q = (await owner('GET', '/owner/state')).data.questions.find(q => q.key === 'two');
+  const r = await owner('POST', '/owner/reply', { question_id: q.id_str, option: 'No', undo_window_ms: 15000 });
+  await owner('POST', '/owner/reply/undo', { reply_id: r.data.reply_id_str });
+  await evalJs('poll()');
+  assert.deepEqual((await evalJs(rows)).map(([title,,, checked]) => [title, checked]).sort(),
+    [['Card three', true], ['Card two', false], ['Revised', false]]);
+  await clean();
+});
+
+test('a stale typed reply stays editable for review', { skip }, async (t) => {
+  const { b, act, ask, states } = await board(t);
+  await ask('web', 'one', 'Yes', ['Yes', 'No']);
+  const { evalJs, until, clean } = await openBoardPage(t, b);
+  await evalJs(`el('.reply-form textarea').value = 'Check again';
+    el('.reply-form textarea').dispatchEvent(new Event('input'))`);
+  const { card } = await act('read_card', { project: 'web', key: 'one' });
+  await act('write_card', { project: 'web', key: 'one', state: 'you', title: 'Revised', base: card.write_base });
+  await evalJs("el('.reply-form button').click()");
+  await until("el('.card-title').textContent === 'Revised'");
+  assert.equal((await states()).one, 'you');
+  assert.equal(await evalJs("el('.reply-form textarea:enabled').value"), 'Check again');
   await clean();
 });
