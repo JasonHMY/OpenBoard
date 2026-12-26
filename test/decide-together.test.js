@@ -470,6 +470,69 @@ for (const lost of [1, 2]) {
   });
 }
 
+for (const action of ['answer', 'undo']) {
+  test(`a manual refresh supersedes the batch ${action} check`, { skip }, async t => {
+    const { b, ask, states } = await board(t);
+    for (const key of ['one', 'two']) await ask('web', key, 'Yes', ['Yes', 'No']);
+    const { evalJs, until, press, clean } = await openBoardPage(t, b);
+    const undo = "el('.ds-toast-stack__item:not([data-leaving]) button').click()";
+    await evalJs(`const send = fetch, reads = [];
+      let lost = false;
+      window.fetch = async (url, init) => {
+        const r = await send(url, init);
+        if (!lost && url === '${action === 'answer' ? '/owner/reply' : '/owner/reply/undo'}') {
+          lost = true;
+          throw new TypeError('lost');
+        }
+        if (lost && reads.length < 2 && url.startsWith('/owner/state')) {
+          const data = await r.json();
+          await new Promise(resolve => reads.push(resolve));
+          return Response.json(data);
+        }
+        return r;
+      };
+      el('.batch-row').click(); el('#batch-all').click(); el('#batch-send').click()`);
+    if (action === 'undo') {
+      await until(`${toasts}.includes('2 answered as suggested')`);
+      await evalJs(undo);
+    }
+    await until('reads.length === 1');
+    await press('r', 'KeyR', 82);
+    await until('reads.length === 2');
+    await evalJs('reads[0](); new Promise(requestAnimationFrame)');
+    await evalJs('reads[1](); new Promise(requestAnimationFrame)');
+    if (action === 'answer') {
+      assert.deepEqual(await evalJs(toasts), ['2 answered as suggested']);
+      await evalJs(undo);
+    }
+    await until("el('#async-pill .ds-async-pill__text').textContent === 'Undone'");
+    assert.deepEqual(await states(), { one: 'you', two: 'you' });
+    await clean();
+  });
+}
+
+for (const source of ['reply', 'peer']) {
+  test(`signing out clears both drafts when expiry comes from a ${source}`, { skip }, async t => {
+    const { b, ask } = await board(t);
+    await ask('web', 'one', 'Yes', ['Yes', 'No']);
+    const { evalJs, until, clean } = await openBoardPage(t, b, { before: "if (self === top) localStorage.setItem('wb-project', 'web')" });
+    await evalJs(`el('.todo-add input').value = 'Next item';
+      const box = el('.reply-form textarea');
+      box.value = 'My reply'; box.dispatchEvent(new Event('input'));
+      window.fetch = () => new Promise(resolve => window.expire = () => resolve(Response.json({}, { status: 401 })));
+      el('.reply-form button').click(); el('#logout-side').click()`);
+    if (source === 'peer') {
+      await evalJs(`const key = 'wb-session', oldValue = localStorage.getItem(key);
+        localStorage.setItem(key, '');
+        dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue: '', storageArea: localStorage }))`);
+    }
+    await evalJs('expire()');
+    await until("el('.sign-in-box')");
+    assert.deepEqual(await evalJs("[sessionStorage.getItem('wb-reply-drafts'), el('#todo-recovery')]"), [null, null]);
+    await clean();
+  });
+}
+
 test('simultaneous batches with repeated titles identify each question', { skip }, async t => {
   const { b, act } = await board(t);
   const prompts = ['Move tables?', 'Book chairs?', 'Send maps?', 'Order lunch?'];
