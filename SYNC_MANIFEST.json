@@ -1,7 +1,7 @@
 {
   "version": 1,
   "source_commit": "ad8d794d30c3390c2519b46dc92614d66e665042",
-  "design_system_commit": "ac393eb2408855412975e58821626066d39504e0",
+  "design_system_commit": "501dcec3825699908b781bd33650eb41169312ba",
   "assets": [
     {
       "path": "public/icon.svg",
@@ -42,26 +42,26 @@
     {
       "path": "public/wb-body.js",
       "kind": "text",
-      "bytes": 36279,
-      "sha256": "9bf1ff8e3f23332d3d91092ae3d4c17fac550ebb80c78c36728bb3775af0db4c"
+      "bytes": 35108,
+      "sha256": "d03055dc01b70c265ca685b655f69fa575be385d2f7ae8c9c6f2b57a8f638f19"
     },
     {
       "path": "public/design-system/tokens.css",
       "kind": "css",
-      "bytes": 16286,
-      "sha256": "bc123a2ac270804193bd60d07f6586142bdf585ae8aae109098b192afa42f2ec"
+      "bytes": 16346,
+      "sha256": "e395ba9542e02f14a0e8cf4ed25a8abdb2ff4c64c956bf664d0704fae72d3030"
     },
     {
       "path": "public/design-system/components.css",
       "kind": "css",
-      "bytes": 191553,
-      "sha256": "7b9517087de512881c444ce92dfe583888dd27d4e0cf90f6dba958a34d906100"
+      "bytes": 216761,
+      "sha256": "d0f2f3f54d8ecbbc477ddfc4825569e0e9a541e9dfc93f4074a6f5a8318c1062"
     },
     {
       "path": "public/design-system/ds.js",
       "kind": "text",
-      "bytes": 340036,
-      "sha256": "cac7d14521ce488360adaec239d4872639caf7dc397411e40e7cb47ad9d64900"
+      "bytes": 422143,
+      "sha256": "073ab23b6a9b52d3f03c9b2c1fd0e48e0ca251b759db61a967d07a26c8b8bf6e"
     }
   ]
 }

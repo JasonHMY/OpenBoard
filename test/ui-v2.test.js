@@ -229,7 +229,9 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
 
     // Verify auto light, auto dark, OS-dark + manual light, and OS-light + manual dark
     // including real rendered overdue chips on tinted you/stopped cards and .pri-btn / .badge.ok contrast >= 4.5.
-    const measureThemeContrast = async () => cdp.evalJs(`(() => {
+    // The day has no ground of its own, so it is read on the card, whose ground fades from one theme to the next: measured once it stands.
+    const measureThemeContrast = async () => cdp.evalJs(`(async () => {
+      await Promise.all(document.getAnimations().filter((a) => a.effect.getComputedTiming().iterations !== Infinity).map((a) => a.finished.catch(() => {})));
       const parseColor = (str) => {
         const s = String(str || '').trim();
         const srgb = /^color\\(srgb\\s+([\\d.]+)\\s+([\\d.]+)\\s+([\\d.]+)(?:\\s*\\/\\s*([\\d.]+))?\\)$/.exec(s);
@@ -284,6 +286,7 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
         youOverdueContrast: youChip ? contrast(youChip) : 0,
         stopOverdueContrast: stopChip ? contrast(stopChip) : 0,
         priContrast: priBtn ? contrast(priBtn) : 0,
+        softContrast: Math.min(...[...document.querySelectorAll('.soft-btn')].filter((el) => el.checkVisibility()).map(contrast)),
       };
     })()`);
 
@@ -295,6 +298,7 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     assert.ok(autoLight.youOverdueContrast >= 4.5, `autoLight you overdue ${autoLight.youOverdueContrast}`);
     assert.ok(autoLight.stopOverdueContrast >= 4.5, `autoLight stop overdue ${autoLight.stopOverdueContrast}`);
     assert.ok(autoLight.priContrast >= 4.5, `autoLight pri ${autoLight.priContrast}`);
+    assert.ok(autoLight.softContrast >= 4.5, `autoLight soft ${autoLight.softContrast}`);
 
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
     const autoDark = await measureThemeContrast();
@@ -303,6 +307,7 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     assert.ok(autoDark.youOverdueContrast >= 4.5, `autoDark you overdue ${autoDark.youOverdueContrast}`);
     assert.ok(autoDark.stopOverdueContrast >= 4.5, `autoDark stop overdue ${autoDark.stopOverdueContrast}`);
     assert.ok(autoDark.priContrast >= 4.5, `autoDark pri ${autoDark.priContrast}`);
+    assert.ok(autoDark.softContrast >= 4.5, `autoDark soft ${autoDark.softContrast}`);
 
     await cdp.evalJs(`document.documentElement.setAttribute('data-theme', 'light')`);
     const osDarkManualLight = await measureThemeContrast();
@@ -660,7 +665,7 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
         return prevFetch(url, init);
       };
     })()`);
-    await cdp.evalJs(`document.querySelector('[data-card="backend/ship-v2"] .opt-first').click()`);
+    await cdp.evalJs(`document.querySelector('[data-card="backend/ship-v2"] .opt-btn').click()`);
     await waitForUi(`document.querySelector('[data-section="waiting"] [data-card="backend/ship-v2"]')
       && document.querySelector('.ds-toast-stack__action')`, 'saved decision and Undo button');
     assert.equal(await cdp.evalJs(`window.__replyPostCount`), 1, 'reply must POST immediately with server-side undo_window_ms');
@@ -677,9 +682,9 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       && document.querySelector('[data-section="you"] [data-card="backend/ship-v2"] [data-card-close]:disabled')`,
       'optimistic undo while the response is held');
     await cdp.evalJs('window.__releaseUndo()');
-    await waitForUndo('ship-v2', 1, '.opt-first');
+    await waitForUndo('ship-v2', 1, '.opt-btn');
 
-    await cdp.evalJs(`document.querySelector('[data-card="backend/ship-v2"] .opt-first').click()`);
+    await cdp.evalJs(`document.querySelector('[data-card="backend/ship-v2"] .opt-btn').click()`);
     await waitForUi(`window.__replyStatuses[1] === 200
       && document.querySelector('[data-section="waiting"] [data-card="backend/ship-v2"]')`, 'saved second decision');
     assert.equal(await cdp.evalJs('window.__replyPostCount'), 2);
@@ -787,7 +792,7 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     await cdp.evalJs(`(() => {
       document.querySelector('#vlist [data-nav-key="view:questions"]').click();
       const qCard = [...document.querySelectorAll('.card[data-question]')].find((el) => el.textContent.includes('Approve from Inbox view?'));
-      qCard?.querySelector('.opt-first')?.click();
+      qCard?.querySelector('.opt-btn')?.click();
     })()`);
     const inboxUndo = `[...document.querySelectorAll('.ds-toast-stack__item')]
       .find(item => item.textContent.includes('Approve Inbox'))?.querySelector('.ds-toast-stack__action')`;
@@ -935,7 +940,9 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       window.__heldPostIndex = before + 3;
       window.__fourthReply = new Promise(resolve => { window.__releaseFourth = resolve; });
       for (const n of [1, 2, 3, 4]) {
-        document.querySelector('[data-card="backend/undo-cap-' + n + '"] .opt-first').click();
+        const card = document.querySelector('[data-card="backend/undo-cap-' + n + '"]');
+        if (!card.classList.contains('open')) card.querySelector('.card-top').click();
+        card.querySelector('.opt-btn').click();
       }
       return before;
     })()`);
@@ -965,8 +972,8 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     }
     assert.equal(await cdp.evalJs(`Boolean(document.querySelector('[data-card="backend/undo-cap-1"] [data-card-undo]'))`), true);
     await cdp.evalJs(`document.querySelector('[data-card="backend/undo-cap-1"] [data-card-undo]').click()`);
-    await waitForUndo('undo-cap-1', 3, '.opt-first');
-    await cdp.evalJs(`document.querySelector('[data-card="backend/undo-cap-1"] .opt-first').click()`);
+    await waitForUndo('undo-cap-1', 3, '.opt-btn');
+    await cdp.evalJs(`document.querySelector('[data-card="backend/undo-cap-1"] .opt-btn').click()`);
     await waitForUi(`window.__replyStatuses[${postsBeforeCap + 4}] === 200 && ${waitingForCap(1)}`,
       'first trimmed reply saved again before logout');
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
@@ -1000,14 +1007,21 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     }
 
     // 10. R2 P1 regression: 401 during reply submit MUST preserve uncommitted drafts across re-login in the same tab!
+    // One decision stands open at a time.
+    const unfold = `const unfold = (key) => {
+      const card = document.querySelector('[data-card="backend/' + key + '"]');
+      if (!card.classList.contains('open')) card.querySelector('.card-top').click();
+      return card;
+    };`;
     const link2 = (await board.admin('POST', '/admin/login-links', {})).data.url;
     await cdp.send('Page.navigate', { url: link2 });
     for (let i = 0; i < 40; i += 1) {
-      if (await cdp.evalJs(`Boolean(document.querySelector('[data-card="backend/qview-sync"] textarea'))`)) break;
+      if (await cdp.evalJs(`Boolean(document.querySelector('[data-section="you"] [data-card="backend/qview-sync"]'))`)) break;
       await new Promise((r) => setTimeout(r, 100));
     }
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     await cdp.evalJs(`(() => {
+      ${unfold}
       const prevFetch = window.fetch.bind(window);
       window.fetch = async (url, init) => {
         if (String(url) === '/owner/reply') {
@@ -1015,10 +1029,10 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
         }
         return prevFetch(url, init);
       };
-      const ta2 = document.querySelector('[data-card="backend/err-restore"] textarea');
+      const ta2 = unfold('err-restore').querySelector('textarea');
       ta2.value = 'Draft two survives 401';
       ta2.dispatchEvent(new Event('input'));
-      const ta1 = document.querySelector('[data-card="backend/qview-sync"] textarea');
+      const ta1 = unfold('qview-sync').querySelector('textarea');
       ta1.value = 'Draft one survives 401';
       ta1.dispatchEvent(new Event('input'));
       document.querySelector('[data-card="backend/qview-sync"] .reply-form').requestSubmit();
@@ -1033,13 +1047,14 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
     const link3 = (await board.admin('POST', '/admin/login-links', {})).data.url;
     await cdp.send('Page.navigate', { url: link3 });
     for (let i = 0; i < 40; i += 1) {
-      if (await cdp.evalJs(`Boolean(document.querySelector('[data-card="backend/qview-sync"] textarea'))`)) break;
+      if (await cdp.evalJs(`Boolean(document.querySelector('[data-section="you"] [data-card="backend/qview-sync"]'))`)) break;
       await new Promise((r) => setTimeout(r, 100));
     }
-    const restoredAfter401 = await cdp.evalJs(`({
-      d1: document.querySelector('[data-card="backend/qview-sync"] textarea')?.value || '',
-      d2: document.querySelector('[data-card="backend/err-restore"] textarea')?.value || '',
-    })`);
+    const restoredAfter401 = await cdp.evalJs(`(() => {
+      ${unfold}
+      const [d1, d2] = ['qview-sync', 'err-restore'].map((key) => unfold(key).querySelector('textarea').value);
+      return { d1, d2 };
+    })()`);
     assert.equal(restoredAfter401.d1, 'Draft one survives 401');
     assert.equal(restoredAfter401.d2, 'Draft two survives 401');
 

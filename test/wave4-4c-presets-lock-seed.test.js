@@ -151,7 +151,7 @@ test('up --seed adds only owner cards to an empty board and never restores or re
   assert.equal(JSON.parse(rows[0].steps).length, 3);
   const { rich } = createRichBodyRenderer();
   assert.match(rich(rows[0].body, []), /class="v-metrics"/);
-  assert.match(rich(rows[1].body, []), /data-wb-diff-toggle/);
+  assert.match(rich(rows[1].body, []), /class="v-diff/);
   assert.match(rich(rows[1].body, []), /<details class="v-disc"/);
   assert.equal(rows[2].look, 1);
   assert.equal((await cmd('up', '--seed')).code, 0);

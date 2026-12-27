@@ -1,0 +1,5 @@
+- Changed: One decision in Needs you stands open at a time. After an answer the next one opens, Undo opens the answered one again, and a folded one says when it holds words not sent yet.
+- Changed: An option is written once. The suggested option is the one solid button, and a screen reader hears that it is suggested.
+- Changed: The button of an option compared in the card text shows its name alone when the rest of it stands there word for word. The whole option is sent as before.
+- Changed: A before and after comparison lists only the rows that changed, without a button to switch views, and says so when none did.
+- Changed: Metrics, progress, tabs and details in a card have no frame of their own, the project and the due day are plain words under the title, and the button for a new task is a light one.

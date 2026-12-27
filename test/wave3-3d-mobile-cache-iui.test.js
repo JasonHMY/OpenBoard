@@ -123,7 +123,7 @@ test('review language and interactive block labels are paired', () => {
   assert.equal(STRINGS.zh.tabAgents, '\u667a\u80fd\u4f53');
   assert.match(STRINGS.zh.noProjects, /\u300cboard project add .+\u300d/);
   for (const key of ['moreMenu', 'newVersionAvailable', 'refreshNow', 'metricsLabel', 'diffLabel',
-    'diffBefore', 'diffAfter', 'diffSplit', 'diffChanges', 'diffEmpty', 'optionsLabel',
+    'diffBefore', 'diffAfter', 'diffEmpty', 'optionsLabel',
     'optionRecommended', 'optionPick', 'tabsLabel', 'detailsLabel']) assert.ok(STRINGS.en[key] && STRINGS.zh[key]);
 });
 
@@ -143,7 +143,7 @@ test('390px touch menu, live selections, keyed rows and rich card state under st
     'Details: Notes', '  Extra context',
   ].join('\n');
   await board.act(token, 'write_card', { project: 'mobile', key: 'sample', state: 'you',
-    base: null, title: 'Review changes', ask: 'Ready?', body, options: ['Alpha', 'Beta'] });
+    base: null, title: 'Review changes', ask: 'Ready?', body, options: ['Go', 'Stop'] });
   const link = (await board.admin('POST', '/admin/login-links', {})).data.url;
   const { send, evalJs, on, close } = await openCdp(chrome, tempDir('mobile'));
   t.after(close);
@@ -213,22 +213,22 @@ test('390px touch menu, live selections, keyed rows and rich card state under st
   await evalJs(`click('#top-more'); click('#lang-top')`);
   assert.equal(await evalJs(`first('.v-metrics').ariaLabel`), STRINGS.zh.metricsLabel);
   await evalJs(`click('#top-more'); click('#lang-top'); click('[data-wb-tab-idx="1"]');
-    click('[data-wb-diff-toggle]'); click('.v-disc summary'); click('.v-opt.is-rec button')`);
+    click('.v-disc summary'); click('.v-opt.is-rec button')`);
   await ready('first(".v-disc").open');
   assert.equal(await evalJs(`first('.decision-box textarea').value`), 'Alpha');
   assert.equal(await evalJs('window.replyAttempts || 0'), 0);
   await evalJs(`window.revision = 1; window.poll()`);
   await ready('first("#main").textContent.includes("Revision 1")');
   assert.deepEqual(await evalJs(`[first('[data-wb-tab-idx="1"]').ariaSelected,
-    first('[data-wb-diff-toggle]').ariaPressed, first('.v-disc').open, first('#update-banner').hidden,
-    first('.decision-box textarea').value]`), ['true', 'true', true, false, 'Alpha']);
+    first('.v-disc').open, first('#update-banner').hidden,
+    first('.decision-box textarea').value]`), ['true', true, false, 'Alpha']);
   await evalJs(`document.dispatchEvent(new Event('visibilitychange'))`);
   for (const [index, selector, label] of [[1, '.ask-text', 'Question'], [2, 'tbody tr', 'Agent'], [3, 'tbody tr', 'Activity']]) {
     await evalJs(`click('.mview:nth-child(${index})')`);
     await ready(`first('${selector}') && first('#main').textContent.includes('${label} ')`);
     if (index === 1) {
-      await evalJs(`click('.opt-first')`);
-      await ready('window.replyAttempts === 1 && !first(".opt-first").disabled');
+      await evalJs(`click('.opt-btn')`);
+      await ready('window.replyAttempts === 1 && !first(".opt-btn").disabled');
       assert.equal(await evalJs(`first('.decision-box textarea').value`), 'Alpha');
     }
     await evalJs(`window.row = first('${selector}'); window.container = first('#main').firstElementChild;

@@ -4,7 +4,7 @@ import { findChrome, openCdp, ownPoll } from './chrome.js';
 import { startBoard, tempDir } from './helpers.js';
 
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
-const BTN = '[data-card="app/pick"] .opt-first';
+const BTN = '[data-card="app/pick"] .opt-btn';
 
 async function open(t, width = 1280) {
   const board = await startBoard();

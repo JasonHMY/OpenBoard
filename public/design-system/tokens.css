@@ -82,6 +82,8 @@
   --font-size-caption: 12px;
   --font-size-caption2: 11px;
   --font-tracking-display: 0px;
+  --font-leading-note: 1.5;
+  --font-leading-reading: 1.65;
   --typography-display-font: 700 34px/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", system-ui, sans-serif;
   --typography-display-tracking: 0px;
   --typography-figure-font: 700 28px/1.15 ui-rounded, "SF Pro Rounded", -apple-system, "PingFang SC", system-ui, sans-serif;
