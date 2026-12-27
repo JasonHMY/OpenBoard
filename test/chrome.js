@@ -130,6 +130,8 @@ export async function openBoardPage(t, b, { width = 1280, height = 900, mobile =
     window.setInterval = (run) => { window.poll = run; return 1; };
     window.el = (s) => document.querySelector(s);
     window.all = (s) => [...document.querySelectorAll(s)];
+    // One decision stands open at a time: a test opens the one it is about.
+    window.unfold = (s) => { const card = el(s); if (!card.classList.contains('open')) card.querySelector('.card-top').click(); return card; };
     ${before}` });
   const url = demo ? `${b.base}/demo` : (await b.admin('POST', '/admin/login-links', {})).data.url;
   await cdp.send('Page.navigate', { url });

@@ -194,7 +194,7 @@ describe('Sidebar project list and project icons', () => {
       const row = document.querySelector('.proj-edit-row');
       row.querySelector('.icon-pick').click();
       row.querySelector('[data-icon="rocket"]').click();
-      row.querySelector('.pri-btn').click();
+      row.querySelector('.soft-btn').click();
     })()`);
     await until(`document.querySelector('[data-nav-key="proj:api-server"] use').getAttribute('href') === '#p-rocket'`);
     await cdp.evalJs(`document.getElementById('projects-close').click()`);

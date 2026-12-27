@@ -45,8 +45,6 @@ const DEFAULT_LABELS = {
   diffLabel: 'Comparison',
   beforeLabel: 'Before',
   afterLabel: 'After',
-  splitLabel: 'Side by side',
-  changesLabel: 'Changes only',
   emptyChangesLabel: 'No differences',
   recommended: 'Recommended',
   pickLabel: 'Choose',
@@ -122,25 +120,11 @@ function selectTab(block, index) {
   return active;
 }
 
-function showDiff(block, mode) {
-  const changes = mode === 'changes';
-  const button = block.querySelector('[data-wb-diff-toggle]');
-  button.setAttribute('aria-pressed', String(changes));
-  button.textContent = changes ? button.dataset.wbSplit : button.dataset.wbChanges;
-  let any = false;
-  for (const row of block.querySelectorAll('[data-wb-diff-changed]')) {
-    row.hidden = changes && row.dataset.wbDiffChanged === '0';
-    if (!row.hidden) any = true;
-  }
-  block.querySelector('.ds-iui-diff__empty').hidden = !changes || any;
-}
-
 export function hydrateInteractiveBlocks(root, opts = {}) {
   if (!root?.querySelectorAll) return;
   for (const block of root.querySelectorAll('[data-wb-block-id]')) {
     const state = opts.getState?.(block.dataset.wbBlockId);
     if (block.hasAttribute('data-wb-tabs')) selectTab(block, state);
-    else if (block.querySelector('[data-wb-diff-toggle]')) showDiff(block, state);
     else if (block.matches('details')) {
       if (typeof state === 'boolean') block.open = state;
       // Setting open during restoration also queues a native toggle event.
@@ -151,7 +135,7 @@ export function hydrateInteractiveBlocks(root, opts = {}) {
   if (boundRoots.has(root)) return;
   boundRoots.add(root);
   function activate(event) {
-    const button = event.target.closest?.('[data-wb-tab-idx], [data-wb-diff-toggle], [data-wb-option-pick]');
+    const button = event.target.closest?.('[data-wb-tab-idx], [data-wb-option-pick]');
     const block = button?.closest('[data-wb-block-id]');
     if (!block || !root.contains(block)) return;
     const { setState, onPickOption } = blockOptions.get(root);
@@ -168,10 +152,6 @@ export function hydrateInteractiveBlocks(root, opts = {}) {
       }
       const active = selectTab(block, index);
       setState?.(id, active);
-    } else if (event.type === 'click' && button.hasAttribute('data-wb-diff-toggle')) {
-      const mode = button.getAttribute('aria-pressed') === 'true' ? 'split' : 'changes';
-      showDiff(block, mode);
-      setState?.(id, mode);
     } else if (event.type === 'click') {
       onPickOption?.(button.dataset.wbOptionPick, button);
     }
@@ -464,7 +444,7 @@ export function createRichBodyRenderer(opts = {}) {
       ? `<span class="cover-outdated">${content}</span> <span class="cover-old-label">${escHtml(labels.outdated)}</span>`
       : content);
     const boxed = (l) => [...l.matchAll(/\u0000(\d+)\u0000/g)].some((m) => codes[m[1]].box);
-    const counts = { tabs: 0, opts: 0, diff: 0, disc: 0 };
+    const counts = { tabs: 0, opts: 0, disc: 0 };
     const blockId = kind => `data-wb-block-id="${kind}-${counts[kind]++}"`;
     // Attributes and button labels must never contain markup, even for inline code or links.
     const asWritten = s => plain(s.replace(/\u0000(\d+)\u0000/g, (_, n) => codes[n].c), ownerBody);
@@ -501,18 +481,14 @@ export function createRichBodyRenderer(opts = {}) {
           || r.every(x => SEP_CELL_RE.test(x)))) return result();
         const cell = (side, label, value) => `<div class="ds-iui-diff__cell ds-iui-diff__cell--${side}">`
           + `<span class="ds-iui-diff__cell-tag">${escHtml(label)}</span>${content(value)}</div>`;
-        const list = rows.map(([field, before, after]) => {
-          const changed = textOnly(before) !== textOnly(after);
-          return `<div class="ds-iui-diff__row" data-wb-diff-changed="${+changed}" data-changed="${changed}">`
-            + `<div class="ds-iui-diff__row-label">${textOnly(field)}</div><div class="ds-iui-diff__pair">`
-            + cell('before', labels.beforeLabel, before) + cell('after', labels.afterLabel, after) + '</div></div>';
-        });
-        return result(`<div class="v-diff ds-iui-diff" ${blockId('diff')}><div class="ds-iui-diff__head">`
-          + `<span class="ds-iui-diff__label">${title ? textOnly(title) : escHtml(labels.diffLabel)}</span>`
-          + `<button type="button" data-wb-diff-toggle aria-pressed="false" data-wb-split="${escHtml(labels.splitLabel)}"`
-          + ` data-wb-changes="${escHtml(labels.changesLabel)}">${escHtml(labels.changesLabel)}</button></div>`
-          + `<div class="ds-iui-diff__list">${list.join('')}</div>`
-          + `<div class="ds-iui-diff__empty" hidden>${escHtml(labels.emptyChangesLabel)}</div></div>`);
+        // Only what differs is listed; with no difference at all one line says so.
+        const list = rows.filter(([, before, after]) => textOnly(before) !== textOnly(after)).map(([field, before, after]) =>
+          `<div class="ds-iui-diff__row" data-changed="true"><div class="ds-iui-diff__row-label">${textOnly(field)}</div>`
+            + `<div class="ds-iui-diff__pair">${cell('before', labels.beforeLabel, before)}${cell('after', labels.afterLabel, after)}</div></div>`);
+        return result('<div class="v-diff ds-iui-diff"><div class="ds-iui-diff__head">'
+          + `<span class="ds-iui-diff__label">${title ? textOnly(title) : escHtml(labels.diffLabel)}</span></div>`
+          + (list.length ? `<div class="ds-iui-diff__list">${list.join('')}</div>`
+            : `<div class="ds-iui-diff__empty">${escHtml(labels.emptyChangesLabel)}</div>`) + '</div>');
       }
       const options = line.match(optionRe);
       if (options) {

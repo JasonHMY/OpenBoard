@@ -1,5 +1,5 @@
 import {
-  asyncPill, autoHeight, closeSheet, drawer, flip, glide, morphTray, numberFlow, openSheet, toastStack,
+  asyncPill, autoHeight, closeSheet, drawer, flip, glide, keepAnchor, morphTray, numberFlow, openSheet, toastStack,
 } from './design-system/ds.js';
 import { createDemoStore } from './demo-data.js';
 import { BODY_PATTERNS, BODY_TAG_CLASS, dayIn, formatWhen, STRINGS } from './i18n.js';
@@ -33,7 +33,6 @@ const ui = {
   othersOpen: false,
   folds: {},
   openCards: new Set(),
-  collapsedYou: new Set(),
   drafts: new Map(),
   taskPagesLoaded: 1,
   openTasks: [],
@@ -237,8 +236,6 @@ function buildRichRenderer() {
       diffLabel: t('diffLabel'),
       beforeLabel: t('diffBefore'),
       afterLabel: t('diffAfter'),
-      splitLabel: t('diffSplit'),
-      changesLabel: t('diffChanges'),
       emptyChangesLabel: t('diffEmpty'),
       recommended: t('optionRecommended'),
       pickLabel: t('optionPick'),
@@ -672,7 +669,9 @@ async function undoReplies(entries) {
     if (entry.draftBackup) ui.drafts.set(entry.draftKey + ':undo', entry.draftBackup);
   }
   persistDrafts();
+  youWanted = list[0].cardId ?? questionId(list[0].questionSnapshot);
   render({ animateFlip: true });
+  youWanted = '';
 
   const answers = await Promise.all(list.map((entry) => api('/owner/reply/undo', { reply_id: entry.replyIdStr }).catch(() => null)));
   if (reqEpoch !== sessionEpoch) return;
@@ -733,15 +732,17 @@ async function undoCardPendingReply(c, btnEl) {
   if (r.status === 200) {
     clearPendingReplyByIds({ replyIdStr, questionIdStr });
     showStatusDone(t('undone'));
+    youWanted = cardId(c);
   } else if (r.status === 409 && r.data?.error === 'undo_expired') {
     showStatusError(t('undoExpired'));
   } else {
     showStatusError(tKnown(r.data?.error) || r.data?.message || r.data?.error || t('undoFailed'));
   }
   await load({ preservePages: true, forceRender: true });
+  youWanted = '';
 }
 
-async function retryOrReopenReply({ replyIdStr, action, btnEl, peerBtns = [], statusEl = null }) {
+async function retryOrReopenReply({ replyIdStr, action, btnEl, peerBtns = [], statusEl = null, card = null }) {
   if (!replyIdStr || loggingOut || btnEl?.disabled) return;
   const allBtns = [btnEl, ...peerBtns].filter(Boolean);
   for (const b of allBtns) b.disabled = true;
@@ -765,7 +766,9 @@ async function retryOrReopenReply({ replyIdStr, action, btnEl, peerBtns = [], st
   }
   if (r.status === 200) {
     showStatusDone(action === 'retry' ? t('replyRetried') : t('replyReopened'));
+    if (card && action === 'reopen') youWanted = cardId(card);
     await load({ preservePages: true, forceRender: true });
+    youWanted = '';
     return;
   }
   for (const b of allBtns) b.disabled = false;
@@ -896,19 +899,20 @@ async function queueReplyWithUndo({ q, payload, answerPreview, buttonEl, cardEl 
   if (cardEl) {
     cardEl.querySelectorAll('.decision-box button, .decision-box textarea').forEach((el) => { el.disabled = true; });
   }
+
+  const entry = newReply({ questionSnapshot: q, payload, answerPreview });
+  const label = buttonEl ? [...buttonEl.childNodes] : [];
   if (buttonEl) {
     buttonEl.classList.add('is-confirmed');
     if (payload.option) buttonEl.textContent = `\u2713 ${payload.option}`;
   }
-
-  const entry = newReply({ questionSnapshot: q, payload, answerPreview });
   const restoreDraftOnFailure = () => {
     pendingReplies.delete(qKey);
     // A failed send must not leave a reused question row locked or marked as sent.
     if (cardEl?.hasAttribute('data-question')) {
       cardEl.querySelectorAll('.decision-box button, .decision-box textarea').forEach(el => { el.disabled = false; });
       buttonEl?.classList.remove('is-confirmed');
-      if (buttonEl && payload.option) buttonEl.textContent = payload.option;
+      buttonEl?.replaceChildren(...label);
     }
   };
 
@@ -975,6 +979,65 @@ async function queueReplyWithUndo({ q, payload, answerPreview, buttonEl, cardEl 
   })();
 
   await entry.sendPromise;
+}
+
+// Whether an option is the one a comparison calls name, by itself or with more words after it.
+const AFTER_NAME = /^(?:\s*[:\uff1a,\uff0c\u3001(\uff08|\u2014]|\s+[-\u2013])\s*/;
+const optionNamed = (option, name) => option === name || (option.startsWith(name) && AFTER_NAME.test(option.slice(name.length)));
+const clauses = (text) => text.split(/[,;\uff0c\uff1b\u3002]|\.(?=\s|$)/).map((part) => part.trim().replace(/^[+-]\s+/, '')).filter(Boolean);
+
+// A choice compared in the text: its name, and what is said of it there.
+function comparedChoice(pick) {
+  const said = [];
+  const walk = document.createTreeWalker(pick.parentElement, NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) if (!pick.contains(walk.currentNode)) said.push(...clauses(walk.currentNode.data));
+  return { name: pick.dataset.wbOptionPick, said };
+}
+
+// The button of an option compared in the text says its name alone when all the rest of it stands in that choice word for
+// word. A condition told nowhere else stays on the button. What is sent is always the whole option.
+function shortName(option, options, compared) {
+  const named = compared.filter(({ name }) => optionNamed(option, name));
+  if (named.length !== 1 || options.filter((other) => optionNamed(other, named[0].name)).length !== 1) return option;
+  const [{ name, said }] = named;
+  const rest = option.slice(name.length).replace(AFTER_NAME, '').replace(/[)\uff09]\s*$/, '');
+  return clauses(rest).every((part) => said.includes(part)) ? name : option;
+}
+
+// ---- One decision stands open at a time: the first, until the owner opens another or folds it. Each page keeps its own,
+// with the order it was drawn in: when the open one has been answered, the one after it opens.
+const youPages = new Map(); // project (or all) -> { ids, open, folded: the owner put that one away }
+let youWanted = ''; // a decision to open as soon as the page has it
+const questionId = (q) => `q:${qIdStr(q)}`; // a question without a card of its own; a card's id has a slash
+
+// Returns the decision this draw opened by itself, if any.
+function pickYou(ids) {
+  const was = youPages.get(ui.project);
+  let { open = '', folded = false } = was ?? {};
+  let turned = '';
+  if (youWanted && ids.includes(youWanted)) {
+    open = youWanted;
+    folded = false;
+    youWanted = '';
+  } else if (!ids.includes(open)) {
+    open = was?.ids.slice(was.ids.indexOf(open) + 1).find((id) => ids.includes(id)) ?? ids[0] ?? '';
+    folded = false;
+    if (was?.open) turned = open;
+  }
+  youPages.set(ui.project, { ids, open, folded });
+  return turned;
+}
+
+const youOpen = (id) => {
+  const page = youPages.get(ui.project);
+  return page?.open === id && !page.folded;
+};
+
+// What a folded decision must not hide: why its answer did not go through, or words typed and not sent.
+function foldedNote(q) {
+  if (!q) return '';
+  const typed = [draftKey(q), ...earlierDrafts(q)].some((key) => ui.drafts.get(key)?.trim());
+  return replyNote(q) || (typed ? t('unsentWords') : '');
 }
 
 // ---- Decide together: the open questions whose suggestion names one of their options, in one list. Nothing is ticked
@@ -1093,7 +1156,6 @@ async function answerTogether(rows) {
         bad.push(entry);
         pendingReplies.delete(entry.qKey);
         replyNotes.set(entry.qKey, whyNotSent(r));
-        if (entry.cardId) ui.collapsedYou.delete(entry.cardId);
       }
       frame ??= requestAnimationFrame(announce);
       return r?.status === 200;
@@ -1984,7 +2046,7 @@ const standaloneQRegistry = new Map();
 const activeAutoHeightCards = new Set();
 
 function teardownBoardRegistry() {
-  for (const entry of cardRegistry.values()) {
+  for (const entry of [...cardRegistry.values(), ...standaloneQRegistry.values()]) {
     entry.autoHeightApi?.destroy?.();
   }
   cardRegistry.clear();
@@ -2122,7 +2184,7 @@ function renderStepsBox(steps, project) {
     })));
 }
 
-function renderDecisionBox(c, q, cardEl) {
+function renderDecisionBox(c, q, cardEl, compared = []) {
   const askText = q?.body || c.ask;
   const suggestText = q?.suggest || c.suggest;
   const options = (q?.options?.length ? q.options : c.options) ?? [];
@@ -2130,7 +2192,9 @@ function renderDecisionBox(c, q, cardEl) {
 
   const box = h('div', { class: 'decision-box', 'data-qkey': qKey || '' });
   if (askText) box.append(h('div', { class: 'ask-text' }, saidText(askText, c.project)));
-  if (suggestText) {
+  // A suggestion that is one of the options is said by that option's own button.
+  const suggested = qKey ? suggestedOption({ suggest: suggestText, options }) : null;
+  if (suggestText && !suggested) {
     box.append(h('div', { class: 'suggest-line' },
       h('span', { class: 'suggest-lab', text: t('suggestLabel') }),
       h('span', {}, saidText(suggestText, c.project))));
@@ -2170,10 +2234,12 @@ function renderDecisionBox(c, q, cardEl) {
   }
 
   if (options.length) {
-    box.append(h('div', { class: 'opt-row' }, ...options.map((opt, idx) => {
+    box.append(h('div', { class: 'opt-row' }, ...options.map((opt) => {
+      const name = shortName(opt, options, compared);
       const btn = h('button', {
         type: 'button',
-        class: idx === 0 ? 'opt-btn opt-first' : 'opt-btn',
+        class: opt === suggested ? 'opt-btn opt-suggested' : 'opt-btn',
+        title: name === opt ? null : opt,
         onclick: (ev) => {
           ev.stopPropagation();
           queueReplyWithUndo({
@@ -2184,12 +2250,12 @@ function renderDecisionBox(c, q, cardEl) {
             cardEl,
           });
         },
-      }, opt);
+      }, name, opt === suggested && h('span', { class: 'sr-only', text: t('suggestedChoice') }));
       return btn;
     })));
   }
 
-  const sendBtn = h('button', { type: 'submit', class: 'pri-btn', text: t('send') });
+  const sendBtn = h('button', { type: 'submit', class: 'soft-btn', text: t('send') });
   const form = h('form', {
     class: 'reply-form',
     onsubmit: (ev) => {
@@ -2463,7 +2529,12 @@ function populateCardBody(entry, c, { isYou, q }) {
     nodes.push(h('div', { class: 'last-ans', text: `${t('lastAnswerLabel')}: ${c.last_answer}` }));
   }
   if (isYou) {
-    nodes.push(renderDecisionBox(c, q, entry.el));
+    // A choice compared in the text and offered below as a button is pressed there only.
+    const options = (q?.options?.length ? q.options : c.options) ?? [];
+    const picks = nodes.flatMap((node) => [...node.querySelectorAll('.v-opt-pick')]);
+    const compared = picks.map(comparedChoice);
+    picks.forEach((pick, i) => { if (options.some((opt) => optionNamed(opt, compared[i].name))) pick.remove(); });
+    nodes.push(renderDecisionBox(c, q, entry.el, compared));
   }
   const focusedAction = bodyWrap.contains(active) ? active?.dataset.action : null;
   const choices = () => [...bodyWrap.querySelectorAll('.decision-box button')];
@@ -2482,15 +2553,52 @@ function populateCardBody(entry, c, { isYou, q }) {
 
 function toggleCardExpanded(entry, id, isYou) {
   if (isYou) {
-    if (ui.collapsedYou.has(id)) ui.collapsedYou.delete(id);
-    else ui.collapsedYou.add(id);
+    const page = youPages.get(ui.project);
+    const nextOpen = !youOpen(id);
+    const other = nextOpen && !page.folded && youEntry(page.open);
+    Object.assign(page, nextOpen ? { open: id, folded: false } : { folded: true });
+    if (other) putAway(other, entry);
   } else if (ui.openCards.has(id)) {
     ui.openCards.delete(id);
   } else {
     ui.openCards.add(id);
   }
-  const nextOpen = isYou ? !ui.collapsedYou.has(id) : ui.openCards.has(id);
-  setCardOpenState(entry, nextOpen, { animate: true });
+  setCardOpenState(entry, isYou ? youOpen(id) : ui.openCards.has(id), { animate: true });
+}
+
+const youEntry = (id) => (id.startsWith('q:') ? standaloneQRegistry.get(id.slice(2)) : cardRegistry.get(id));
+
+// The open decision folds as another opens. When it stands above, what was pressed stays under the finger: the page
+// scrolls by what went, and what it cannot scroll slides.
+function putAway(old, pressed) {
+  if (!(old.el.compareDocumentPosition(pressed.el) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+    setCardOpenState(old, false, { animate: true });
+    return;
+  }
+  const all = [...boardHost.children];
+  const below = [...old.el.parentElement.children, ...all.slice(all.indexOf(old.el.closest('.sec')) + 1)]
+    .filter((el) => old.el.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+  flip(below, () => keepAnchor({ find: () => pressed.topEl }, () => setCardOpenState(old, false)), { scale: false });
+}
+
+function syncFoldedNote(entry) {
+  const note = entry.isOpen ? '' : foldedNote(entry.question);
+  entry.noteEl.textContent = note;
+  entry.noteEl.hidden = !note;
+}
+
+// A body that opened or folded at once is not animated to its height afterwards. Heights are watched again once the card
+// has stopped moving: while it is scaled, a height reads wrong.
+function restHeight(entry) {
+  const { el, bodyOuter, bodySizer } = entry;
+  entry.autoHeightApi?.destroy();
+  entry.autoHeightApi = null;
+  const watch = () => {
+    const moves = el.getAnimations().filter((a) => a.playState === 'running');
+    if (moves.length) Promise.allSettled(moves.map((a) => a.finished)).then(watch); // the next draw may have replaced a move
+    else if (el.isConnected) entry.autoHeightApi ??= autoHeight(bodyOuter, { content: bodySizer });
+  };
+  requestAnimationFrame(watch);
 }
 
 function setCardOpenState(entry, nextOpen, { animate = false } = {}) {
@@ -2501,8 +2609,9 @@ function setCardOpenState(entry, nextOpen, { animate = false } = {}) {
   topEl.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
   const seq = ++entry.animSeq;
 
-  if (nextOpen && entry.latestData) {
-    populateCardBody(entry, entry.latestData.c, entry.latestData);
+  syncFoldedNote(entry);
+  if (nextOpen) {
+    entry.fill();
     // Hide compact steps ring when open, show when closed.
     const ring = entry.subRowEl.querySelector('.steps-ring');
     if (ring) ring.hidden = true;
@@ -2516,6 +2625,7 @@ function setCardOpenState(entry, nextOpen, { animate = false } = {}) {
     bodySizer.dataset.collapsed = nextOpen ? 'false' : 'true';
     bodyOuter.inert = !nextOpen;
     activeAutoHeightCards.delete(el);
+    if (wasOpen !== nextOpen) restHeight(entry);
     return;
   }
 
@@ -2543,76 +2653,94 @@ function setCardOpenState(entry, nextOpen, { animate = false } = {}) {
   });
 }
 
+// What a card on the board is made of, kept from one draw to the next: its head, which opens and folds it, and its body.
+function cardShell(id, attrs, isOpen) {
+  const dotEl = h('span', { class: 'dot' });
+  const titleRowEl = h('div', { class: 'card-title-row' });
+  const subRowEl = h('div', { class: 'card-sub-row' });
+  const headMainEl = h('div', { class: 'card-head-main', 'data-ds-flip-keep': true }, titleRowEl, subRowEl);
+  const topActsEl = h('div', { class: 'card-top-acts', 'data-ds-flip-keep': true });
+  const topEl = h('div', {
+    class: 'card-top',
+    role: 'button',
+    tabindex: '0',
+    'aria-expanded': isOpen ? 'true' : 'false',
+  }, dotEl, headMainEl, topActsEl);
+
+  const bodyWrap = h('div', { class: 'card-body-wrap' });
+  const bodySizer = h('div', {
+    class: 'card-body-sizer',
+    'data-ds-auto-height-content': true,
+    'data-collapsed': isOpen ? 'false' : 'true',
+  }, bodyWrap);
+  const bodyOuter = h('div', {
+    class: 'card-body-outer',
+    'data-collapsed': isOpen ? 'false' : 'true',
+  }, bodySizer);
+  bodyOuter.inert = !isOpen;
+
+  const issueBarEl = h('div', { class: 'reply-issue-bar', hidden: true });
+  const el = h('article', { class: 'card', ...attrs }, topEl, issueBarEl, bodyOuter);
+  const autoHeightApi = autoHeight(bodyOuter, { content: bodySizer });
+  const entry = {
+    id,
+    el,
+    topEl,
+    issueBarEl,
+    dotEl,
+    titleRowEl,
+    subRowEl,
+    noteEl: h('span', { class: 'card-unsent', hidden: true }),
+    topActsEl,
+    bodyOuter,
+    bodySizer,
+    bodyWrap,
+    autoHeightApi,
+    isOpen,
+    isYou: false,
+    question: null,
+    questionId: null,
+    animSeq: 0,
+    fill: () => {},
+  };
+
+  topEl.addEventListener('click', () => toggleCardExpanded(entry, id, entry.isYou));
+  topEl.addEventListener('keydown', (ev) => {
+    if (ev.target !== topEl || isComposingEvent(ev)) return;
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      toggleCardExpanded(entry, id, entry.isYou);
+    }
+  });
+  return entry;
+}
+
+// Which project, and for when: one run of plain words under the title.
+function cardWhere(project, due = '', overdue = false) {
+  if (!project && !due) return [];
+  return [h('span', { class: 'card-where' },
+    project && h('span', { class: 'card-proj', text: projectLabel(project) }),
+    project && due && t('listComma'),
+    due && h('span', { class: overdue ? 'due-chip overdue' : 'due-chip', text: project ? due[0].toLowerCase() + due.slice(1) : due }))];
+}
+
 function ensureCardNode(c, { section, inCalm = false, showProject = false, displayData }) {
   const id = cardId(c);
   const isYou = section === 'you';
   const isLook = section === 'look';
   const isStop = section === 'stopped';
-  const isOpen = isYou ? !ui.collapsedYou.has(id) : ui.openCards.has(id);
+  const isOpen = isYou ? youOpen(id) : ui.openCards.has(id);
   const q = isYou ? findCardQuestion(c, displayData) : null;
 
   let entry = cardRegistry.get(id);
   if (!entry) {
-    const dotEl = h('span', { class: 'dot' });
-    const titleRowEl = h('div', { class: 'card-title-row' });
-    const subRowEl = h('div', { class: 'card-sub-row' });
-    const headMainEl = h('div', { class: 'card-head-main', 'data-ds-flip-keep': true }, titleRowEl, subRowEl);
-    const topActsEl = h('div', { class: 'card-top-acts', 'data-ds-flip-keep': true });
-    const topEl = h('div', {
-      class: 'card-top',
-      role: 'button',
-      tabindex: '0',
-      'aria-expanded': isOpen ? 'true' : 'false',
-    }, dotEl, headMainEl, topActsEl);
-
-    const bodyWrap = h('div', { class: 'card-body-wrap' });
-    const bodySizer = h('div', {
-      class: 'card-body-sizer',
-      'data-ds-auto-height-content': true,
-      'data-collapsed': isOpen ? 'false' : 'true',
-    }, bodyWrap);
-    const bodyOuter = h('div', {
-      class: 'card-body-outer',
-      'data-collapsed': isOpen ? 'false' : 'true',
-    }, bodySizer);
-    bodyOuter.inert = !isOpen;
-
-    const issueBarEl = h('div', { class: 'reply-issue-bar', hidden: true });
-    const el = h('article', { class: 'card', 'data-card': id }, topEl, issueBarEl, bodyOuter);
-    const autoHeightApi = autoHeight(bodyOuter, { content: bodySizer });
-    entry = {
-      id,
-      el,
-      topEl,
-      issueBarEl,
-      dotEl,
-      titleRowEl,
-      subRowEl,
-      topActsEl,
-      bodyOuter,
-      bodySizer,
-      bodyWrap,
-      autoHeightApi,
-      isOpen,
-      isYou,
-      questionId: null,
-      animSeq: 0,
-      latestData: null,
-    };
-
-    topEl.addEventListener('click', () => toggleCardExpanded(entry, id, entry.isYou));
-    topEl.addEventListener('keydown', (ev) => {
-      if (ev.target !== topEl || isComposingEvent(ev)) return;
-      if (ev.key === 'Enter' || ev.key === ' ') {
-        ev.preventDefault();
-        toggleCardExpanded(entry, id, entry.isYou);
-      }
-    });
+    entry = cardShell(id, { 'data-card': id }, isOpen);
     cardRegistry.set(id, entry);
   }
 
   entry.isYou = isYou;
-  entry.latestData = { c, isYou, q };
+  entry.question = q;
+  entry.fill = () => populateCardBody(entry, c, { isYou, q });
 
   const dotClass = isLook ? 'dot-look' : `dot-${c.state}`;
   const dueMs = c.due_at ? Date.parse(c.due_at) : NaN;
@@ -2623,10 +2751,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
   entry.dotEl.className = `dot ${dotClass}`;
   entry.topEl.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
 
-  entry.titleRowEl.replaceChildren(
-    ...(showProject ? [h('span', { class: 'card-proj', text: projectLabel(c.project) })] : []),
-    h('span', { class: 'card-title', text: c.title }),
-  );
+  entry.titleRowEl.replaceChildren(h('span', { class: 'card-title', text: c.title }));
 
   const subNodes = [];
   if (c.steps?.length) {
@@ -2634,12 +2759,8 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
     ring.hidden = isOpen;
     subNodes.push(ring);
   }
-  if (Number.isFinite(dueMs)) {
-    subNodes.push(h('span', {
-      class: overdue ? 'due-chip overdue' : 'due-chip',
-      text: `${overdue ? t('overdueLabel') : t('dueLabel')} \u00b7 ${when(c.due_at, true)}`,
-    }));
-  }
+  const due = Number.isFinite(dueMs) && `${overdue ? t('overdueLabel') : t('dueLabel')} ${when(c.due_at, true)}`;
+  subNodes.push(...cardWhere(showProject && c.project, due, overdue));
   subNodes.push(h('span', { text: `${agentName(c.holder)} \u00b7 ${when(c.updated_at)}` }));
   if (c.agent_stale) {
     const holder = holderOf(c, displayData);
@@ -2658,7 +2779,8 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
         : t('replyIssueFailed');
     subNodes.push(h('span', { class: 'badge warn', 'data-reply-issue-badge': '1', text: issueLabel }));
   }
-  entry.subRowEl.replaceChildren(...subNodes);
+  entry.subRowEl.replaceChildren(...subNodes, entry.noteEl);
+  syncFoldedNote(entry);
 
   const actNodes = [];
   const pvCtrl = renderPreviewControl(c);
@@ -2685,7 +2807,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
   if (isLook) {
     const seenBtn = h('button', {
       type: 'button',
-      class: 'seen-btn',
+      class: 'soft-btn seen-btn',
       text: t('markSeen'),
       onclick: (ev) => {
         ev.stopPropagation();
@@ -2730,7 +2852,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
         text: t('replyReopen'),
         onclick: (ev) => {
           ev.stopPropagation();
-          retryOrReopenReply({ replyIdStr: issue.reply_id_str, action: 'reopen', btnEl: reopenBtn, peerBtns: [retryBtn], statusEl: issueStatusEl });
+          retryOrReopenReply({ replyIdStr: issue.reply_id_str, action: 'reopen', btnEl: reopenBtn, peerBtns: [retryBtn], statusEl: issueStatusEl, card: c });
         },
       });
       acts.append(retryBtn, reopenBtn, issueStatusEl);
@@ -2753,32 +2875,49 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
   return entry.el;
 }
 
-function renderStandaloneQuestionCard(q, showProject) {
-  const qKey = qIdStr(q);
-  const cardEl = h('article', { class: 'card is-you open', 'data-question': qKey });
+const questionCard = (q) => ({ project: q.project, key: q.key, ask: q.body, suggest: q.suggest, options: q.options });
+const questionTitle = (q) => h('span', { class: 'card-title', title: q.key || null, text: q.key ? `${t('askLabel')} \u00b7 ${aboutCard(q)}` : t('askLabel') });
+const questionFrom = (q) => h('span', { text: `${agentName(q.agent_id)} \u00b7 ${when(q.created_at)}` });
+
+// On the Questions page each open question stands in full.
+function renderStandaloneQuestionCard(q) {
+  const cardEl = h('article', { class: 'card is-you open', 'data-question': qIdStr(q) });
   cardEl.append(
     h('div', { class: 'card-top' },
       h('span', { class: 'dot dot-you' }),
-      h('div', { class: 'card-head-main', 'data-ds-flip-keep': true },
-        h('div', { class: 'card-title-row' },
-          showProject ? h('span', { class: 'card-proj', text: projectLabel(q.project) }) : null,
-          h('span', { class: 'card-title', title: q.key || null, text: q.key ? `${t('askLabel')} \u00b7 ${aboutCard(q)}` : t('askLabel') })),
-        h('div', { class: 'card-sub-row' },
-          h('span', { text: `${agentName(q.agent_id)} \u00b7 ${when(q.created_at)}` })))),
-    h('div', { class: 'card-body-wrap' }, renderDecisionBox({ project: q.project, key: q.key, ask: q.body, suggest: q.suggest, options: q.options }, q, cardEl)),
+      h('div', { class: 'card-head-main' },
+        h('div', { class: 'card-title-row' }, questionTitle(q)),
+        h('div', { class: 'card-sub-row' }, ...cardWhere(q.project), questionFrom(q)))),
+    h('div', { class: 'card-body-wrap' }, renderDecisionBox(questionCard(q), q, cardEl)),
   );
   return cardEl;
 }
 
 function ensureStandaloneQuestionNode(q, showProject) {
   const qKey = qIdStr(q);
-  const existing = standaloneQRegistry.get(qKey);
-  if (existing && existing.version === q.question_version && existing.el.contains(document.activeElement) && document.activeElement?.getAttribute('data-qkey') === qKey) {
-    return existing.el;
+  const isOpen = youOpen(questionId(q));
+  let entry = standaloneQRegistry.get(qKey);
+  if (!entry) {
+    entry = cardShell(questionId(q), { 'data-question': qKey }, isOpen);
+    entry.isYou = true;
+    entry.dotEl.classList.add('dot-you');
+    entry.topActsEl.append(svgIcon('i-chev', 'card-chev'));
+    standaloneQRegistry.set(qKey, entry);
   }
-  const el = renderStandaloneQuestionCard(q, showProject);
-  standaloneQRegistry.set(qKey, { el, version: q.question_version });
-  return el;
+  if (entry.version === q.question_version && document.activeElement?.getAttribute('data-qkey') === qKey && entry.el.contains(document.activeElement)) {
+    return entry.el;
+  }
+  entry.version = q.question_version;
+  entry.question = q;
+  entry.fill = () => entry.bodyWrap.replaceChildren(renderDecisionBox(questionCard(q), q, entry.el));
+  entry.el.className = `card is-you${isOpen ? ' open' : ''}`;
+  entry.topEl.setAttribute('aria-expanded', String(isOpen));
+  entry.titleRowEl.replaceChildren(questionTitle(q), h('span', { class: 'card-asks' }, saidText(q.body, q.project)));
+  entry.subRowEl.replaceChildren(...cardWhere(showProject && q.project), questionFrom(q), entry.noteEl);
+  syncFoldedNote(entry);
+  if (entry.isOpen !== isOpen) setCardOpenState(entry, isOpen);
+  else if (isOpen) entry.fill();
+  return entry.el;
 }
 
 function ensureSectionNode(secKey, titleText, count) {
@@ -3519,7 +3658,14 @@ function syncBoardView(d, main) {
   // What waits for a day is read by its day, the nearest first; what waits for no day comes after.
   inSection.get('waiting')?.sort((a, b) => (Date.parse(a.due_at) || Infinity) - (Date.parse(b.due_at) || Infinity) || 0);
 
+  const turned = pickYou([...(inSection.get('you') ?? []).map(cardId), ...standaloneQs.map(questionId)]);
   mountCardSection('secYou', 'you', standaloneQs);
+  if (turned) {
+    // It fades in, and cannot be pressed until it stands: the press was for the one before.
+    const { bodyWrap } = youEntry(turned);
+    bodyWrap.classList.add('is-next');
+    setTimeout(() => bodyWrap.classList.remove('is-next'), 450);
+  }
   mountCardSection('secLook', 'look');
   mountCardSection('secStopped', 'stopped');
   const todos = todoSection(d);
@@ -3572,8 +3718,12 @@ function syncBoardView(d, main) {
       cardRegistry.delete(id);
     }
   }
-  for (const qKey of [...standaloneQRegistry.keys()]) {
-    if (!liveQIds.has(qKey)) standaloneQRegistry.delete(qKey);
+  for (const [qKey, entry] of [...standaloneQRegistry.entries()]) {
+    if (!liveQIds.has(qKey)) {
+      entry.autoHeightApi?.destroy?.();
+      activeAutoHeightCards.delete(entry.el);
+      standaloneQRegistry.delete(qKey);
+    }
   }
   for (const secKey of [...sectionRegistry.keys()]) {
     if (!liveSectionKeys.has(secKey)) sectionRegistry.delete(secKey);
@@ -3746,7 +3896,7 @@ function questionsView() {
   return {
     root: h('div', {}, open.panel, tasks.panel, answered.panel),
     update(d) {
-      open.update(d.questions, q => renderStandaloneQuestionCard(q, true), d.questions.length,
+      open.update(d.questions, renderStandaloneQuestionCard, d.questions.length,
         q => [agentName(q.agent_id), projectLabel(q.project), ui.drafts.get(draftKey(q)), earlierDrafts(q), replyNote(q)]);
       tasks.update(ui.openTasks, openTaskRow, d.open_tasks_total ?? ui.openTasks.length, task => [
         projectLabel(task.project), agentName(task.agent_id),
@@ -4164,7 +4314,7 @@ function renderProjectsDialog() {
         h('label', {}, hiddenBox, h('span', { text: t('hidden') })),
         h('button', { type: 'button', class: 'ghost-btn', disabled: idx === 0, onclick: () => move(-1) }, t('moveUp')),
         h('button', { type: 'button', class: 'ghost-btn', disabled: idx === projects.length - 1, onclick: () => move(1) }, t('moveDown')),
-        h('button', { type: 'button', class: 'pri-btn', onclick: saveRow }, t('save'))));
+        h('button', { type: 'button', class: 'soft-btn', onclick: saveRow }, t('save'))));
   }));
 }
 
@@ -4279,7 +4429,7 @@ async function resetDemo() {
   undoStack.clear();
   ui.drafts.clear();
   ui.openCards.clear();
-  ui.collapsedYou.clear();
+  youPages.clear();
   ui.audit = [];
   ui.auditDone = false;
   ui.speed = null;
@@ -4631,11 +4781,12 @@ function goToCard(c) {
   ui.project = visibleProjectSet().has(c.project) ? c.project : ALL_PROJECT;
   const id = cardId(c), latest = getDisplayData();   // the card may have moved since it was drawn
   ui.folds[sectionFinder(latest)(latest.cards.find((x) => cardId(x) === id) ?? c)] = true;
-  ui.collapsedYou.delete(id);
   ui.openCards.add(id);
+  youWanted = id;
   remember('wb-tab', 'board');
   remember('wb-project', ui.project);
   render({ animateFlip: false });
+  youWanted = '';
   const el = document.querySelector(`[data-card="${CSS.escape(id)}"]`);
   el?.scrollIntoView({ block: 'nearest' });
   el?.querySelector('.card-top').focus({ preventScroll: true });

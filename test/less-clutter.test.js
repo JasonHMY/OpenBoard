@@ -1,0 +1,276 @@
+// The page says a thing once and frames it at most twice; one decision stands open at a time, and a screen has one solid button.
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { findChrome, openBoardPage } from './chrome.js';
+import { startBoard } from './helpers.js';
+import { createRichBodyRenderer } from '../public/wb-body.js';
+
+const skip = findChrome() ? false : 'Chrome not found';
+
+const BLOCKS = [
+  'Metrics: Pass rate = 99.98% (+0.12% positive) | Errors = 0',
+  'Diff: Signing key',
+  '| Field | Before | After |',
+  '| --- | --- | --- |',
+  '| Algorithm | RSA-256 | Ed25519 |',
+  '| Session length | 7d | 7d |',
+  'Progress: 4/5 gates complete',
+  'Tabs: Breakdown', 'Tab: First | One', 'Tab: Second | Two',
+  'Details: Checklist', '  Checked twice',
+].join('\n');
+const COMPARED = 'Options: Rollout\n- Release candidate [Recommended] | Watch it for a day\n- Publish now | Live at once for everybody\n- Wait | Nothing ships';
+// Told of that choice word for word; only part of what is told; told of another choice.
+const SHIP = ['Release candidate: Watch it for a day', 'Publish now: Live at once', 'Wait, Watch it for a day'];
+
+// Four decisions: a card with every block, one that compares its choices, one whose suggestion is in words of its own, a question.
+async function decisions(t, { size, look = false } = {}) {
+  const b = await startBoard({ BOARD_TZ: 'UTC' });
+  t.after(() => b.close());
+  await b.project('web');
+  await b.project('api');
+  const token = await b.addAgent('bot', { label: 'Build Bot' });
+  const act = async (action, input) => {
+    const { status, data } = await b.act(token, action, input);
+    assert.equal(status, 200, JSON.stringify(data));
+    return data;
+  };
+  const card = (key, fields) => act('write_card', { project: 'web', key, base: null, title: `Card ${key}`, state: 'you', ...fields });
+  await act('ask_owner', { project: 'api', question: 'Keep the old logs?', options: ['Keep them', 'Delete them'] });
+  await card('reason', { ask: 'Which day?', suggest: 'Monday, when somebody is on call', options: ['Friday', 'Monday'] });
+  await card('compare', { ask: 'How to ship?', body: COMPARED, suggest: SHIP[0], options: SHIP });
+  await card('blocks', { ask: 'Switch today?', body: BLOCKS, suggest: 'Hold', options: ['Switch', 'Hold'], due_at: '2026-01-05T09:00:00Z' });
+  if (look) await card('look', { state: 'done', look: true });
+  const page = await openBoardPage(t, b, { ...size, before: `
+    window.card = (key) => el(key === 'question' ? '[data-section="you"] [data-question]' : '[data-card="web/' + key + '"]');
+    window.head = (key) => card(key).querySelector('.card-top');
+    window.buttons = (key) => [...card(key).querySelectorAll('.opt-btn')];
+    window.opened = () => ['blocks', 'compare', 'reason', 'question'].filter((key) => card(key)?.classList.contains('open'));
+    window.still = () => !document.getAnimations().some((a) => a.playState === 'running' && a.effect.getComputedTiming().iterations !== Infinity);
+    window.solid = () => {
+      const probe = Object.assign(document.createElement('i'), { className: 'pri-btn' });
+      document.body.append(probe);
+      const accent = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return all('button, a').filter((x) => x.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+        && getComputedStyle(x).backgroundColor === accent).map((x) => x.textContent);
+    };
+    window.posted = [];
+    const send = window.fetch;
+    window.fetch = async (url, init) => {
+      if (String(url).endsWith('/owner/reply')) {
+        window.posted.push(JSON.parse(init.body));
+        if (window.fail) return new Response('{}', { status: 500 });
+      }
+      return send(url, init);
+    };` });
+  const { evalJs, until } = page;
+  const open = async (key) => {
+    if (!(await evalJs(`card('${key}').classList.contains('open')`))) await evalJs(`head('${key}').click()`);
+    await until(`card('${key}').classList.contains('open') && still()`);
+  };
+  await until(`still()`);
+  return { b, act, card, open, ...page };
+}
+
+test('a comparison lists only the rows that changed, and says so when none did', () => {
+  const { rich } = createRichBodyRenderer({ labels: { emptyChangesLabel: 'No differences' } });
+  const some = rich('Diff: Keys\n| Field | Before | After |\n| --- | --- | --- |\n| Algorithm | RSA | Ed25519 |\n| Length | 7d | 7d |', []);
+  assert.match(some, /Algorithm/);
+  assert.doesNotMatch(some, /Length|<button|No differences/);
+  const none = rich('Diff: Keys\n| Field | Before | After |\n| --- | --- | --- |\n| Length | 7d | 7d |', []);
+  assert.match(none, /No differences/);
+  assert.doesNotMatch(none, /Length|hidden/);
+});
+
+describe('Less on the page', () => {
+  test('blocks in a card have no ground of their own, but for a before and an after', { skip }, async (t) => {
+    const { evalJs, open, clean } = await decisions(t);
+    await open('blocks');
+    const framed = `['.v-metric', '.v-prog', '.v-tabs', '.v-disc', '.v-diff', '.ds-iui-diff__row'].filter((sel) => {
+      const s = getComputedStyle(card('blocks').querySelector(sel));
+      return s.backgroundColor !== 'rgba(0, 0, 0, 0)' || s.paddingLeft !== '0px';
+    })`;
+    assert.deepEqual(await evalJs(framed), []);
+    assert.notEqual(await evalJs(`getComputedStyle(card('blocks').querySelector('.ds-iui-diff__cell--after')).backgroundColor`), 'rgba(0, 0, 0, 0)');
+    await clean();
+  });
+
+  test('an option is written once: the suggested one is solid, says so to a screen reader and sends its own words', { skip }, async (t) => {
+    const { evalJs, until, open, clean } = await decisions(t);
+    await open('blocks');
+    assert.equal(await evalJs(`card('blocks').querySelectorAll('.suggest-line').length`), 0);
+    assert.deepEqual(await evalJs(`buttons('blocks').map((x) => [x.textContent, x.classList.contains('opt-suggested')])`), [['Switch', false], ['Hold (suggested)', true]]);
+    assert.ok(await evalJs(`buttons('blocks')[1].querySelector('.sr-only').offsetWidth`) <= 1);
+    await evalJs(`buttons('blocks')[1].click()`);
+    await until(`!card('blocks')?.classList.contains('is-you')`);
+    assert.deepEqual(await evalJs(`posted.map((x) => x.option)`), ['Hold']);
+    await clean();
+  });
+
+  test('a suggestion in words of its own keeps its line, and then no option is solid', { skip }, async (t) => {
+    const { evalJs, open } = await decisions(t);
+    await open('reason');
+    assert.match(await evalJs(`card('reason').querySelector('.suggest-line').textContent`), /Monday, when somebody is on call/);
+    assert.equal(await evalJs(`card('reason').querySelectorAll('.opt-suggested').length`), 0);
+  });
+
+  test('choices compared in the text have one button each, which leaves out only what is said there in the same words', { skip }, async (t) => {
+    const { evalJs, until, open, clean } = await decisions(t);
+    await open('compare');
+    assert.equal(await evalJs(`card('compare').querySelectorAll('.v-opt-pick').length`), 0);
+    assert.deepEqual(await evalJs(`buttons('compare').map((x) => [x.textContent, x.title])`),
+      [['Release candidate (suggested)', SHIP[0]], [SHIP[1], ''], [SHIP[2], '']]);
+    await evalJs(`buttons('compare')[0].click()`);
+    await until(`!card('compare')?.classList.contains('is-you')`);
+    assert.deepEqual(await evalJs(`posted.map((x) => x.option)`), [SHIP[0]]);
+    await clean();
+  });
+
+  test('a question whose answer did not go through gets its button back as it was', { skip }, async (t) => {
+    const { evalJs, until, open } = await decisions(t);
+    await open('question');
+    await evalJs(`window.fail = true; buttons('question')[1].click()`);
+    await until(`posted.length === 1 && buttons('question').every((x) => !x.disabled)`);
+    assert.deepEqual(await evalJs(`buttons('question').map((x) => x.textContent)`), ['Keep them', 'Delete them']);
+    assert.deepEqual(await evalJs('opened()'), ['question']);
+    await evalJs(`window.fail = false; buttons('question')[1].click()`);
+    await until(`!card('question')`);
+    assert.deepEqual(await evalJs(`posted.map((x) => x.option)`), ['Delete them', 'Delete them']);
+  });
+
+  test('one decision is open at a time; what was typed stays and is said on the folded card', { skip }, async (t) => {
+    const { evalJs, until, clean } = await decisions(t);
+    const order = await evalJs(`all('[data-section="you"] :is([data-card], [data-question])').map((x) => x.dataset.card?.slice(4) ?? 'question')`);
+    assert.equal(order.length, 4);
+    const [first, second, third, last] = order;
+    assert.deepEqual(await evalJs('opened()'), [first]);
+    await evalJs(`(() => { const box = card('${first}').querySelector('textarea'); box.value = 'Ask Build Bot first'; box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    for (const next of [last, second, third]) {
+      await evalJs(`head('${next}').scrollIntoView({ block: 'center' })`);
+      const top = await evalJs(`head('${next}').getBoundingClientRect().top`);
+      await evalJs(`head('${next}').click()`);
+      await until('still()');
+      assert.deepEqual(await evalJs('opened()'), [next]);
+      const [now, scrolled] = await evalJs(`[head('${next}').getBoundingClientRect().top, scrollY]`);
+      assert.ok(Math.abs(now - top) < 2 || scrolled === 0, `${next} moved from ${top} to ${now}`);
+      assert.equal(await evalJs(`card('${first}').querySelector('.card-unsent').checkVisibility() && card('${first}').querySelector('.card-unsent').textContent`), 'Not sent yet');
+      assert.equal(await evalJs(`card('${next}').querySelector('.card-unsent')?.checkVisibility() ?? false`), false);
+      assert.equal(await evalJs(`card('${first}').querySelector('.card-body-outer').inert`), true);
+    }
+    await evalJs('poll()');
+    assert.deepEqual(await evalJs('opened()'), [third], 'a refresh leaves it open');
+    await evalJs(`head('${first}').click()`);
+    await until('still()');
+    assert.deepEqual(await evalJs('opened()'), [first]);
+    assert.equal(await evalJs(`card('${first}').querySelector('textarea').value`), 'Ask Build Bot first');
+    await evalJs(`head('${first}').click()`);
+    await until('still()');
+    await evalJs('poll()');
+    assert.deepEqual(await evalJs('opened()'), [], 'folded by hand, none is open');
+    await clean();
+  });
+
+  test('after an answer the next one opens, and Undo brings the answered one back open', { skip }, async (t) => {
+    const { evalJs, until, clean } = await decisions(t);
+    const [first] = await evalJs('opened()');
+    const second = await evalJs(`(() => { const x = all('[data-section="you"] :is([data-card], [data-question])')[1]; return x.dataset.card?.slice(4) ?? 'question'; })()`);
+    await evalJs(`buttons('${first}')[0].click()`);
+    await until(`opened().join() === '${second}'`);
+    await until(`el('.ds-toast-stack__action')`);
+    assert.equal(await evalJs('posted.length'), 1);
+    await evalJs(`el('.ds-toast-stack__action').click()`);
+    await until(`opened().join() === '${first}'`);
+    await until('still()');
+    await evalJs('poll()');
+    assert.deepEqual(await evalJs('opened()'), [first]);
+    await clean();
+  });
+
+  test('the decision that opens after an answer has its full height from the first frame, and one opened above snaps shut', { skip }, async (t) => {
+    const { evalJs, until, clean } = await decisions(t);
+    // How far the frame of a card's body is from what it holds, on every frame painted.
+    const watch = (sel, ends) => evalJs(`(() => { window.off = []; const f = () => { const x = el('${sel}'); if (x && (${ends})(x)) {
+      const o = x.querySelector('.card-body-outer'); off.push(Math.abs(o.offsetHeight - o.firstElementChild.offsetHeight)); } window.frame = requestAnimationFrame(f); }; f(); })()`);
+    const seen = async () => {
+      await until('off.length > 30 && still()');
+      await evalJs('cancelAnimationFrame(frame)');
+      return evalJs('Math.max(...off)');
+    };
+    const [first, second] = await evalJs(`all('[data-section="you"] :is([data-card], [data-question])').map((x) => x.dataset.card?.slice(4) ?? 'question')`);
+    const sel = (key) => key === 'question' ? '[data-section="you"] [data-question]' : `[data-card="web/${key}"]`;
+    await watch(sel(first), `(x) => !x.classList.contains('open')`);
+    await evalJs(`head('${second}').click()`);
+    assert.ok(await seen() <= 1, `${first} folds at once`);
+    await evalJs(`head('${first}').click()`);
+    await until('still()');
+    await watch(sel(second), `(x) => x.classList.contains('open')`);
+    await evalJs(`buttons('${first}')[0].click()`);
+    assert.ok(await seen() <= 1, `${second} opens at once`);
+    // Its height is known again: folding by hand takes it in from there.
+    const height = await evalJs(`card('${second}').querySelector('.card-body-outer').offsetHeight`);
+    await evalJs(`head('${second}').click()`);
+    await until(`card('${second}').querySelector('.card-body-outer').getAnimations().length`);
+    const from = await evalJs(`parseFloat(card('${second}').querySelector('.card-body-outer').getAnimations()[0].effect.getKeyframes()[0].height)`);
+    assert.ok(Math.abs(from - height) <= 1, `folds from ${from}, stood at ${height}`);
+    await clean();
+  });
+
+  test('a card opened from the search stands open alone, and each page keeps its own', { skip }, async (t) => {
+    const { evalJs, until, clean } = await decisions(t);
+    const [first] = await evalJs('opened()');
+    await evalJs(`(() => { el('#cmdk-top').click(); const x = el('#cmdk-input'); x.value = 'Card reason'; x.dispatchEvent(new Event('input')); })()`);
+    await until(`el('.ds-cmd__item')`);
+    await evalJs(`all('.ds-cmd__item').find((x) => x.textContent.includes('Card reason')).click()`);
+    await until(`opened().join() === 'reason'`);
+    await evalJs(`all('#vlist .nav-row')[0].click()`);
+    await until(`el('[data-section="you"] [data-question]')`);
+    assert.deepEqual(await evalJs('opened()'), [first]);
+    await clean();
+  });
+
+  test('a folded question still says what it asks', { skip }, async (t) => {
+    const { evalJs, open, until } = await decisions(t);
+    await open('blocks');
+    assert.match(await evalJs(`head('question').innerText`), /Keep the old logs\?/);
+    assert.equal(await evalJs(`head('question').getAttribute('aria-expanded')`), 'false');
+    await evalJs(`head('question').focus()`);
+    await evalJs('poll()');
+    assert.equal(await evalJs(`document.activeElement === head('question')`), true, 'a refresh keeps the focus');
+    await evalJs(`head('question').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
+    await until(`opened().join() === 'question'`);
+    assert.equal(await evalJs(`card('question').innerText.split('Keep the old logs?').length`), 2, 'and once only when open');
+  });
+
+  for (const [width, height, mobile] of [[390, 844, true], [1280, 900, false]]) {
+    test(`a page has one solid button, and nothing runs over at ${width}`, { skip }, async (t) => {
+      const { evalJs, until, open, clean } = await decisions(t, { size: { width, height, mobile }, look: true });
+      for (const [key, name] of [['blocks', 'Hold (suggested)'], ['compare', 'Release candidate (suggested)']]) {
+        await open(key);
+        assert.deepEqual(await evalJs('solid()'), [name]);
+      }
+      assert.equal(await evalJs('document.documentElement.scrollWidth - innerWidth'), 0);
+      await evalJs(`all('#vlist .nav-row, #mobile-views .mview').filter((x) => x.checkVisibility()).find((x) => x.textContent.startsWith('Inbox')).click()`);
+      await until(`el('.panel [data-question]')`);
+      const [suggested, now] = await evalJs(`[all('.panel .opt-suggested').length, solid()]`);
+      assert.equal(suggested, 2);
+      assert.ok(now.length <= 1, `the Questions page has ${now}`);
+      await clean();
+    });
+  }
+
+  test('the project and the day are plain words under the title, and a day gone by is in the reminder colour', { skip }, async (t) => {
+    const { evalJs } = await decisions(t);
+    const at = await evalJs(`(() => {
+      const box = (sel) => head('blocks').querySelector(sel).getBoundingClientRect(), look = (sel) => getComputedStyle(head('blocks').querySelector(sel));
+      const probe = Object.assign(document.createElement('i'), { id: 'probe' });
+      document.body.append(probe);
+      probe.style.color = 'var(--late)';
+      return { under: box('.card-proj').top >= box('.card-title').bottom - 1, plain: ['.card-proj', '.due-chip'].map((sel) => look(sel).backgroundColor),
+        late: look('.due-chip').color === getComputedStyle(probe).color, words: head('blocks').querySelector('.card-where').textContent };
+    })()`);
+    assert.equal(at.under, true);
+    assert.deepEqual(at.plain, ['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)']);
+    assert.equal(at.late, true);
+    assert.match(at.words, /^web, overdue \S/);
+  });
+});

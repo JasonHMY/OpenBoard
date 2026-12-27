@@ -64,8 +64,13 @@ describe('Finding the way on a phone', () => {
     await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     await closed('a drag down');
 
-    // Picking the last one goes there and brings its tab into view.
-    await open();
+    // Picking the last one goes there and brings its tab into view. A finger opens it: right after a drag the page
+    // takes a click without a press before it for the end of that drag.
+    await until(`${sheet}.getAnimations().length === 0`);
+    const at = await evalJs(`(() => { const r = el('#all-projects').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] });
+    await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await until(`${sheet}.open && ${sheet}.getAnimations().length === 0`);
     await evalJs(`all('#projects-sheet .nav-row').at(-1).click()`);
     await closed('a pick');
     await until(`localStorage.getItem('wb-project') === 'project-14'`);

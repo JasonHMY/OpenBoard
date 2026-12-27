@@ -354,7 +354,7 @@ describe('Login-free interactive Demo mode (/demo)', () => {
 
     // 4. Decision confirm -> Undo -> Seen.
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
-    await cdp.evalJs(`document.querySelector('[data-card="api-server/oauth-rollout"] .opt-first').click()`);
+    await cdp.evalJs(`document.querySelector('[data-card="api-server/oauth-rollout"] .opt-btn').click()`);
     for (let i = 0; i < 20; i += 1) {
       if (await cdp.evalJs(`Boolean(document.querySelector('[data-section="waiting"] [data-card="api-server/oauth-rollout"]'))`)) break;
       await new Promise((r) => setTimeout(r, 50));
@@ -461,7 +461,7 @@ describe('Login-free interactive Demo mode (/demo)', () => {
       const firstRow = document.querySelector('#projects-list .proj-edit-row');
       const inp = firstRow.querySelector('input[type="text"]');
       inp.value = 'Renamed Demo Proj';
-      firstRow.querySelector('.pri-btn').click();
+      firstRow.querySelector('.soft-btn').click();
     })()`);
     for (let i = 0; i < 30; i += 1) {
       if (await cdp.evalJs(`document.querySelector('#plist')?.textContent?.includes('Renamed Demo Proj')`)) break;

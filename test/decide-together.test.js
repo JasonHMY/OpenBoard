@@ -44,7 +44,7 @@ describe('Decide together', () => {
     const { b, ask } = await board(t);
     for (const project of ['web', 'api']) await ask(project, 'same', 'Yes', ['Yes', 'No']);
     const { evalJs, until, send, resize, clean } = await openBoardPage(t, b);
-    await evalJs(`all('.decision-box .opt-first').forEach((button) => button.click())`);
+    for (const project of ['web', 'api']) await evalJs(`unfold('[data-card="${project}/same"]').querySelector('.opt-btn').click()`);
     await until(`all('.ds-toast-stack__item:not([data-entering]) .ds-toast-stack__action').length === 2`);
     const visible = await evalJs(`all('.ds-toast-stack__item').map((item) => item.innerText)`);
     const { nodes } = await send('Accessibility.getFullAXTree');
@@ -253,7 +253,8 @@ describe('Decide together', () => {
     const pill = `el('#async-pill .ds-async-pill__text').textContent`;
     await evalJs(`window.lose = () => true; ${go}`);
     await until(`${pill} === '${STRINGS.en.batchNone}'`);
-    assert.deepEqual([await evalJs(toasts), await evalJs(`all('[data-section="you"] .reply-status').map((x) => x.textContent)`)], [[], Array(3).fill(STRINGS.en.batchNotSent)]);
+    // The open one says so by its buttons, a folded one on its head.
+    assert.deepEqual([await evalJs(toasts), await evalJs(`all('[data-section="you"] :is(.reply-status, .card-unsent)').filter((x) => x.checkVisibility() && x.textContent).map((x) => x.textContent)`)], [[], Array(3).fill(STRINGS.en.batchNotSent)]);
     assert.deepEqual(new Set(Object.values(await states())), new Set(['you']));
 
     await evalJs(`window.lose = () => false; ${go}`);
@@ -302,7 +303,7 @@ test('a cut batch receipt keeps the draft and does not hide an unanswered questi
     const box = el('textarea[data-qkey]');
     box.value = 'My notes'; box.dispatchEvent(new Event('input'));
     el('.batch-row').click(); el('#batch-all').click(); el('#batch-send').click()`);
-  await until("reads && all('.decision-box textarea').length === 2");
+  await until("reads && all('[data-section=\"you\"] .card').length === 2 && el('.decision-box textarea')");
   assert.deepEqual(await evalJs(`[sent, all('textarea[data-qkey]').some(x => x.value === 'My notes'), ${toasts}.length]`), [2, true, 0]);
   await clean();
 });
@@ -314,7 +315,7 @@ test('two independent questions about one card have distinct Undo labels', { ski
   for (const question of prompts) await act('ask_owner', { project: 'web', key: 'event', question, options: ['Yes', 'No'] });
   const { evalJs, until, resize, clean } = await openBoardPage(t, b);
   const stack = '.ds-toast-stack__item:not([data-leaving])';
-  await evalJs("all('[data-question] .opt-first').forEach(b => b.click())");
+  for (const prompt of prompts) await evalJs(`unfold('[data-question="' + all('[data-question]').find(x => x.textContent.includes('${prompt}')).dataset.question + '"]').querySelector('.opt-btn').click()`);
   await until(`all('${stack} button').length === 2`);
   for (const width of [390, 1280]) {
     await resize(width, 844);
@@ -391,7 +392,7 @@ test('a refreshed batch drops changed selections only', { skip }, async (t) => {
   for (const key of ['one', 'two', 'three', 'four']) await ask('web', key, 'Yes', ['Yes', 'No']);
   const { evalJs, clean } = await openBoardPage(t, b);
   const field = `el('[data-card="web/four"] textarea')`;
-  await evalJs(`${field}.value = 'Hold this'; ${field}.dispatchEvent(new Event('input'))`);
+  await evalJs(`unfold('[data-card="web/four"]'); ${field}.value = 'Hold this'; ${field}.dispatchEvent(new Event('input'))`);
   await evalJs("el('.batch-row').click(); el('#batch-all').click()");
   const four = (await act('read_card', { project: 'web', key: 'four' })).card;
   await act('write_card', { project: 'web', key: 'four', ask: 'New wording?', base: four.write_base });
@@ -429,7 +430,7 @@ test('a failed independent Undo can retry the same held reply', { skip }, async 
   await act('ask_owner', { project: 'web', question: 'Proceed?', options: ['Yes', 'No'] });
   const { evalJs, until, clean } = await openBoardPage(t, b);
   const undo = "el('.ds-toast-stack__item:not([data-leaving]) .ds-toast-stack__action')";
-  await evalJs("el('[data-question] .opt-first').click()");
+  await evalJs("el('[data-question] .opt-btn').click()");
   await until(undo);
   const [saved] = (await owner('GET', '/owner/state')).data.answered;
   await evalJs(`window.tried = []; const send = fetch;
@@ -444,7 +445,7 @@ test('a failed independent Undo can retry the same held reply', { skip }, async 
   await until(`${undo} && ${undo} !== firstUndo`);
   assert.equal((await owner('GET', '/owner/state')).data.answered[0].hold_until, saved.hold_until);
   await evalJs(`${undo}.click()`);
-  await until("tried.length === 2 && el('[data-question] .opt-first:enabled') && el('#async-pill').textContent.includes('Undone')");
+  await until("tried.length === 2 && el('[data-question] .opt-btn:enabled') && el('#async-pill').textContent.includes('Undone')");
   assert.deepEqual(await evalJs('tried'), [saved.reply_id_str, saved.reply_id_str]);
   assert.equal((await owner('GET', '/owner/state')).data.questions.length, 1);
   await clean();
@@ -532,7 +533,7 @@ test('a batch check judges the board now on the page, not the one read before a 
   await press('r', 'KeyR', 82);
   await until('reads === 2');
   await evalJs('audit()');
-  await until("all('.decision-box .opt-first:enabled').length === 1");
+  await until("all('.decision-box .opt-btn:first-child:enabled').length === 1");
   assert.equal((await owner('GET', '/owner/state')).data.questions.length, 1);
   await clean();
 });
@@ -646,6 +647,7 @@ for (const refreshFirst of [false, true]) {
       const { card } = await act('read_card', { project: 'web', key: 'two' });
       await act('write_card', { project: 'web', key: 'two', base: card.write_base, ask });
     };
+    await evalJs(`unfold('[data-card="web/two"]')`);
     await type('First draft');
     await evalJs(`const send = fetch;
       window.fetch = async (url, init) => {
@@ -696,7 +698,7 @@ test('earlier text stays copyable across refresh and rewrite until dismissed or 
   await type();
   await rewrite('Last question?');
   assert.match(await evalJs(`${note}.textContent`), /Old words/);
-  await evalJs("el('.opt-first').click()");
+  await evalJs("el('.opt-btn').click()");
   await until("el('.ds-toast-stack__action')");
   assert.equal(await evalJs("JSON.stringify(sessionStorage).includes('Old words')"), false);
   await clean();

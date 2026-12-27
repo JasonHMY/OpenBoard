@@ -510,7 +510,7 @@ html[data-theme="dark"] .todo-card { box-shadow: inset 0 1px 0 var(--material-gl
   text-decoration: none;
   white-space: nowrap;
 }
-.todo-btn.primary { background: var(--accent); color: var(--accent-ink); font-weight: var(--w-strong); }
+.todo-btn.primary { color: var(--accent-text); font-weight: var(--w-strong); }
 .todo-src { margin-left: auto; color: var(--muted); font-size: 13px; text-align: right; overflow-wrap: anywhere; min-width: 0; }
 .todo-add { display: flex; align-items: center; margin: 0; }
 .todo-list:not(:empty) + .todo-add { box-shadow: inset 0 1px var(--line); }
@@ -659,14 +659,6 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
 
 .card-head-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .card-title-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
-.card-proj {
-  font-size: 12px;
-  font-weight: var(--w-strong);
-  color: var(--muted);
-  background: color-mix(in srgb, var(--ink) 6%, transparent);
-  padding: 1px 7px;
-  border-radius: 6px;
-}
 .card-title {
   font-size: 15px;
   line-height: 21px;
@@ -683,17 +675,11 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
   line-height: 18px;
   color: var(--muted);
 }
-.due-chip {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: var(--w-strong);
-  background: color-mix(in srgb, var(--ink) 7%, transparent);
-  color: var(--muted);
-}
-.due-chip.overdue { background: color-mix(in srgb, var(--stop) 8%, var(--card)); color: var(--stop); }
+.card-where { min-width: 0; overflow-wrap: anywhere; }
+.due-chip.overdue { color: var(--late); }
+.card-unsent { color: var(--late); font-weight: var(--w-strong); }
+.card-asks { flex: 1 0 100%; min-width: 0; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
+.card.open .card-asks { display: none; } /* the open card asks it in full */
 .steps-ring {
   display: inline-flex;
   align-items: center;
@@ -720,10 +706,7 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
 .card.open .card-chev { transform: rotate(90deg); color: var(--ink); }
 
 .seen-btn {
-  background: var(--accent);
-  color: var(--accent-ink);
   font-size: 12.5px;
-  font-weight: var(--w-strong);
   min-height: 30px;
   padding: 4px 10px;
   border-radius: 8px;
@@ -731,6 +714,13 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
 .pri-btn {
   background: var(--accent);
   color: var(--accent-ink);
+  font-weight: var(--w-strong);
+}
+/* One solid button to a screen: the suggested answer of the open decision. What sends, reads or opens is a light one. */
+.soft-btn {
+  background: color-mix(in srgb, var(--card) 82%, transparent);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--accent-text);
   font-weight: var(--w-strong);
 }
 .ghost-btn {
@@ -758,6 +748,9 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
   opacity: 0;
   pointer-events: none;
 }
+/* The decision that opens after an answer. */
+.card-body-wrap.is-next { pointer-events: none; animation: next-in var(--dur-std) var(--ease-fade) both; }
+@keyframes next-in { from { opacity: 0; } }
 .card-body-wrap { padding: 0 14px 14px 32px; display: flex; flex-direction: column; gap: 10px; }
 
 /* Steps segmented bar & clean icon checklist (board-visual-plan-1211) */
@@ -843,6 +836,12 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
 .reply-issue-bar[hidden] { display: none; }
 .reply-issue-msg { color: var(--stop); font-weight: var(--w-med); min-width: 0; overflow-wrap: anywhere; }
 .reply-issue-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+/* On the Questions page several stand open: the first one's answer is the solid one. */
+.panel .card ~ .card .opt-suggested {
+  background: color-mix(in srgb, var(--card) 82%, transparent);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--accent-text);
+}
 .opt-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .opt-btn {
   min-height: 36px;
@@ -853,8 +852,11 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
   background: color-mix(in srgb, var(--card) 82%, transparent);
   box-shadow: inset 0 0 0 1px var(--line);
   color: var(--ink);
+  min-width: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
 }
-.opt-btn.opt-first {
+.opt-btn.opt-suggested {
   background: var(--accent);
   color: var(--accent-ink);
   box-shadow: none;
@@ -878,7 +880,7 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
   background: color-mix(in srgb, var(--card) 82%, transparent);
   box-shadow: inset 0 0 0 1px var(--line);
 }
-.reply-form .pri-btn { min-height: 38px; border-radius: 10px; padding: 7px 14px; }
+.reply-form .soft-btn { min-height: 38px; border-radius: 10px; padding: 7px 14px; }
 .reply-status { font-size: 12.5px; color: var(--muted); }
 
 /* Rich card body blocks from /wb-body.js (45-deg dot-matrix meters, bars, timeline, tables, tags, code) */
@@ -897,6 +899,9 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
 
 .rich { font-size: 14px; line-height: 21px; color: var(--ink); overflow-wrap: break-word; }
 .rich > * + * { margin-top: 8px; }
+/* A drawn block has no frame in a card: more room before and after it than between two lines of text sets it apart. */
+.rich > :is(.v-metrics, .v-opts, .v-tabs, .v-diff, .v-prog, .v-bars):not(:first-child),
+.rich > :is(.v-metrics, .v-opts, .v-tabs, .v-diff, .v-prog, .v-bars) + * { margin-top: 16px; }
 .rich p { margin: 0; }
 .rich :is(ol, ul) { margin: 4px 0 0; padding-left: 1.5em; }
 .rich li + li { margin-top: 4px; }
@@ -912,7 +917,6 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
 .copy.done { color: var(--done); }
 .rich a, a[data-named-card] { color: var(--accent-text); overflow-wrap: anywhere; }
 .v-sum { font-size: 14.5px; line-height: 21px; font-weight: var(--w-strong); color: var(--ink); }
-.v-prog { background: color-mix(in srgb, var(--sunk) 50%, transparent); border-radius: 10px; padding: 8px 10px; }
 .v-prog-row { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
 .v-prog-frac { font-size: 13.5px; font-weight: var(--w-strong); color: var(--ink); }
 .v-prog-pct { font-size: 12px; color: var(--muted); }
@@ -936,7 +940,7 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
 .v-tbl td { padding: 6px 8px; vertical-align: top; border-top: 1px solid var(--line); overflow-wrap: break-word; }
 .v-tbl tbody tr:first-child td { border-top: 0; }
 .v-tbl tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--sunk) 30%, transparent); }
-.v-bars { margin: 0; background: color-mix(in srgb, var(--sunk) 50%, transparent); border-radius: 10px; padding: 8px 10px 10px; }
+.v-bars { margin: 0; }
 .v-bars figcaption { font-size: 13px; color: var(--muted); margin-bottom: 8px; }
 .v-bars-g { display: grid; grid-template-columns: minmax(0, max-content) minmax(48px, 1fr) max-content; align-items: center; gap: 7px 10px; font-size: 13px; }
 .v-bars-g .bl { color: var(--muted); }
@@ -1305,11 +1309,11 @@ html[data-theme="dark"] .compose-dock[data-mode="tray"] .ds-morph-tray__surface 
   padding: 9px 16px;
   min-height: 42px;
   border-radius: 12px;
-  background: var(--accent);
-  color: var(--accent-ink);
+  background: var(--card);
+  color: var(--accent-text);
   font: inherit;
   font-weight: var(--w-strong);
-  box-shadow: var(--shadow-md);
+  box-shadow: inset 0 0 0 1px var(--line), var(--shadow-md);
   white-space: nowrap;
 }
 .compose-panel {
@@ -1456,13 +1460,10 @@ dialog.ds-drawer.pv-drawer[data-dragging] .pv-frame {
   gap: 8px;
 }
 .v-opts > strong { grid-column: 1 / -1; }
-.v-metric, .v-opt, .v-tabs, .v-disc {
-  min-width: 0;
-  padding: 10px;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--sunk) 55%, transparent);
-  overflow-wrap: anywhere;
-}
+.v-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 96px), 1fr)); gap: 12px 16px; }
+.v-metric, .v-opt, .v-tabs, .v-disc { min-width: 0; overflow-wrap: anywhere; }
+/* Choices side by side are compared, so each keeps one ground of its own. */
+.v-opt { padding: 10px; border-radius: 12px; background: color-mix(in srgb, var(--sunk) 55%, transparent); }
 .v-metric, .v-opt { display: flex; flex-direction: column; gap: 4px; }
 .v-metric-l, .v-metric-d.is-neutral { font-size: 13px; color: var(--muted); }
 .v-metric-v { font-size: 18px; font-weight: var(--w-strong); }
@@ -1473,15 +1474,16 @@ dialog.ds-drawer.pv-drawer[data-dragging] .pv-frame {
 .v-opt.is-rec { background: color-mix(in srgb, var(--fill) 9%, var(--card)); }
 .v-opt-badge { font-size: 12px; font-weight: var(--w-strong); }
 .v-opt-pick { margin-top: auto; }
-.v-diff button, .v-opt-pick, .v-tabs button {
+.v-opt-pick, .v-tabs button {
   padding: 6px 10px;
   border-radius: 8px;
   background: var(--card);
   color: var(--accent-text);
   overflow-wrap: anywhere;
 }
-.v-tabs [role="tablist"] { display: flex; gap: 4px; flex-wrap: wrap; }
-.v-tabs [aria-selected="true"], .v-diff [aria-pressed="true"] { background: var(--fill); color: var(--accent-ink); }
+.v-tabs [role="tablist"] { display: flex; gap: 0 16px; flex-wrap: wrap; }
+.v-tabs button { padding-inline: 0; border-radius: 0; background: none; color: var(--muted); }
+.v-tabs [aria-selected="true"] { box-shadow: inset 0 -2px currentColor; color: var(--accent-text); }
 .v-disc summary { cursor: pointer; font-weight: var(--w-strong); }
 .card-history > summary { cursor: pointer; color: var(--accent-text); font-size: 13px; padding: 4px 0; }
 .v-disc-body, .v-tabs [role="tabpanel"] { padding-top: 8px; }
@@ -1522,5 +1524,5 @@ dialog.ds-drawer.pv-drawer[data-dragging] .pv-frame {
   .card-top-acts.has-btns { flex: 1 0 100%; padding-left: 18px; }
   .has-btns > .card-chev { position: absolute; top: 12px; right: 14px; }
   .calm-list .has-btns > .card-chev { right: 2px; }
-  .v-metrics, .v-opts, .v-diff .ds-iui-diff__pair { grid-template-columns: minmax(0, 1fr); }
+  .v-opts { grid-template-columns: minmax(0, 1fr); }
 }
