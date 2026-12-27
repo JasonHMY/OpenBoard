@@ -248,7 +248,8 @@ describe('Less on the page', () => {
         await open(key);
         assert.deepEqual(await evalJs('solid()'), [name]);
       }
-      assert.equal(await evalJs('document.documentElement.scrollWidth - innerWidth'), 0);
+      // Not innerWidth: it counts the page's own scrollbar, which takes 15px on Linux.
+      assert.equal(await evalJs('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0);
       await evalJs(`all('#vlist .nav-row, #mobile-views .mview').filter((x) => x.checkVisibility()).find((x) => x.textContent.startsWith('Inbox')).click()`);
       await until(`el('.panel [data-question]')`);
       const [suggested, now] = await evalJs(`[all('.panel .opt-suggested').length, solid()]`);
