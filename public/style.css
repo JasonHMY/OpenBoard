@@ -1388,10 +1388,40 @@ kbd {
 }
 
 /* Preview side drawer (<dialog class="ds-drawer">, mounted outside #shell and #main so polling never reloads the iframe) */
+/* It fills the window. On a wide one its left edge drags: --pv-width is set only once the reader has chosen a width. */
 dialog.ds-drawer.pv-drawer {
-  --ds-drawer-width: 760px;
-  width: min(760px, 92vw);
+  grid-template-columns: minmax(0, 1fr); /* a long title is cut, it never pushes Close off a phone */
+  width: 100vw;
+  border-radius: 0;
   background: var(--bg);
+}
+.pv-resize { display: none; }
+@media (min-width: 900px) {
+  dialog.ds-drawer.pv-drawer { width: clamp(420px, var(--pv-width, 100vw), 100vw); }
+  .pv-drawer .ds-drawer__handle { display: none; }
+  .pv-resize {
+    display: block;
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 1;
+    width: 12px;
+    cursor: ew-resize;
+    touch-action: none;
+  }
+  .pv-resize::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 3px;
+    width: 4px;
+    height: 40px;
+    margin-top: -20px;
+    border-radius: 2px;
+    background: var(--color-text-3);
+    opacity: 0.65;
+  }
+  .pv-resize:hover::before, .pv-resize:focus-visible::before { opacity: 1; background: var(--fill); }
+  .pv-resize:focus-visible { outline: none; }
 }
 .pv-head {
   padding: 10px 14px 10px 20px;
@@ -1410,6 +1440,7 @@ dialog.ds-drawer.pv-drawer {
 .pv-ext-link { display: inline-flex; align-items: center; text-decoration: none; color: var(--accent-text); font-weight: var(--w-strong); }
 .pv-body { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .pv-frame { flex: 1; width: 100%; height: 100%; min-height: 0; border: 0; background: var(--bg); display: block; }
+dialog.ds-drawer.pv-drawer[data-resizing] .pv-frame,
 dialog.ds-drawer.pv-drawer[data-handle-drag="1"] .pv-frame,
 dialog.ds-drawer.pv-drawer[data-dragging] .pv-frame {
   pointer-events: none;
