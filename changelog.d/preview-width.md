@@ -1,0 +1,2 @@
+- Changed: The preview fills the window instead of opening at a fixed width. On a wide window its left edge drags to any width, the width is kept for the next preview, and a double-click fills the window again.
+- Fixed: On a phone, a long title no longer pushes the Close button of the preview off the screen.

@@ -2342,11 +2342,63 @@ if (pvHandleEl) {
   window.addEventListener('pointercancel', clearDrawerHandleDrag);
 }
 
+// The left edge sets the width and keeps it for the next preview; dragged back to the full window, or double-clicked, it
+// follows the window again.
+const PV_WIDTH_KEY = 'wb-preview-width';
+const PV_MIN = 420;
+const pvResizeEl = $('pv-resize');
+let pvWidth = NaN;
+try { if (!IS_DEMO) pvWidth = Number.parseFloat(localStorage.getItem(PV_WIDTH_KEY)); } catch { /* storage is off */ }
+function setPreviewWidth(px, { keep = false } = {}) {
+  const el = $('pv-drawer');
+  const width = Number.isFinite(px) ? Math.round(Math.max(PV_MIN, Math.min(innerWidth, px))) : innerWidth;
+  const full = width >= innerWidth - 4;
+  if (full) el.style.removeProperty('--pv-width');
+  else el.style.setProperty('--pv-width', `${width}px`);
+  pvResizeEl.setAttribute('aria-valuenow', String(full ? innerWidth : width));
+  pvResizeEl.setAttribute('aria-valuemax', String(innerWidth));
+  if (!keep) return;
+  pvWidth = full ? NaN : width;
+  if (IS_DEMO) return;
+  try {
+    if (full) localStorage.removeItem(PV_WIDTH_KEY);
+    else localStorage.setItem(PV_WIDTH_KEY, String(width));
+  } catch { /* storage is off: the width lasts until the reload */ }
+}
+pvResizeEl.addEventListener('pointerdown', (ev) => {
+  if (ev.button !== 0) return;
+  ev.preventDefault();
+  ev.stopPropagation(); // the drawer's own drag closes it
+  const el = $('pv-drawer');
+  const from = el.getBoundingClientRect().width + ev.clientX;
+  const move = (e) => setPreviewWidth(from - e.clientX);
+  const end = () => {
+    delete el.dataset.resizing;
+    pvResizeEl.removeEventListener('pointermove', move);
+    setPreviewWidth(el.getBoundingClientRect().width, { keep: true });
+  };
+  el.dataset.resizing = '1';
+  pvResizeEl.setPointerCapture(ev.pointerId);
+  pvResizeEl.addEventListener('pointermove', move);
+  pvResizeEl.addEventListener('lostpointercapture', end, { once: true });
+});
+pvResizeEl.addEventListener('dblclick', () => setPreviewWidth(NaN, { keep: true }));
+pvResizeEl.addEventListener('keydown', (ev) => {
+  const now = $('pv-drawer').getBoundingClientRect().width;
+  const next = { ArrowLeft: now + 24, ArrowRight: now - 24, Home: NaN, End: PV_MIN }[ev.key];
+  if (next === undefined) return;
+  ev.preventDefault();
+  setPreviewWidth(next, { keep: true });
+});
+
 function openPreview(title, url, triggerEl = document.activeElement, triggerCardId = null) {
   const target = resolvePreviewTarget(url);
   if (!target || !target.allowDrawer) return;
   pvTriggerEl = triggerEl instanceof HTMLElement ? triggerEl : null;
   pvTriggerCardId = triggerCardId;
+  setPreviewWidth(pvWidth);
+  pvResizeEl.setAttribute('aria-label', t('previewResize'));
+  pvResizeEl.title = t('previewResizeHint');
   $('pv-title').textContent = title || t('previewDrawerTitle');
   $('pv-ext').setAttribute('href', target.href);
   const frame = $('pv-frame');

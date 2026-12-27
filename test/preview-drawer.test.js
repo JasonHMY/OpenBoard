@@ -218,6 +218,34 @@ describe('Batch 3C-1: Preview Drawer allowlist, dynamic frame-src CSP & sandbox 
     assert.equal(frameMeta.fixedInsideStage, 0);
     assert.equal(pvRequests, 1);
 
+    // It fills the window; its left edge drags, the width is kept for the next preview, and a double-click fills it again.
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    const width = () => cdp.evalJs(`Math.round(document.getElementById('pv-drawer').getBoundingClientRect().width)`);
+    const saved = () => cdp.evalJs(`localStorage.getItem('wb-preview-width')`);
+    const mouse = (type, x, more = {}) => cdp.send('Input.dispatchMouseEvent', { type, x, y: 400, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1, ...more });
+    await cdp.evalJs(`Promise.all(document.getElementById('pv-drawer').getAnimations().map((a) => a.finished.catch(() => {})))`);
+    assert.equal(await width(), 1280);
+    await mouse('mousePressed', 5);
+    await mouse('mouseMoved', 305);
+    assert.equal(await cdp.evalJs(`getComputedStyle(document.getElementById('pv-frame')).pointerEvents`), 'none');
+    await mouse('mouseMoved', 405);
+    await mouse('mouseReleased', 405);
+    assert.deepEqual([await width(), await saved()], [880, '880']);
+    assert.equal(await cdp.evalJs(`document.getElementById('pv-drawer').open`), true);
+    await cdp.evalJs(`document.getElementById('pv-resize').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
+    assert.deepEqual([await width(), await saved()], [856, '856']);
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 800, deviceScaleFactor: 1, mobile: true });
+    assert.deepEqual([await width(), await cdp.evalJs(`getComputedStyle(document.getElementById('pv-resize')).display`)], [390, 'none']);
+    await cdp.evalJs(`document.getElementById('pv-title').textContent = 'A long title that does not fit on a phone at all, not even half of it'`);
+    assert.ok(await cdp.evalJs(`document.getElementById('pv-close').getBoundingClientRect().right`) <= 390, 'Close stays on the screen');
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    assert.equal(await width(), 856);
+    for (const clickCount of [1, 2]) {
+      await mouse('mousePressed', 429, { clickCount });
+      await mouse('mouseReleased', 429, { clickCount });
+    }
+    assert.deepEqual([await width(), await saved()], [1280, null]);
+
     // Handle pointerdown shields iframe pointer-events so fast drags across the iframe boundary stay captured.
     const handleDragCheck = await cdp.evalJs(`(() => {
       const handle = document.querySelector('#pv-drawer [data-ds-drawer-handle]');
@@ -235,6 +263,9 @@ describe('Batch 3C-1: Preview Drawer allowlist, dynamic frame-src CSP & sandbox 
     await cdp.evalJs(`document.getElementById('theme-side').click()`);
     await new Promise((r) => setTimeout(r, 200));
     assert.equal(pvRequests, 1);
+
+    await cdp.evalJs(`document.getElementById('pv-resize').dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))`);
+    assert.equal(await width(), 420);
 
     // Closing drawer resets iframe to about:blank, releases stage transform, and restores focus to trigger button.
     await cdp.evalJs(`document.getElementById('pv-close').click()`);
@@ -258,6 +289,9 @@ describe('Batch 3C-1: Preview Drawer allowlist, dynamic frame-src CSP & sandbox 
     assert.equal(closedMeta.src, 'about:blank');
     assert.equal(closedMeta.stageTransform, 'none');
     assert.equal(closedMeta.focusOnTrigger, true);
+
+    await cdp.evalJs(`document.querySelector('[data-card="app/c-pv"] [data-preview-open]').click()`);
+    assert.equal(await width(), 420, 'the chosen width is there the next time');
 
     assert.deepEqual(pageErrors, []);
     assert.deepEqual(consoleErrors, []);
