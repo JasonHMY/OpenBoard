@@ -383,7 +383,7 @@ async function seedSampleCardsIfEmpty(pool) {
   });
 }
 
-export async function localUp({ root, home, env = process.env, port, publicUrl, tz, foreground = false, seed = false } = {}) {
+export async function localUp({ root, home, env = process.env, port, publicUrl, tz, foreground = false, seed = false, bootstrap = true } = {}) {
   const conflict = detectModeConflict(root, home);
   if (conflict.hasDocker) {
     throw new Error(
@@ -477,6 +477,8 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
   }
 
   async function finishStartup() {
+    // first-run verifies the instance before creating a project or requesting a link.
+    if (!bootstrap) return null;
     const url = await ensureGeneralAndLoginLink(`http://127.0.0.1:${cfgPort}`, cfg.BOARD_ADMIN_KEY);
     if (seed) await seedBoard();
     return url;

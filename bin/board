@@ -18,6 +18,22 @@ while [[ -L $_src ]]; do
 done
 root=$(cd -P -- "$(dirname -- "$_src")/.." && pwd)
 unset _src _dir _target
+unset BOARD_WORKSPACE BOARD_DESKTOP_HOME
+if [[ ${1:-} == --workspace ]]; then
+  if [[ -z ${2:-} || ! -d $2 ]]; then
+    echo 'board: --workspace needs an existing private installation directory' >&2
+    exit 2
+  fi
+  BOARD_WORKSPACE=$(cd -P -- "$2" && pwd)
+  shift 2
+  export BOARD_WORKSPACE BOARD_HOME="$BOARD_WORKSPACE/data"
+  unset BOARD_URL BOARD_LOCAL_URL BOARD_PUBLIC_URL BOARD_ADMIN_KEY BOARD_USE_DOCKER BOARD_AGENT
+  # Only an explicit service command targets the user's service manager.
+  if [[ ${1:-} != service ]]; then
+    export BOARD_DESKTOP_HOME="${HOME:-}" HOME="$BOARD_WORKSPACE/home"
+    export XDG_CONFIG_HOME="$HOME/.config" BOARD_SERVICE_DIR="$BOARD_WORKSPACE/services"
+  fi
+fi
 board_home=''
 if [[ ${1:-} != detect ]]; then
   board_home=${BOARD_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/openboard}
@@ -797,6 +813,12 @@ fi
 
 case ${1:-} in
   detect) shift; cmd_detect "$@" ;;
+  first-run|open)
+    [[ -n ${BOARD_WORKSPACE:-} ]] || die 'use board --workspace DIR first-run --preset NAME in a private installation directory'
+    if legacy_install_check --local >/dev/null; then die 'pre-rename installation found. Keep it intact and see README for migration.'; fi
+    if has_docker_mode; then die 'Docker settings or mode conflict. Keep the existing installation and check board detect --json.'; fi
+    have_node24_sqlite || die 'install Node 24+ with built-in node:sqlite on this machine, then repeat first-run. Docker is not required.'
+    run_cli_host "$@" ;;
   up) shift; cmd_up "$@" ;;
   down) shift; have_node24_sqlite || die 'local mode requires Node 24+ with built-in node:sqlite'; run_cli_host down "$@" ;;
   service) shift; have_node24_sqlite || die 'local mode requires Node 24+ with built-in node:sqlite'; run_cli_host service "$@" ;;
