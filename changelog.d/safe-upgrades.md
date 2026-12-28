@@ -1,0 +1,1 @@
+- Added: Upgrade a stopped host board to a pinned checkout with a verified SQLite or local PostgreSQL backup. Keep the original server home, custom settings and agent access, and check the active state after an interruption.
