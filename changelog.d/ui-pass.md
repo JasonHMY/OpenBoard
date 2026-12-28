@@ -1,0 +1,5 @@
+- Fixed: When a card comes or goes, the headings and lists below move together with their cards instead of jumping ahead, and a new card fades in.
+- Fixed: Picking a project or a page no longer makes its name bold, so the tabs beside it stay where they are.
+- Fixed: The line for a new to-do shows its focus ring again, in a colour that can be seen in the dark.
+- Fixed: When the first read of the board fails, a desktop keeps the sidebar with the name, the settings and signing out.
+- Changed: Every dialog dims the page by the same amount, a code block uses its whole width below Copy, folds in a card carry the board's own arrow, and titles and text avoid a last line of one word.
