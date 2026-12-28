@@ -1,0 +1,1 @@
+- Fixed: Stop login service installation if the current server cannot stop or the service manager fails, preserving the previous service definition.
