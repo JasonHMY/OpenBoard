@@ -396,12 +396,13 @@ async function openPage(t, url, { width, height, mobile = false }) {
 
 const listed = `[...document.querySelectorAll('.speed-list li')].map((li) => [li.querySelector('.speed-name').textContent,
   li.querySelector('.speed-value')?.textContent ?? null])`;
+const LONG = ['A Model With A Rather Long Name For A Phone', '1 token/s'];
 const pick = (period) => `document.querySelector('.speed-period input[value="${period}"]').click()`;
 
 describe('Model speed page', () => {
   const skip = findChrome() ? false : 'Chrome not found';
 
-  test('desktop and phone: fastest first, names without a number last, periods switch without asking again', { skip }, async (t) => {
+  test('desktop and phone: fastest first, only models with a number, periods switch without asking again', { skip }, async (t) => {
     const board = await startBoard();
     t.after(() => board.close());
     const a = await board.addAgent('mac-a');
@@ -411,7 +412,8 @@ describe('Model speed page', () => {
       [h - 1, 'claude-test-4', 1, 1, 1000, 10_000],
       [h - 100, 'claude-test-4', 1, 1, 1000, 100_000],
       [h - 300, 'month-only', 1, 1, 200, 2000],
-      [h - 1, 'name-only-model-with-a-rather-long-name', 2, 0, 0, 0],
+      [h - 1, 'name-only-model', 2, 0, 0, 0],
+      [h - 1, 'a-model-with-a-rather-long-name-for-a-phone', 1, 1, 200, 200_000],
     ]));
     const link = async () => (await board.admin('POST', '/admin/login-links', {})).data.url;
 
@@ -423,19 +425,18 @@ describe('Model speed page', () => {
     assert.equal(await desk.evalJs(`document.getElementById('side-settings').getAttribute('aria-current')`), 'page');
     // a week at first
     assert.deepEqual(await desk.evalJs(listed), [
-      ['GPT Test', '250 token/s'], ['Claude Test 4', '18.2 token/s'], ['Month Only', null],
-      ['Name Only Model With A Rather Long Name', null]]);
+      ['GPT Test', '250 token/s'], ['Claude Test 4', '18.2 token/s'], LONG]);
     const reads = () => desk.requests.filter((u) => u.endsWith('/owner/speed')).length;
     const before = reads();
     assert.equal(before, 1);
     await desk.evalJs(pick('day'));
     await until(desk, `document.querySelector('.speed-list li:nth-child(2) .speed-value').textContent === '100 token/s'`);
     const widths = await desk.evalJs(`[...document.querySelectorAll('.speed-bar > i')].map((i) => Math.round(parseFloat(i.style.width)))`);
-    assert.deepEqual(widths, [100, 40]);
+    assert.deepEqual(widths, [100, 40, 2]);
     await desk.evalJs(pick('month'));
     await until(desk, `document.querySelector('.speed-list li:nth-child(2) .speed-name').textContent === 'Month Only'`);
-    assert.deepEqual((await desk.evalJs(listed)).map((r) => r[0]),
-      ['GPT Test', 'Month Only', 'Claude Test 4', 'Name Only Model With A Rather Long Name']);
+    assert.deepEqual(await desk.evalJs(listed), [
+      ['GPT Test', '250 token/s'], ['Month Only', '100 token/s'], ['Claude Test 4', '18.2 token/s'], LONG]);
     assert.equal(reads(), before, 'switching the period asks nothing');
     // the view is remembered through a reload; the mark tells the new page from the old one
     await desk.evalJs(`window.before = true`);
@@ -451,6 +452,45 @@ describe('Model speed page', () => {
     assert.equal(await phone.evalJs(`document.documentElement.scrollWidth <= 390`), true);
     assert.equal(await phone.evalJs(`[...document.querySelectorAll('.speed-list li')].every((li) => li.scrollWidth <= li.clientWidth)`), true);
     assert.deepEqual(phone.errors, []);
+  });
+
+  test('a period without a number says so and leaves the way to one that has some', { skip }, async (t) => {
+    const board = await startBoard();
+    t.after(() => board.close());
+    const a = await board.addAgent('mac-a');
+    const h = nowHour();
+    await upload(board, a, byDay([[h - 1, 'name-only-model', 2, 0, 0, 0]]));
+    const open = async () => {
+      const cdp = await openPage(t, (await board.admin('POST', '/admin/login-links', {})).data.url, { width: 390, height: 844, mobile: true });
+      await until(cdp, `document.querySelector('#mobile-views .mview')`);
+      await cdp.evalJs(`[...document.querySelectorAll('#mobile-views .mview')].find((x) => x.textContent === 'Model speed').click()`);
+      await until(cdp, `document.querySelector('.speed-list')`);
+      return cdp;
+    };
+    const shown = `(() => { const seen = (s) => Boolean(document.querySelector(s)?.offsetHeight);
+      return { periods: seen('.speed-period'), rows: document.querySelectorAll('.speed-list li').length, list: seen('.speed-list'),
+        empty: seen('.speed .empty-box') && document.querySelector('.speed .empty-box').textContent }; })()`;
+    // Only names anywhere: nothing to switch between.
+    const none = await open();
+    await until(none, `document.querySelector('.speed .empty-box').textContent`);
+    assert.deepEqual(await none.evalJs(shown), { periods: false, rows: 0, list: false, empty: 'No data yet' });
+    assert.deepEqual(none.errors, []);
+
+    // The week it opens on has only a name, the month has a number.
+    await upload(board, a, byDay([[h - 300, 'month-only', 1, 1, 200, 2000]]));
+    const some = await open();
+    await until(some, `document.querySelector('.speed .empty-box').textContent`);
+    assert.deepEqual(await some.evalJs(shown), { periods: true, rows: 0, list: false, empty: 'No data yet' });
+    await some.evalJs(pick('month'));
+    assert.deepEqual(await some.evalJs(shown), { periods: true, rows: 1, list: true, empty: false });
+    assert.deepEqual(await some.evalJs(listed), [['Month Only', '100 token/s']]);
+    await some.evalJs(pick('day'));
+    assert.deepEqual(await some.evalJs(shown), { periods: true, rows: 0, list: false, empty: 'No data yet' });
+    assert.deepEqual(some.errors, []);
+    // The board still sends the names.
+    const owner = await board.owner();
+    assert.deepEqual((await owner('GET', '/owner/speed')).data.periods.week, [
+      { name: 'Month Only', speed: null }, { name: 'Name Only Model', speed: null }]);
   });
 
   test('a board with no uploads shows the empty box, and the demo shows made-up models', { skip }, async (t) => {

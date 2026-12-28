@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, test } from 'node:test';
 import { promisify } from 'node:util';
 import { createPool, migrate } from '../src/db.js';
-import { findChrome, openCdp } from './chrome.js';
+import { findChrome, openBoardPage, openCdp } from './chrome.js';
 import { matchT3Icons, readT3Icons } from '../src/t3-icons.js';
 import { REPO, startBoard, tempDir } from './helpers.js';
 
@@ -209,5 +209,45 @@ describe('Sidebar project list and project icons', () => {
     assert.equal(await cdp.evalJs(`document.querySelector('[data-nav-key="proj:api-server"]').title`), 'API Server');
     assert.equal(await cdp.evalJs(`document.getElementById('side').scrollWidth <= 60`), true);
     assert.deepEqual(errors, []);
+  });
+
+  test('a keyboard focus in the sidebar is drawn whole and stands out, light and dark, wide and folded', { skip: !chrome ? 'Chrome not found' : false }, async (t) => {
+    const board = await startBoard();
+    t.after(() => board.close());
+    const { evalJs, send, press, until, clean } = await openBoardPage(t, board, { demo: true });
+    await evalJs(`el('.pothers-btn').getAttribute('aria-expanded') === 'true' || el('.pothers-btn').click()`);
+    await press('Tab', 'Tab', 9);
+    // Room between the ring and the box that cuts it off, and its contrast to the ground it is drawn on.
+    const rings = `(() => {
+      const box = el('#side-scroll').getBoundingClientRect();
+      const paint = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+      const seen = (...layers) => { for (const c of layers) { paint.fillStyle = c; paint.fillRect(0, 0, 1, 1); } return paint.getImageData(0, 0, 1, 1).data; };
+      const light = (rgb) => [...rgb].slice(0, 3).map((v) => v / 255).map((v) => (v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4))
+        .reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
+      const card = getComputedStyle(el('#side')).backgroundColor, picked = getComputedStyle(el('#side-glide')).backgroundColor;
+      return all('#side-scroll button').filter((x) => x.offsetWidth).map((x) => {
+        x.focus();
+        const s = getComputedStyle(x), r = x.getBoundingClientRect(), out = parseFloat(s.outlineOffset) + parseFloat(s.outlineWidth);
+        const ground = light(x.getAttribute('aria-current') === 'page' ? seen(card, picked) : seen(card)), ring = light(seen(s.outlineColor));
+        return { name: x.dataset.navKey ?? (x.id || x.className), style: s.outlineStyle, width: parseFloat(s.outlineWidth),
+          room: Math.min(r.left - out - box.left, box.right - r.right - out), contrast: (Math.max(ground, ring) + .05) / (Math.min(ground, ring) + .05) };
+      });
+    })()`;
+    for (const theme of ['light', 'dark']) {
+      await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
+      for (const width of [260, 60]) {
+        if (await evalJs(`el('#side').offsetWidth`) !== width) await evalJs(`el('#side-fold').click()`);
+        await until(`el('#side').getBoundingClientRect().width === ${width}`);
+        const list = await evalJs(rings);
+        assert.ok(list.length >= 5);
+        for (const ring of list) {
+          const where = `${theme} ${width} ${JSON.stringify(ring)}`;
+          assert.ok(ring.style === 'solid' && ring.width >= 2, where);
+          assert.ok(ring.room >= 0, `cut off: ${where}`);
+          assert.ok(ring.contrast >= 3, `too faint: ${where}`);
+        }
+      }
+    }
+    await clean();
   });
 });

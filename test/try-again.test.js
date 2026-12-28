@@ -130,3 +130,36 @@ test('session expiry during task verification leaves an in-memory copy only in t
   assert.equal(await evalJs("!!el('#task-recovery')"), false);
   await clean();
 });
+
+test('a retry says which task or list it is about', { skip }, async (t) => {
+  const b = await board(t);
+  const owner = await b.owner();
+  for (const text of ['Pick up order', 'Water the plants']) assert.equal((await owner('POST', '/owner/task', { project: 'web', text })).status, 200);
+  const { evalJs, until, clean } = await openBoardPage(t, b, { before: `
+    const realFetch = window.fetch;
+    window.fetch = async (url, init) => {
+      if (window.cutFold && String(url).startsWith('/owner/todos')) throw new TypeError('offline');
+      return realFetch(url, init);
+    };` });
+  await evalJs(`el('[data-nav-key="view:questions"]').click()`);
+  const retries = `all('.q-item button').filter((x) => x.textContent === ${JSON.stringify(STRINGS.en.taskRetry)}).map((x) => x.getAttribute('aria-label'))`;
+  await until(`${retries}.length === 2`);
+  assert.deepEqual((await evalJs(retries)).sort(), ['Retry web / Pick up order', 'Retry web / Water the plants']);
+
+  // The list that could not be read: its button names it, and drops the name once it only shows older ones.
+  const { data } = await owner('POST', '/owner/todo/add', { project: 'web', title: 'Old plan', cid: 'old-plan-1' });
+  assert.equal((await owner('POST', '/owner/todo/state', { project: 'web', id: data.todo.id, rev: data.todo.rev, state: 'parked' })).status, 200);
+  await evalJs(`poll()`);
+  await evalJs(`el('[data-nav-key="proj:web"]').click(); window.cutFold = true`);
+  const fold = `el('[data-todo-fold="parked"]')`;
+  await until(`${fold}?.offsetHeight`);
+  await evalJs(`${fold}.click()`);
+  const more = `${fold}.closest('.todo-fold').querySelector('.todo-more')`;
+  await until(`!${more}.hidden`);
+  assert.deepEqual(await evalJs(`[${more}.textContent, ${more}.getAttribute('aria-label')]`),
+    [STRINGS.en.tryAgain, `${STRINGS.en.tryAgain} ${await evalJs(`${fold}.firstElementChild.textContent`)}`]);
+  await evalJs(`window.cutFold = false; ${more}.click()`);
+  await until(`${more}.hidden`);
+  assert.equal(await evalJs(`${more}.hasAttribute('aria-label')`), false);
+  await clean();
+});

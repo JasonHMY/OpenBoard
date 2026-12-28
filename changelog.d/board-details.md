@@ -1,0 +1,4 @@
+- Fixed: On a phone the rows of tabs also fade on the left once they are scrolled, instead of cutting a name in half.
+- Fixed: The keyboard focus in the sidebar and on the phone tabs is drawn whole, and it stands out on the selected row.
+- Changed: Model speed lists only models with a number for the chosen period. A period without any keeps the switch to the others.
+- Fixed: Screen readers now hear which task a retry sends again, and which to-do list a "Try again" button reads.

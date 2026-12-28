@@ -166,3 +166,79 @@ for (const button of ["all('.mtab')[1]", "el('.mview')"]) {
     await clean();
   });
 }
+
+test('a row of tabs fades on the left only while something is hidden there', { skip }, async (t) => {
+  const { b, write } = await board(t, ['project-one', 'project-two', 'project-three', 'project-four']);
+  await write('project-one', 'work', 'doing');
+  const { evalJs, send, until, press, clean } = await openBoardPage(t, b, PHONE);
+  // How wide the fade on the left is: the second stop of the mask, after a transparent first one.
+  const fade = (id) => `(() => { const mask = getComputedStyle(el('${id}')).maskImage;
+    const [, clear, solid] = mask.match(/^linear-gradient\\(to right, (rgba\\(0, 0, 0, 0\\))(?: 0px)?, rgb\\([^)]*\\) ([\\d.]+)px/) ?? [];
+    return clear ? Number(solid) : 0; })()`;
+  for (const id of ['#mobile-projects', '#mobile-views']) {
+    assert.equal(await evalJs(fade(id)), 0, `${id} at the start`);
+    await evalJs(`el('${id}').scrollLeft = 60`);
+    await until(`${fade(id)} === 22`);
+    await evalJs(`poll()`);
+    assert.equal(await evalJs(fade(id)), 22, `${id} after a refresh`);
+    await evalJs(`el('${id}').scrollLeft = 0`);
+    await until(`${fade(id)} === 0`);
+  }
+  // A finger does the same.
+  const y = await evalJs(`(() => { const r = el('#mobile-projects').getBoundingClientRect(); return r.y + r.height / 2; })()`);
+  await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 250, y }] });
+  for (let x = 230; x >= 90; x -= 20) await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] });
+  await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await until(`${fade('#mobile-projects')} === 22`);
+  // Once the fling is over, going back by keyboard leaves the tab clear of the fade.
+  await until(`window.last === (window.last = el('#mobile-projects').scrollLeft)`);
+  await press('Tab', 'Tab', 9);
+  await evalJs(`all('.mtab').at(-1).focus(); all('.mtab')[1].focus()`);
+  await until(`all('.mtab')[1].getBoundingClientRect().left >= el('#mobile-projects').getBoundingClientRect().left + ${fade('#mobile-projects')}`);
+  await clean();
+});
+
+test('the example preview shows, scrolls and closes on a phone', { skip }, async (t) => {
+  const { b } = await board(t);
+  const { evalJs, send, on, until, clean } = await openBoardPage(t, b, { ...PHONE, demo: true });
+  // One pixel per point: at two, the frame of another process is laid out at half its size, which no phone does.
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 560, deviceScaleFactor: 1, mobile: true });
+  // The frame is a page of its own, so it is asked itself.
+  let session;
+  const answers = new Map();
+  on('Target.attachedToTarget', (p) => { if (p.targetInfo.type === 'iframe') session = p.sessionId; });
+  on('Target.receivedMessageFromTarget', (p) => { const m = JSON.parse(p.message); answers.get(m.id)?.(m.result?.result?.value); });
+  await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: false });
+  const inFrame = (expression) => new Promise((resolve) => {
+    const id = answers.size + 1;
+    answers.set(id, resolve);
+    send('Target.sendMessageToTarget', { sessionId: session, message: JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }) });
+  });
+  const settle = async (check, what) => {
+    for (let i = 0; i < 100; i += 1) {
+      if (await check()) return;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    assert.fail(what);
+  };
+  const tap = async (x, y) => {
+    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+  await evalJs(`el('[data-preview-open]').click()`);
+  await until(`el('#pv-drawer').open && el('#pv-drawer').getAnimations().length === 0`);
+  await settle(() => session, 'the frame loads');
+  await settle(() => inFrame(`document.readyState === 'complete' && Boolean(document.querySelector('h1'))`), 'the example is in the frame');
+  const [wide, high, title] = await inFrame(`(() => { const r = document.querySelector('h1').getBoundingClientRect();
+    return [innerWidth, innerHeight, r.width > 0 && r.top >= 0 && r.bottom <= innerHeight]; })()`);
+  assert.deepEqual([wide, title], [390, true]);
+  assert.ok(high > 400, `the frame fills the screen below its bar (${high})`);
+  await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 195, y: 450 }] });
+  for (let y = 430; y >= 150; y -= 20) await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 195, y }] });
+  await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await settle(() => inFrame('scrollY > 50'), 'the example scrolls');
+  const [x, y] = await evalJs(`(() => { const r = el('#pv-close').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+  await tap(x, y);
+  await until(`!el('#pv-drawer').open`);
+  await clean();
+});
