@@ -1775,6 +1775,13 @@ function selectProject(proj) {
   if (changed) $('mobile-projects').querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
 }
 
+// A row of tabs fades out on the left by what has scrolled off there, so nothing fades at the start.
+for (const row of [$('mobile-projects'), $('mobile-views')]) {
+  row.addEventListener('scroll', () => {
+    row.style.setProperty('--fade-l', `${Math.min(22, Math.max(0, row.scrollLeft))}px`);
+  }, { passive: true });
+}
+
 function selectView(view) {
   ui.view = view;
   remember('wb-tab', view);
@@ -3690,6 +3697,8 @@ function drawTodoFold(d, project, part) {
   part.say.textContent = fold.error ? t('loadFailed') : fold.loading && !fold.items.length ? t('todoLoading') : '';
   part.say.hidden = !part.say.textContent;
   part.more.textContent = t(fold.error ? 'tryAgain' : 'todoMore');
+  if (fold.error) part.more.setAttribute('aria-label', `${t('tryAgain')} ${t(part.label)}`);
+  else part.more.removeAttribute('aria-label');
   part.more.hidden = !(fold.error || fold.next);
 }
 
@@ -3938,8 +3947,10 @@ function openTaskRow(task) {
     h('div', { class: 'q-body' }, saidText(task.body, task.project)),
     h('div', { class: 'task-actions' },
       targetSelect,
-      h('button', { type: 'button', class: 'ghost-btn', disabled: !eligible.length, onclick: retry },
-        eligible.length ? t('taskRetry') : t('taskNoActiveAgent')),
+      h('button', {
+        type: 'button', class: 'ghost-btn', disabled: !eligible.length, onclick: retry,
+        'aria-label': eligible.length ? `${t('taskRetry')} ${projectLabel(task.project)} / ${task.body}` : null,
+      }, eligible.length ? t('taskRetry') : t('taskNoActiveAgent')),
       h('button', { type: 'button', class: 'danger-btn', onclick: cancel }, t('taskCancel')),
       statusEl));
 }
@@ -4233,25 +4244,25 @@ function speedView() {
   const list = h('ol', { class: 'panel speed-list' });
   const empty = h('div', { class: 'empty-box' });
   let drawn = [];
+  // The board also names models it has no number for; those are not shown.
+  const timed = (period) => (ui.speed?.periods[period] ?? []).filter((r) => r.speed !== null);
   function draw() {
     // Redrawn only for new numbers or another period, so a poll never disturbs a selection.
     if (drawn[0] === ui.speed && drawn[1] === ui.speedPeriod && drawn[2] === ui.speedFailed) return;
     drawn = [ui.speed, ui.speedPeriod, ui.speedFailed];
-    const rows = ui.speed?.periods[ui.speedPeriod] ?? [];
-    head.hidden = list.hidden = !rows.length;
+    const rows = timed(ui.speedPeriod);
+    head.hidden = !SPEED_PERIODS.some(([period]) => timed(period).length);
+    list.hidden = !rows.length;
     empty.hidden = Boolean(rows.length) || !(ui.speed || ui.speedFailed);
     empty.textContent = empty.hidden ? '' : t(ui.speed ? 'speedEmpty' : 'loadFailed');
     at.textContent = ui.speed?.at ? fill('speedUpdated', { time: when(ui.speed.at, true) }) : '';
-    const most = Math.max(...rows.map((r) => r.speed ?? 0));
+    const most = Math.max(...rows.map((r) => r.speed));
     list.replaceChildren(...rows.map((r) => {
-      const item = h('li', {}, h('span', { class: 'speed-name', text: r.name }));
-      if (r.speed !== null) {
-        const bar = h('i');
-        bar.style.width = `${Math.max(2, Math.round(r.speed / most * 100))}%`;
-        item.append(h('span', { class: 'speed-bar', 'aria-hidden': 'true' }, bar),
-          h('span', { class: 'speed-value', text: `${r.speed} token/s` }));
-      }
-      return item;
+      const bar = h('i');
+      bar.style.width = `${Math.max(2, Math.round(r.speed / most * 100))}%`;
+      return h('li', {}, h('span', { class: 'speed-name', text: r.name }),
+        h('span', { class: 'speed-bar', 'aria-hidden': 'true' }, bar),
+        h('span', { class: 'speed-value', text: `${r.speed} token/s` }));
     }));
   }
   return { root: h('div', { class: 'speed' }, head, list, empty), update: draw };
