@@ -101,7 +101,11 @@ function icon(value) {
         && body.readUInt32BE(16) && body.readUInt32BE(20) && body.subarray(-8, -4).toString('ascii') === 'IEND',
       'image/jpeg': () => body.toString('hex', 0, 3) === 'ffd8ff' && body.subarray(-2).toString('hex') === 'ffd9',
       'image/webp': () => body.toString('ascii', 0, 4) === 'RIFF' && body.toString('ascii', 8, 15) === 'WEBPVP8',
-      'image/svg+xml': () => /^\s*(?:<\?xml[^>]*>\s*)?<svg[\s/>]/.test(body.toString('utf8')),
+      'image/svg+xml': () => {
+        // Check the root element without interpreting the XML prologue or resolving declarations.
+        const source = body.toString('utf8').replace(/<!--[\s\S]*?-->/g, '').trimStart();
+        return /^(?:<\?xml\s[^>]*\?>\s*)?(?:<!DOCTYPE\s+svg\b[^>]*>\s*)?<svg[\s/>]/.test(source);
+      },
     };
     if (!matches[picture[1]]()) refuse('must match its image type');
     return { type: picture[1], body };

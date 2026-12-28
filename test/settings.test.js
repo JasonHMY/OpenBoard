@@ -90,6 +90,13 @@ describe('settings.json: what is accepted', () => {
       `data:image/png;base64,${'A'.repeat(90_000)}`]) assert.deepEqual(skipped({ icon }), ['icon'], icon.slice(0, 30));
   });
 
+  test('SVG exports may include an XML declaration, comments and a document type', () => {
+    const from = (svg) => skipped({ icon: 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64') });
+    assert.deepEqual(from('<!-- Drawing -->\n<svg/>'), []);
+    assert.deepEqual(from('<?xml version="1.0"?>\n<!DOCTYPE svg>\n<!-- Export -->\n<svg></svg>'), []);
+    assert.deepEqual(from('<!-- <svg/> --> <html></html>'), ['icon']);
+  });
+
   test('any accent is shaded until text and buttons can be read, in light and dark', () => {
     for (const hex of ['#ffd60a', '#ffffff', '#000000', '#7c3aed', '#0a0', '#ff2d55', '#808080']) {
       const { fill, text, 'fill-dark': fillDark, 'text-dark': textDark } = shades(hex);
