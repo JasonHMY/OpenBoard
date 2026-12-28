@@ -68,6 +68,7 @@ describe('npm packaging (openboard-ai), tarball allowlist, and symlinked bin exe
       'SECURITY.md',
       'docs/api.md',
       'docs/channels.md',
+      'docs/customization.md',
     ]) {
       assert.equal(packedFiles.has(mustHave), true, `tarball must include ${mustHave}`);
     }
@@ -95,11 +96,18 @@ describe('npm packaging (openboard-ai), tarball allowlist, and symlinked bin exe
       'SECURITY.md',
       'docs/api.md',
       'docs/channels.md',
+      'docs/customization.md',
     ]);
     const ALLOWED_PREFIXES = ['hooks/', 'public/', 'src/'];
     for (const f of packedFiles) {
       const ok = ALLOWED_EXACT.has(f) || ALLOWED_PREFIXES.some((p) => f.startsWith(p));
       assert.equal(ok, true, `unexpected file in npm tarball (outside positive allowlist): ${f}`);
+    }
+    // The customization guide must not send an installed copy to a file the package leaves out.
+    const guide = fs.readFileSync(path.join(REPO, 'docs', 'customization.md'), 'utf8');
+    for (const [, link] of guide.matchAll(/\]\((?!https?:|#)([^)#]+)/g)) {
+      const target = path.posix.join('docs', link);
+      assert.equal(packedFiles.has(target), true, `docs/customization.md links to ${target}, which is not packed`);
     }
     t.diagnostic(`packed ${meta.filename}: ${packedFiles.size} files`);
   });

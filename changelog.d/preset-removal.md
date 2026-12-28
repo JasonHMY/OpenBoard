@@ -1,0 +1,1 @@
+- Fixed: Removing an agent named like one of your presets no longer reports the preset in `custom/settings.json` as left behind.

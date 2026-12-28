@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { allows } from './access.js';
+import { PRESETS, ownPreset, presetOnlyFile } from './agent-presets.js';
 import { parsePgBigInt } from './ids.js';
 import { containsBoardSecret } from './secrets.js';
 import {
@@ -34,25 +35,28 @@ import { batches, collectSpeed } from './speed-collect.js';
 // everything else to this file (on the host, or inside the app image).
 const AGENT_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const TARGET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const PRESETS = Object.freeze({
-  'claude-code': Object.freeze({ kind: 'claude-code', entry: './CLAUDE.md', hookFormat: 'json' }),
-  codex: Object.freeze({ kind: 'codex', entry: './AGENTS.md', hookFormat: 'toml' }),
-  cursor: Object.freeze({ kind: 'cursor', entry: './.cursor/rules/openboard.mdc', hookFormat: 'json' }),
-  'gemini-cli': Object.freeze({ kind: 'gemini-cli', entry: './GEMINI.md', hookFormat: 'json' }),
-  t3: Object.freeze({ kind: 't3', entry: './AGENTS.md', hookFormat: 'json' }),
-  openbot: Object.freeze({ kind: 'openbot', entry: null, hookFormat: 'json' }),
-  generic: Object.freeze({ kind: 'other', entry: null, hookFormat: 'json' }),
-});
+// The environment as the running board sees it: what local.env says wins over this shell.
+const boardEnv = (s) => ({ ...s.env, BOARD_HOME: s.home, ...(s.mode === 'local-sqlite' ? readLocalEnv(s.home) : null) });
 
-function applyPreset(flags) {
+// What an own preset adds to the instruction file. A symbol, so no command line flag can set it.
+const INSTRUCTIONS = Symbol('instructions');
+
+// Built-in names need nothing else. With `s`, other names are looked up in the owner's custom/settings.json.
+function applyPreset(flags, s = null) {
   if (flags.preset === undefined) return flags;
   const name = String(flags.preset);
-  if (!Object.prototype.hasOwnProperty.call(PRESETS, name)) {
-    throw new CliError(2, `--preset must be one of: ${Object.keys(PRESETS).join(', ')}`);
+  let p = Object.hasOwn(PRESETS, name) ? PRESETS[name] : null;
+  if (!p && !s) throw new CliError(2, `--preset must be one of: ${Object.keys(PRESETS).join(', ')}`);
+  if (!p) {
+    try {
+      p = ownPreset(boardEnv(s), name, s.adminKey);
+    } catch (e) {
+      throw new CliError(2, e.message);
+    }
   }
-  const p = PRESETS[name];
-  const merged = { ...flags };
+  const merged = { ...flags, [INSTRUCTIONS]: p.instructions };
   if (merged.kind === undefined) merged.kind = p.kind;
+  if (merged.label === undefined && p.label !== undefined) merged.label = p.label;
   if (merged.entry === undefined && p.entry !== null) merged.entry = p.entry;
   if (merged['hook-format'] === undefined && merged['with-hook'] && typeof merged['hook-config'] === 'string') {
     const ext = path.extname(merged['hook-config']).toLowerCase();
@@ -426,7 +430,9 @@ async function installAgent(s, id, opts, register) {
   manifest.board_url = authoritativeBoardUrl(s, opts.boardUrl, publicUrl);
   finishEntry(s.home, manifest, site);
   try {
-    const block = entryBlock(id, entryLines(s, id, publicUrl, opts.channel));
+    const lines = entryLines(s, id, publicUrl, opts.channel);
+    if (opts[INSTRUCTIONS]) lines.push('', ...opts[INSTRUCTIONS]);
+    const block = entryBlock(id, lines);
     if (opts.entry) {
       const file = path.resolve(opts.entry);
       step(s.home, manifest, { type: 'marker_block', path: file, marker: `wb-agent:${id}` }, () => insertBlock(file, id, block));
@@ -512,7 +518,7 @@ async function agentAdd(s, id, rawFlags) {
   } catch (e) {
     throw new CliError(2, e.message);
   }
-  const flags = applyPreset(rawFlags);
+  const flags = applyPreset(rawFlags, s);
   if (!flags.kind || flags.kind === true) {
     throw new CliError(2, 'usage: board agent add <id> (--kind <kind> | --preset <claude-code|codex|cursor|gemini-cli|t3|openbot|generic>) [--channel pull] [--entry <file>]');
   }
@@ -538,7 +544,7 @@ async function join(s, rawFlags) {
   } catch (e) {
     throw new CliError(2, e.message);
   }
-  const flags = applyPreset(rawFlags);
+  const flags = applyPreset(rawFlags, s);
   for (const f of ['code', 'id', 'kind']) {
     if (!flags[f] || flags[f] === true) {
       throw new CliError(2, 'usage: board join --code <invite> --id <id> (--kind <kind> | --preset <name>) [--channel pull] [--url <board url>] [--entry <file>]');
@@ -770,8 +776,10 @@ async function doctor(s, id, flags = {}, removedManifest = null) {
     if (isKnownRelayServicePath(service.service_path)) foreign.add(service.service_path);
   }
   const homeHits = scanForId([s.home], id, { isHistory: localHistoryMatcher(s) });
+  const ownSettings = presetOnlyFile(boardEnv(s), id, s.adminKey);
   for (const h of [...homeHits, ...scanForId([...files], id, { filesOnly: true })]) {
     if (foreign.has(h.path) && h.why !== 'installation marker') continue;
+    if (h.path === ownSettings && h.why === 'name match only') continue;
     hits.push(`file: ${h.path}${h.line ? `:${h.line}` : ''} (${h.why})`);
   }
   // A copy of the token in a file that does not name the agent (for example an MCP client config).
