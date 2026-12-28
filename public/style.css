@@ -176,10 +176,10 @@ button:disabled { opacity: var(--disabled-opacity); cursor: default; }
   font-size: 13.5px;
   white-space: nowrap;
 }
+/* What is picked is marked by colour and ground, never by weight: a wider word pushes the ones beside it. */
 .mtab[aria-selected="true"] {
   background: var(--card);
   color: var(--ink);
-  font-weight: var(--w-strong);
   box-shadow: 0 1px 2px rgb(11 20 48 / 8%);
 }
 .mview {
@@ -198,7 +198,6 @@ button:disabled { opacity: var(--disabled-opacity); cursor: default; }
 .mview[aria-selected="true"] {
   background: var(--sunk);
   color: var(--ink);
-  font-weight: var(--w-strong);
 }
 
 /* Phones: every project on one sheet */
@@ -308,7 +307,6 @@ button:disabled { opacity: var(--disabled-opacity); cursor: default; }
   text-align: left;
 }
 .nav-row:active:not(:disabled), .menu-row:active:not(:disabled) { transform: none; }
-.nav-row[aria-current="page"] { font-weight: var(--w-strong); }
 .nav-row[aria-current="page"] .nav-i { color: var(--ink); }
 .side-scroll:not([data-glide-active="true"]) .nav-row[aria-current="page"] { background: var(--sunk); }
 .nav-l { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -351,7 +349,7 @@ button:disabled { opacity: var(--disabled-opacity); cursor: default; }
   font-size: 14px;
   text-align: left;
 }
-.menu-row[aria-current="page"] { background: var(--sunk); font-weight: var(--w-strong); }
+.menu-row[aria-current="page"] { background: var(--sunk); }
 .side-menu hr { height: 1px; margin: 6px 10px; border: 0; background: var(--line); }
 @media (hover: hover) and (pointer: fine) {
   .nav-row:not([aria-current="page"]):hover, .nav-act:hover, .menu-row:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
@@ -488,7 +486,7 @@ html[data-theme="dark"] .todo-card { box-shadow: inset 0 1px 0 var(--material-gl
 .todo-mark.bad { color: var(--stop); }
 .todo-proj { flex: none; max-width: 38%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 13px; }
 .todo-proj:empty { display: none; }
-.todo-tx .chev { flex: none; width: 14px; height: 14px; color: var(--muted); transition: transform var(--dur-quick) var(--ease-std); }
+.todo-tx .chev { flex: none; width: 14px; height: 14px; color: var(--muted); transition: transform var(--dur-move) var(--ease-std); } /* as long as what it unfolds */
 .todo-it.open .todo-tx .chev { transform: rotate(90deg); }
 .todo-detail { display: grid; grid-template-rows: 0fr; grid-template-columns: minmax(0, 1fr); transition: grid-template-rows var(--dur-move) var(--ease-std); }
 .todo-it.open .todo-detail { grid-template-rows: 1fr; }
@@ -529,7 +527,7 @@ html[data-theme="dark"] .todo-card { box-shadow: inset 0 1px 0 var(--material-gl
   outline: 0;
 }
 .todo-add input::placeholder { color: var(--muted); opacity: 1; }
-.todo-add:focus-within { box-shadow: inset 0 0 0 2px var(--accent); border-radius: 0 0 14px 14px; }
+.todo-card .todo-add:focus-within { box-shadow: inset 0 0 0 2px var(--fill); border-radius: 0 0 14px 14px; }
 .todo-fold { margin-top: 8px; }
 .todo-say { margin: 8px 2px; font-size: 13px; }
 .todo-more { margin-top: 8px; }
@@ -906,9 +904,11 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
 .v-cn { color: var(--muted); }
 .rich code, .code pre { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12.5px; }
 .rich :not(pre) > code { background: var(--sunk); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
-.code { display: flex; align-items: flex-start; gap: 6px; background: var(--sunk); border-radius: 10px; padding: 8px 8px 8px 12px; }
-.code pre { flex: 1; min-width: 0; margin: 0; padding: 2px 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
-.copy { flex: none; display: inline-flex; align-items: center; gap: 4px; min-height: 30px; padding: 0 8px; border-radius: 6px; background: var(--card); color: var(--muted); font-size: 12px; }
+.code { --copy-h: 30px; position: relative; min-height: calc(var(--copy-h) + 12px); background: var(--sunk); border-radius: 10px; padding: 8px 12px; }
+.code pre { margin: 0; padding: 2px 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
+/* The lines beside Copy make room for it; the ones below have the whole width. */
+.code pre::before { content: ""; float: right; width: 78px; height: calc(var(--copy-h) - 4px); }
+.copy { position: absolute; top: 6px; right: 6px; display: inline-flex; align-items: center; gap: 4px; min-height: var(--copy-h); padding: 0 8px; border-radius: 6px; background: var(--card); color: var(--muted); font-size: 12px; }
 .copy svg { width: 13px; height: 13px; }
 .copy.done { color: var(--done); }
 .rich a, a[data-named-card] { color: var(--accent-text); overflow-wrap: anywhere; }
@@ -1007,7 +1007,7 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
 .sign-in-box img { margin: 0 auto 12px; display: block; border-radius: 12px; }
 .sign-in-box h2 { margin: 0 0 8px; font-size: 20px; }
 #task-recovery, #todo-recovery { margin-top: 16px; text-align: left; }
-#task-recovery summary, #todo-recovery summary { padding: 12px 0; cursor: pointer; font-weight: var(--w-strong); }
+#task-recovery summary, #todo-recovery summary { padding: 12px 0; font-weight: var(--w-strong); }
 #recovered-task, #todo-recovery textarea { width: 100%; margin: 8px 0; padding: 10px; resize: vertical; background: var(--bg); }
 .demo-entry-btn {
   display: inline-flex;
@@ -1119,7 +1119,7 @@ dialog.modal {
   color: var(--ink);
   box-shadow: 0 18px 42px rgb(0 0 0 / 28%);
 }
-dialog.modal::backdrop { background: rgb(0 0 0 / 48%); }
+dialog.modal::backdrop { background: var(--color-scrim); }
 .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
 .modal-head h2 { margin: 0; font-size: 17px; }
 .modal-hint { font-size: 13px; margin: 0 0 12px; }
@@ -1516,14 +1516,31 @@ dialog.ds-drawer.pv-drawer[data-dragging] .pv-frame {
 .v-tabs [role="tablist"] { display: flex; gap: 0 16px; flex-wrap: wrap; }
 .v-tabs button { padding-inline: 0; border-radius: 0; background: none; color: var(--muted); }
 .v-tabs [aria-selected="true"] { box-shadow: inset 0 -2px currentColor; color: var(--accent-text); }
-.v-disc summary { cursor: pointer; font-weight: var(--w-strong); }
-.card-history > summary { cursor: pointer; color: var(--accent-text); font-size: 13px; padding: 4px 0; }
+.v-disc summary { font-weight: var(--w-strong); }
+.card-history > summary { color: var(--accent-text); font-size: 13px; padding: 4px 0; }
+/* Folds inside a card carry the board's own arrow, not the browser's. It turns at once, as they open at once. */
+summary { display: flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 3px 0 1px;
+  border: solid var(--muted);
+  border-width: 1.6px 1.6px 0 0;
+  transform: rotate(45deg);
+}
+details[open] > summary::before { transform: translateY(-2px) rotate(135deg); }
+/* No last line of a single word or character. */
+.card-title, .card-asks, .ask-text, .suggest-line, .rich, .todo-title, .modal-hint, .batch-what { text-wrap: pretty; }
 .v-disc-body, .v-tabs [role="tabpanel"] { padding-top: 8px; }
 
 @media (pointer: coarse), (max-width: 959px) {
   input, textarea, select { font-size: 16px !important; }
   .nav-row { height: auto; }
   select, input:not([type="checkbox"], [type="radio"]) { min-height: 44px !important; }
+  .code { --copy-h: 44px; }
   button, .util-btn, .icon-btn, .mtab, .mview, #top-more, .v-disc summary, .card-history > summary {
     min-height: 44px !important;
     min-width: 44px !important;

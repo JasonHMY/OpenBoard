@@ -1912,10 +1912,15 @@ function renderChrome() {
   $('shortcuts-close').textContent = t('close');
 
   const signedIn = Boolean(d);
-  $('shell').classList.toggle('signed-in', signedIn);
+  // Signed in, and the first read failed: the sidebar keeps the name and the settings that need no board.
+  const unreadBoard = !signedIn && Boolean(session) && unread.has('board');
+  $('shell').classList.toggle('signed-in', signedIn || unreadBoard);
   $('shell').classList.toggle('side-folded', ui.sideFolded);
-  $('side').hidden = !signedIn;
-  $('logout-top').hidden = !signedIn;
+  $('side').hidden = !signedIn && !unreadBoard;
+  for (const el of [$('side-projects-label').parentElement, ...['find', 'agents', 'activity', 'speed'].map((id) => $(`${id}-side`)), $('side-menu').querySelector('hr')]) {
+    el.hidden = !signedIn;
+  }
+  $('logout-top').hidden = !signedIn && !unreadBoard;
   $('cmdk-top').hidden = !signedIn;
   $('shortcuts-top').hidden = !signedIn || !compactTop.matches;
   $('find-top').hidden = !signedIn || !compactTop.matches;
@@ -1933,7 +1938,7 @@ function renderChrome() {
   $('side-settings').title = ui.sideFolded ? t('settings') : '';
 
   if (!signedIn) {
-    if ($('side-menu').matches(':popover-open')) $('side-menu').hidePopover();
+    if (!unreadBoard && $('side-menu').matches(':popover-open')) $('side-menu').hidePopover();
     $('view-title').textContent = t('title');
     syncSideGlide();
     return;
@@ -2197,7 +2202,17 @@ function render({ animateFlip = false } = {}) {
         if (outer && typeof outer.getAnimations === 'function' && outer.getAnimations().length > 0) return false;
         return true;
       });
-      flip(targets, () => syncBoardView(d, main), { scale: true, scaleCorrect: true });
+      // A section goes as one, its heading and its ground with its cards: a heading that jumped ahead lay under the cards
+      // still on their way. A card then slides by what is left, measured once its section has its first frame.
+      const sections = [...boardHost.children];
+      const parts = () => boardHost.querySelectorAll('.sec-head, .batch-row, .card');
+      const had = new Set(parts());
+      flip(targets, async () => {
+        flip(sections, () => syncBoardView(d, main), { scale: false });
+        await null;
+      }, { scale: true, scaleCorrect: true });
+      // What is new fades in, faint while a heading on its way down still passes over it.
+      for (const el of parts()) if (!had.has(el)) el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300, easing: 'ease-in' });
     } else {
       syncBoardView(d, main);
     }
