@@ -1,6 +1,7 @@
 // The owner's own settings: custom/settings.json beside the board's data, never in this repository. It changes how the
-// page looks and reads, nothing else: no field runs code, names another file or an address, or changes what is stored.
-// docs/customization.md lists the fields. Check a file with: node src/settings.js <path to settings.json>
+// page looks and reads, and holds the owner's agent presets (src/agent-presets.js, command line only): no field runs
+// code, names another file or an address, or grants anything. docs/customization.md lists the fields. Check a file with:
+// node src/settings.js <path to settings.json>
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -82,9 +83,9 @@ const refuse = (why) => { throw new Error(why); };
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const oneOf = (list) => (value) => (list.includes(value) ? value : refuse(`must be one of: ${list.join(', ')}`));
 
-function text(value) {
+export function textLine(value, max = MAX_NAME) {
   const kept = typeof value === 'string' ? value.trim() : '';
-  if (!kept || [...kept].length > MAX_NAME) refuse(`must be text of 1 to ${MAX_NAME} characters`);
+  if (!kept || [...kept].length > max) refuse(`must be text of 1 to ${max} characters`);
   // Control characters, line separators and marks that turn the reading direction around.
   if (/[\p{Cc}\u2028-\u202e\u2066-\u2069]/u.test(kept)) refuse('must be one line of plain text');
   return kept;
@@ -153,12 +154,12 @@ export function parseSettings(raw) {
   // A label is one text for every language, or {"en": ..., "zh": ...}. `keep` gets each language's text.
   const label = (keep) => (value, at) => {
     if (!isObject(value)) {
-      const said = field(at, text, value);
+      const said = field(at, textLine, value);
       if (said) for (const lang of LANGUAGES) keep(lang, said);
       return;
     }
     each(value, at, Object.fromEntries(LANGUAGES.map((lang) => [lang, (inner, where) => {
-      const said = field(where, text, inner);
+      const said = field(where, textLine, inner);
       if (said) keep(lang, said);
     }])));
   };
@@ -175,7 +176,7 @@ export function parseSettings(raw) {
   };
   each(raw, '', {
     name(value, at) {
-      const said = field(at, text, value);
+      const said = field(at, textLine, value);
       if (!said) return;
       settings.name = said;
       for (const lang of LANGUAGES) for (const key of ['title', 'actor_system']) say(lang, key, said);
@@ -219,15 +220,15 @@ function drawnIcon(name, ground = '#0055c4') {
   };
 }
 
-// Reads one settings.json. No file is no settings; a file that cannot be used gives settings: null.
-export function readSettings(file, { adminKey = null } = {}) {
-  const bad = (why) => ({ settings: null, problems: [{ path: SETTINGS_FILE, why }] });
+// The JSON in one settings.json: {raw}, or {problem} saying why the file cannot be used. No file gives {}.
+export function readSettingsJson(file, { adminKey = null } = {}) {
+  const bad = (problem) => ({ problem });
   let fd;
   try {
     // Never through a link, and never waiting on a pipe.
     fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   } catch (e) {
-    if (e.code === 'ENOENT') return { settings: {}, problems: [] };
+    if (e.code === 'ENOENT') return {};
     return bad(e.code === 'ELOOP' ? 'must be a regular file, not a link' : `cannot be read (${e.code})`);
   }
   let source;
@@ -242,13 +243,18 @@ export function readSettings(file, { adminKey = null } = {}) {
     fs.closeSync(fd);
   }
   if (containsBoardSecret(source, adminKey)) return bad('contains a board secret (a token or the admin key); take it out');
-  let raw;
   try {
-    raw = JSON.parse(source);
+    return { raw: JSON.parse(source) };
   } catch {
     return bad('is not valid JSON');
   }
-  return parseSettings(raw);
+}
+
+// Reads one settings.json. No file is no settings; a file that cannot be used gives settings: null.
+export function readSettings(file, { adminKey = null } = {}) {
+  const { raw, problem } = readSettingsJson(file, { adminKey });
+  if (problem) return { settings: null, problems: [{ path: SETTINGS_FILE, why: problem }] };
+  return raw === undefined ? { settings: {}, problems: [] } : parseSettings(raw);
 }
 
 // The settings as they are now, for a running server: read again when the file changes, so saving it is enough. A save
@@ -297,7 +303,12 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
     process.stderr.write('usage: node src/settings.js <path to settings.json>\n');
     process.exit(2);
   }
-  const { problems } = fs.existsSync(file) ? readSettings(file) : { problems: [{ path: file, why: 'does not exist' }] };
-  process.stdout.write(problems.length ? problems.map((p) => `${p.path}: ${p.why}\n`).join('') : `ok: ${file}\n`);
-  process.exit(problems.length ? 1 : 0);
+  // Imported here, not at the top: the presets module imports this one.
+  import('./agent-presets.js').then(({ presetProblems }) => {
+    const { raw } = readSettingsJson(file);
+    const problems = fs.existsSync(file) ? [...readSettings(file).problems, ...presetProblems(raw)]
+      : [{ path: file, why: 'does not exist' }];
+    process.stdout.write(problems.length ? problems.map((p) => `${p.path}: ${p.why}\n`).join('') : `ok: ${file}\n`);
+    process.exit(problems.length ? 1 : 0);
+  });
 }

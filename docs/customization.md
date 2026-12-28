@@ -1,7 +1,8 @@
 # Make the board your own
 
-One optional file changes how your board looks and reads: `custom/settings.json`, beside the board's data and outside
-this repository, so an upgrade or a `git pull` never touches it. Without the file nothing changes.
+One optional file changes how your board looks and reads, and holds your own agent presets: `custom/settings.json`,
+beside the board's data and outside this repository, so an upgrade or a `git pull` never touches it. Without the file
+nothing changes.
 
 ## Where the file goes
 
@@ -67,7 +68,7 @@ icon. No restart is needed.
 | `sections.names` | New headings, by section. |
 | `statuses` | New names for card statuses. The section of the same status follows, unless `sections.names` names it. |
 | `notifications.events` | What a desktop alert is for: any of `you` (decisions and questions), `look` (finished, to review), `stopped`. `[]` turns alerts off. |
-| `presets` | Reserved for the command line. The server ignores it and the page never receives it. |
+| `presets` | Your own agent presets (below). Only the command line reads them; the server ignores them and the page never receives them. |
 
 - Sections: `you`, `look`, `stopped`, `todos`, `doing`, `queued`, `waiting`, `todo`, `tasks`, `done-hour`, `done-today`,
   `done-before`.
@@ -81,6 +82,53 @@ screen, which cannot use svg. This prints the text to paste as `icon`:
 node -p '"data:image/png;base64," + fs.readFileSync("logo.png", "base64")'
 ```
 
+## Your own agent presets
+
+A preset gives `board agent add` and `board join` their defaults under a name you choose, without changing code:
+
+```json
+{
+  "presets": {
+    "reviewer": {
+      "base": "codex",
+      "label": "Night Reviewer",
+      "instructions": ["Read the open cards before you start.", "Ask before you delete anything."]
+    },
+    "helper": { "kind": "aider" }
+  }
+}
+```
+
+```sh
+board agent add night-review --preset reviewer
+```
+
+A preset's name is lowercase letters, digits and dashes (up to 40), starting with a letter. Every field is optional:
+
+| Preset field | What it takes |
+|---|---|
+| `base` | A built-in preset to start from: `claude-code`, `codex`, `cursor`, `gemini-cli`, `t3`, `openbot` or `generic` (the default). It lends its kind and hook config format, **not** its project file. |
+| `kind` | The agent's kind, a short lowercase word; instead of the base's. |
+| `label` | The name the board shows for the agent, up to 40 characters. Without it, the agent's id. |
+| `instructions` | Up to 10 lines of up to 200 characters each, added to the agent's instruction file. No `<!--` or `-->`. |
+
+- **Your project files are left alone.** The instructions go to a private file of the agent's own
+  (`agents/wb-agent.<id>.md` in the board's data folder, mode 0600); point your agent at it. Only `--entry FILE` writes
+  into a file you name.
+- **What you type wins:** `--kind`, `--label`, `--entry` and `--hook-format` override the preset.
+- **Defaults only.** A preset cannot grant projects or actions (use `--projects` and `--actions`, or the invitation),
+  choose a path, install a hook or run anything. A preset with any other field is refused as a whole, before anything
+  is registered.
+- **Built-in names stay as they are.** A preset in the file with a built-in name is never used.
+- **Read once.** Changing or deleting a preset does not change agents already added. To apply it, remove the agent and
+  add one with a new id.
+- **What leaves this computer:** the agent's kind and label, as if you had typed them, so the label shows on the page.
+  The preset's name and instructions are not sent to the board.
+- **Which file:** the one on the computer where you run the command, found as above; for a local board,
+  `BOARD_CUSTOM_DIR` in `local.env` wins over your shell. With Docker, set `BOARD_CUSTOM_DIR` in the shell if you mount
+  another folder. Without Node 24 on the host, where the command runs in a container, only the `custom` folder in the
+  board's data folder is read.
+
 ## What always holds
 
 - **This browser's choice wins.** `language` and `theme.mode` are only the start. Once someone picks a language or an
@@ -91,8 +139,8 @@ node -p '"data:image/png;base64," + fs.readFileSync("logo.png", "base64")'
   before. Agents never see these settings.
 - **What others can see.** Anyone who can open the board's address sees its name, icon, accent, language and appearance
   before signing in. Everything else goes only to the signed-in owner. The demo at `/demo` is unaffected.
-- **Only data.** The server reads this one regular file (up to 128 KB, never through a link). No field runs a script, adds
-  CSS, or names another file or address. A file holding a board token or the admin key is refused.
+- **Only data.** The board and the command line read this one regular file (up to 128 KB, never through a link). No field
+  runs a script, adds CSS, or names another file or address. A file holding a board token or the admin key is refused.
 
 ## When something does not show
 

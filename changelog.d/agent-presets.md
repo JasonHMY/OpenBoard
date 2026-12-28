@@ -1,0 +1,1 @@
+- Added: Agent presets of your own under `presets` in `custom/settings.json`, used by `board agent add` and `board join` with `--preset`. See `docs/customization.md`.
