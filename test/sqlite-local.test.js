@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -232,6 +233,28 @@ describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards
     const other = await boardCmd(['up', '--public-url', 'https://board.example.com/team']);
     assert.equal(other.code, 2, other.all);
     assert.match(other.err, /Stop it with/);
+  });
+  test('down stops a board holding a connection that never sent a request, and frees its lock', { timeout: 30000 }, async (t) => {
+    const home = tempDir('local-spare');
+    const boardHome = path.join(home, '.config', 'openboard');
+    const env = cleanEnv({ HOME: home, BOARD_HOME: boardHome, BOARD_SERVICE_DIR: path.join(home, 'LaunchAgents'), BOARD_DOCKER: 'nonexistent-docker-binary' });
+    const boardCmd = (args) => run(path.join(REPO, 'bin', 'board'), args, { cwd: home, env });
+    t.after(() => boardCmd(['down', '--force']).catch(() => {}));
+    const port = await freePort();
+    const up = await boardCmd(['up', '--port', String(port)]);
+    assert.equal(up.code, 0, up.all);
+
+    // A browser connects ahead of need and may never send anything.
+    const spare = net.connect(port, '127.0.0.1');
+    spare.on('error', () => {});
+    t.after(() => spare.destroy());
+    await once(spare, 'connect');
+    // Once a later connection is answered, the server holds the spare one.
+    await (await fetch(`http://127.0.0.1:${port}/healthz`)).text();
+
+    const down = await boardCmd(['down']);
+    assert.equal(down.code, 0, down.all);
+    assert.equal(probeLocalServerLock(path.join(boardHome, 'server.lock.db')).held, false);
   });
   test('full zero-Docker lifecycle: detect -> up -> idempotent -> port update -> status -> doctor -> agent/cards -> service -> down -> uninstall (Residue: 0)', async (t) => {
     const home = tempDir('local-home');

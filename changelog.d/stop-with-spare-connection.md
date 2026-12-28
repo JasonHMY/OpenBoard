@@ -1,0 +1,1 @@
+- Fixed: Stopping the board no longer hangs while a browser holds a connection that has not sent a request.
