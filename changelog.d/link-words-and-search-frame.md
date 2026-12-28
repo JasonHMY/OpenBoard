@@ -1,0 +1,2 @@
+- Fixed: A link written as `[words](https://address)` in a card's text shows the words, with the address as its tooltip, instead of the brackets and the whole address.
+- Fixed: The search panel no longer draws a square frame round the top of its rounded corners.

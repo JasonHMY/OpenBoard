@@ -401,15 +401,26 @@ export function createRichBodyRenderer(opts = {}) {
     const inline = (x, { allowTags = false, leadingOnly = false, inlineCodeOnly = false } = {}) => {
       let tagCount = 0;
       const named = cutCards(x, project).map((part) => (typeof part === 'string' ? part : `\u0000${codes.push({ html: cardLink(part) }) - 1}\u0000`)).join('');
-      return linkSplitter(plain(named, ownerBody))
+      // [words](address): the words stand for the address, and what marked them as a link or as bold goes.
+      const parts = linkSplitter(plain(named, ownerBody)), words = [];
+      for (let i = 1; i < parts.length; i += 2) {
+        const [before, after] = [parts[i - 1], parts[i + 1]], mark = /\[([^\[\]\n\u0000]{1,200})\]\($/.exec(before);
+        if (!mark?.[1].trim() || !after.startsWith(')')) continue;
+        const bold = after.startsWith(')**') && before.slice(0, mark.index).endsWith('**') ? 2 : 0;
+        words[i] = escHtml(unbold(mark[1].trim()));
+        parts[i - 1] = before.slice(0, mark.index - bold);
+        parts[i + 1] = after.slice(1 + bold);
+      }
+      return parts
         .map((part, i) => {
           if (i % 2 === 1) {
+            const title = words[i] ? ` title="${escHtml(part)}"` : '';
             if (ownerBody && isOwnerPageUrl(part)) {
-              return `<a href="${escHtml(part)}" target="_blank" rel="noopener noreferrer">${escHtml(labels.openPrivatePage)}</a>`;
+              return `<a href="${escHtml(part)}" target="_blank" rel="noopener noreferrer">${words[i] ?? escHtml(labels.openPrivatePage)}</a>`;
             }
             if (ownerBody && isHiddenLink(part, ownerBody)) return escHtml(labels.privateHidden);
             urls?.add(part);
-            return `<a href="${escHtml(part)}" target="_blank" rel="noopener"${ownerBody ? '' : previewAttr(part)}>${escHtml(part)}</a>`;
+            return `<a href="${escHtml(part)}" target="_blank" rel="noopener"${title}${ownerBody ? '' : previewAttr(part)}>${words[i] ?? escHtml(part)}</a>`;
           }
           let out = escHtml(unbold(part));
           if (allowTags && tagRe) {

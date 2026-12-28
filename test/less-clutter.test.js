@@ -72,6 +72,41 @@ async function decisions(t, { size, look = false } = {}) {
   return { b, act, card, open, ...page };
 }
 
+test('a link written with words shows the words; one that may not be shown is no more shown for having them', () => {
+  const { rich } = createRichBodyRenderer({ inlineStyles: false });
+  const urls = new Set();
+  const link = (href, words) => `<a href="${href}" target="_blank" rel="noopener" title="${href}">${words}</a>`;
+  const line = (text, opts) => rich(text, urls, opts).replace(/^<div class="rich"><div>|<\/div><\/div>$/g, '');
+  assert.equal(line('See (#13, [the list](https://example.com/a_(1).md)). Done'), `See (#13, ${link('https://example.com/a_(1).md', 'the list')}). Done`);
+  assert.equal(line('**[A <b>](https://example.com/a)** and [two](https://example.com/b)'),
+    `${link('https://example.com/a', 'A &lt;b&gt;')} and ${link('https://example.com/b', 'two')}`);
+  assert.deepEqual([...urls], ['https://example.com/a_(1).md', 'https://example.com/a', 'https://example.com/b']);
+  // Not one of these is a link with words.
+  for (const text of ['[x](javascript:alert(1))', '[x] (https://example.com/a)', '[x](https://example.com/a "t")', '[](https://example.com/a)', '`[x](https://example.com/a)`']) {
+    assert.doesNotMatch(line(text), /title=|>x<\/a>/, text);
+  }
+  const owner = createRichBodyRenderer({ inlineStyles: false, isOwnerPageUrl: (url) => url.includes('own'), isHiddenLink: (url) => url.includes('hid') });
+  const shown = owner.rich('[mine](https://example.com/own) [other](https://example.com/hid)', urls, { ownerBody: true });
+  assert.match(shown, /href="https:\/\/example\.com\/own"[^>]*>mine<\/a>/);
+  assert.doesNotMatch(shown, /example\.com\/hid|\]\(/);
+});
+
+test('the search draws no square frame round its rounded top, and forced colors still mark the field', { skip }, async (t) => {
+  const b = await startBoard();
+  t.after(() => b.close());
+  const { evalJs, until, send, press, clean } = await openBoardPage(t, b, { demo: true });
+  await press('Escape', 'Escape', 27);
+  await evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true }))`);
+  await until(`el('#cmdk-dialog').open && document.activeElement === el('#cmdk-input')`);
+  const head = `(() => { const s = getComputedStyle(el('.cmdk-head')); return [s.boxShadow, s.outlineStyle, s.outlineWidth, s.outlineColor]; })()`;
+  assert.deepEqual(await evalJs(head), ['none', 'solid', '2px', 'rgba(0, 0, 0, 0)']);
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] });
+  const [, style, width, color] = await evalJs(head);
+  assert.deepEqual([style, width], ['solid', '2px']);
+  assert.notEqual(color, 'rgba(0, 0, 0, 0)');
+  await clean();
+});
+
 test('a comparison lists only the rows that changed, and says so when none did', () => {
   const { rich } = createRichBodyRenderer({ labels: { emptyChangesLabel: 'No differences' } });
   const some = rich('Diff: Keys\n| Field | Before | After |\n| --- | --- | --- |\n| Algorithm | RSA | Ed25519 |\n| Length | 7d | 7d |', []);
