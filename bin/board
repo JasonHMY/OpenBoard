@@ -34,6 +34,23 @@ if [[ ${1:-} == --workspace ]]; then
     export XDG_CONFIG_HOME="$HOME/.config" BOARD_SERVICE_DIR="$BOARD_WORKSPACE/services"
   fi
 fi
+# --workspace counts only as the first argument. Anywhere else it was ignored and the command reached the default board.
+for arg in "$@"; do
+  case $arg in
+    --)
+      # These commands take no free text. Refuse here, before the Docker fallback touches the settings folder.
+      case ${1:-} in agent|doctor|init|invite|join|leave|login-link|project|sessions) continue ;; esac
+      break ;;
+    --workspace|--workspace=*)
+      echo 'board: use --workspace DIR before the command: board --workspace DIR <command>. Nothing was changed.' >&2
+      exit 2 ;;
+  esac
+done
+# Uninstall is refused in a private installation, and without --workspace it would reach another board.
+workspace_keep=''
+if [[ -n ${BOARD_WORKSPACE:-} ]]; then
+  workspace_keep='Keep the existing settings and this directory. See AGENT_INSTALL.md.'
+fi
 board_home=''
 if [[ ${1:-} != detect ]]; then
   board_home=${BOARD_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/openboard}
@@ -195,7 +212,7 @@ cmd_setup() {
   local other env_created=no legacy='' legacy_rc=0 existing_root=''
   [[ $root != *$'\n'* ]] || die 'checkout path must not contain a newline'
   if has_local_mode; then
-    die "local SQLite mode is already configured at $board_home/local.env. Run ./bin/board uninstall --local first, or keep using ./bin/board up."
+    die "local SQLite mode is already configured at $board_home/local.env. ${workspace_keep:-Run ./bin/board uninstall --local first, or keep using ./bin/board up.}"
   fi
   legacy=$(legacy_install_check) || legacy_rc=$?
   if ((legacy_rc == 0)); then
@@ -206,13 +223,13 @@ cmd_setup() {
   if [[ -f $board_home/install.env ]]; then
     existing_root=$(install_value ENV_ROOT)
     if [[ -n $existing_root && $existing_root != "$root" ]]; then
-      die "another checkout ($existing_root) already owns $board_home. Uninstall it there first."
+      die "another checkout ($existing_root) already owns $board_home. ${workspace_keep:-Uninstall it there first.}"
     fi
   fi
   other=$(other_checkout)
-  [[ -z $other ]] || die "another checkout ($other) already runs OpenBoard on this machine. Uninstall it there first."
+  [[ -z $other ]] || die "another checkout ($other) already runs OpenBoard on this machine. ${workspace_keep:-Uninstall it there first.}"
   if [[ -f $root/.env ]]; then
-    say "Kept the existing $root/.env. To start over, run ./bin/board uninstall first."
+    say "Kept the existing $root/.env. ${workspace_keep:-To start over, run ./bin/board uninstall first.}"
     if [[ -z ${BOARD_DB_VOLUME:-} && -z $(env_value BOARD_DB_VOLUME) ]]; then
       say "Note: set BOARD_DB_VOLUME=${project}_db-data (or your existing database volume name) in $root/.env before running docker compose up."
     fi
@@ -414,7 +431,7 @@ cmd_detect() {
 cmd_up() {
   have_node24_sqlite || die 'local mode requires Node 24+ with built-in node:sqlite'
   if has_docker_mode; then
-    die "Docker mode settings already exist ($root/.env or $board_home/install.env). Run ./bin/board uninstall --docker first, or keep using Docker mode."
+    die "Docker mode settings already exist ($root/.env or $board_home/install.env). ${workspace_keep:-Run ./bin/board uninstall --docker first, or keep using Docker mode.}"
   fi
   local legacy='' legacy_rc=0
   legacy=$(legacy_install_check --local) || legacy_rc=$?
@@ -427,7 +444,7 @@ cmd_up() {
 cmd_doctor_env() {
   local bad=0 port version legacy='' legacy_rc=0
   if has_mode_conflict; then
-    say "FAIL  mode conflict: both local SQLite ($board_home/local.env) and Docker settings exist; run ./bin/board uninstall --local or ./bin/board uninstall --docker"
+    say "FAIL  mode conflict: both local SQLite ($board_home/local.env) and Docker settings exist. ${workspace_keep:-Run ./bin/board uninstall --local or ./bin/board uninstall --docker}"
     return 1
   fi
   if has_local_mode; then
@@ -451,7 +468,7 @@ cmd_doctor_env() {
     if has_docker_mode; then
       local existing_root=''
       existing_root=$(install_value ENV_ROOT)
-      say "FAIL  Docker mode is already configured in $board_home${existing_root:+ (checkout: $existing_root)}; manage or uninstall it from that checkout before using npm local mode"
+      say "FAIL  Docker mode is already configured in $board_home${existing_root:+ (checkout: $existing_root)}; ${workspace_keep:-manage or uninstall it from that checkout before using npm local mode}"
     else
       say 'FAIL  local mode is not configured yet (Docker mode requires a full repository checkout); run: openboard-ai up'
     fi
@@ -752,6 +769,30 @@ cmd_uninstall() {
       *) die 'usage: board uninstall [--check] [--force] [--deep] [--local|--docker] [--json (local uninstall only)]' ;;
     esac
   done
+  # Stop before any step: a private home has no Trash, so the database would be lost for good,
+  # and --docker would reach the default stack.
+  if [[ -n ${BOARD_WORKSPACE:-} ]] && ((check == 0)); then
+    # Single-quoted so the printed commands run as written, whatever the paths contain.
+    local dir run
+    dir="'$(printf '%s' "$BOARD_WORKSPACE" | sed "s/'/'\\\\''/g")'"
+    run="'$(printf '%s' "$root/bin/board" | sed "s/'/'\\\\''/g")' --workspace $dir"
+    cat >&2 <<EOF
+board: uninstall is not available with --workspace. Nothing was changed.
+To retire this private installation, run these commands. Replace <id> with an agent id.
+1. For agents with instructions or hooks outside the directory, while the board is running:
+     $run agent remove <id>
+2. Only if you turned on login startup:
+     $run service uninstall
+3. Only if you set up a push relay:
+     $run relay stop
+     $run relay uninstall-service
+4. Stop the server:
+     $run down
+5. Keep or back up the whole directory $dir
+   Only you decide when it is no longer needed.
+EOF
+    exit 2
+  fi
   if ((json)); then
     ((check == 0)) && [[ $want_mode != docker ]] && has_local_mode || die '--json requires a local uninstall'
     # Keep progress on stderr. Include the final residue check in the exit status.

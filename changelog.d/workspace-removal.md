@@ -1,0 +1,2 @@
+- Fixed: Refuse `uninstall` with `--workspace` before anything changes. It could permanently delete the private database, or with `--docker` reach the default Docker stack.
+- Fixed: Refuse `--workspace` placed after the command instead of ignoring it and acting on the default board. Without Node 24 on the host, some forms after `--` can still prepare the default settings folder before the refusal.
