@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -175,7 +176,23 @@ for (const [mode, what] of [['quit', /exited unexpectedly with code 9/], ['tab-c
   });
 }
 
+// Node 26 closes unused connections as soon as server.close() starts. Probe the
+// runtime so we still exercise the full preconnect grace period where it exists.
+async function closesUnusedImmediately() {
+  const server = http.createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const client = net.connect(server.address().port, '127.0.0.1');
+  const [socket] = await once(server, 'connection');
+  server.close();
+  const closed = socket.destroyed;
+  client.destroy();
+  socket.destroy();
+  return closed;
+}
+
 test('a board closes past a spare browser connection and still answers requests under way', { timeout: 10000 }, async (t) => {
+  const immediate = await closesUnusedImmediately();
   const board = await startBoard();
   const { host, port } = new URL(board.base);
   const open = () => {
@@ -185,25 +202,32 @@ test('a board closes past a spare browser connection and still answers requests 
     return socket;
   };
   // A browser connects ahead of need and may never send anything.
-  open();
+  const spare = open();
+  const spareClosed = once(spare, 'close');
   const writing = open();
   writing.write(`POST /owner/login HTTP/1.1\r\nHost: ${host}\r\nContent-Type: application/json\r\n`
     + 'Content-Length: 13\r\nConnection: close\r\n\r\n{"token"');
   const late = open();
+  if (immediate) late.write('GET ');
   // Once a later connection is answered, the server holds the earlier ones.
   await (await fetch(`${board.base}/demo`)).text();
   const closed = board.close();
-  // A request whose first bytes arrive just after the close began is answered too.
+  // Finish the request line after shutdown starts. Where Node keeps idle
+  // connections open, even the first byte arrives during the grace period.
   await new Promise((r) => setTimeout(r, 200));
-  late.write(`GET /healthz HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
-  const [answer] = await once(late, 'data');
+  assert.equal(late.destroyed, false);
+  const response = once(late, 'data');
+  late.write(`${immediate ? '' : 'GET '}/healthz HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
+  const [answer] = await response;
   assert.match(String(answer), /^HTTP\/1\.1 200 /);
   // This one takes longer than silent connections are waited for.
   await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(writing.destroyed, false);
+  const login = once(writing, 'data');
   writing.write(':"x"}');
-  const [reply] = await once(writing, 'data');
+  const [reply] = await login;
   assert.match(String(reply), /^HTTP\/1\.1 403 /);
-  await closed;
+  await Promise.all([spareClosed, closed]);
 });
 
 test('close asks the browser to quit and lets it finish', fake, async () => {
