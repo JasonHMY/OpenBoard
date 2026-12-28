@@ -23,6 +23,7 @@ import { iconFile, validProjectIcon } from './project-icons.js';
 import { readModelSpeed, saveModelSpeed } from './model-speed.js';
 import { RateLimiter } from './ratelimit.js';
 import { containsBoardSecret, createRedactor, sameSecret } from './secrets.js';
+import { ownerSettings, watchSettings } from './settings.js';
 import { TodoRefused, listTodos, ownerAddTodo, ownerSetTodo, todoSnapshot } from './todos.js';
 
 // The icons an owner can pick on the page: the "p-*" symbols in public/index.html.
@@ -141,6 +142,44 @@ const STATIC = {
   '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
 };
 
+const escAttr = (text) => text.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]);
+const MANIFEST_ROUTE = '/manifest.webmanifest';
+
+// The page and its manifest under the owner's own name, icon, colour and language (src/settings.js). Everything here can
+// be read before sign-in.
+function brandAssets({ look, icon }, { indexHtmlTemplate, files }) {
+  if (!look) return { html: indexHtmlTemplate, manifest: files[MANIFEST_ROUTE] };
+  const name = look.words?.en.title;
+  const doc = JSON.parse(files[MANIFEST_ROUTE].body.toString());
+  if (name) doc.name = doc.short_name = name;
+  if (icon) {
+    const png = icon.type === 'image/png' && icon.body.length > 24;
+    const sizes = png ? `${icon.body.readUInt32BE(16)}x${icon.body.readUInt32BE(20)}` : 'any';
+    doc.icons = [{ src: look.icon, sizes, type: icon.type, purpose: 'any' }];
+  }
+  const body = JSON.stringify(doc, null, 2);
+  const hash = crypto.createHash('sha256').update(body).digest('hex').slice(0, 12);
+  // Each value goes in through a function: a "$" in a name is only a "$".
+  const put = (html, from, to) => {
+    if (!html.includes(from)) throw new Error(`public/index.html is missing ${from}`);
+    return html.replaceAll(from, () => to);
+  };
+  let html = put(indexHtmlTemplate, '</head>', `  <meta name="ob-look" content="${escAttr(JSON.stringify(look))}">\n</head>`);
+  html = put(html, `${MANIFEST_ROUTE}?v=${files[MANIFEST_ROUTE].hash}`, `${MANIFEST_ROUTE}?v=${hash}`);
+  if (look.language) html = put(html, '<html lang="en">', `<html lang="${look.language}">`);
+  if (name) {
+    html = put(html, '<title>OpenBoard</title>', `<title>${escAttr(name)}</title>`);
+    html = put(html, 'name="apple-mobile-web-app-title" content="OpenBoard"', `name="apple-mobile-web-app-title" content="${escAttr(name)}"`);
+  }
+  if (icon) {
+    html = put(html, `href="/icon.svg?v=${files['/icon.svg'].hash}" type="image/svg+xml"`, `href="${look.icon}" type="${icon.type}"`);
+    html = put(html, 'src="/icon.svg"', `src="${look.icon}"`);
+    // A phone's home screen takes no svg.
+    if (/png|jpeg/.test(icon.type)) html = put(html, `/icon-180.png?v=${files['/icon-180.png'].hash}`, look.icon);
+  }
+  return { html, manifest: { type: files[MANIFEST_ROUTE].type, body, hash, etag: `W/"${hash}"` } };
+}
+
 function prepareAssets() {
   const read = name => fs.readFileSync(path.join(ROOT, 'public', name));
   const digest = body => crypto.createHash('sha256').update(body).digest('hex').slice(0, 12);
@@ -189,6 +228,15 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
   const baseKey = crypto.createHmac('sha256', config.adminKey).update('workboard-core write_base v1').digest();
   const { files, assetVersion, indexHtmlTemplate } = prepareAssets();
   const redactLog = createRedactor(config.adminKey);
+  const ownSettings = watchSettings(config.customDir, { adminKey: config.adminKey, log: (line) => log(redactLog(line)) });
+  let branded = null;
+  const brand = () => {
+    const own = ownSettings();
+    if (branded?.own !== own) branded = { own, ...brandAssets(own, { indexHtmlTemplate, files }) };
+    return branded;
+  };
+  brand(); // say what is wrong with the file at the start, not at the first visit
+  const boardTz = () => ownSettings().settings.timezone ?? config.tz;
   const reqIp = (req) => clientIp(req, { trustProxy: config.trustProxy });
   const hstsHeaders = config.https ? Object.freeze({ 'strict-transport-security': 'max-age=31536000' }) : Object.freeze({});
   const send = (res, status, body, headers = {}) => sendHttp(res, status, body, { ...hstsHeaders, ...headers });
@@ -246,7 +294,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     }
     if (req.method === 'GET' && HTML_ROUTES.has(p)) {
       const nonce = crypto.randomBytes(16).toString('base64url');
-      const body = indexHtmlTemplate.replace(CSP_NONCE_PLACEHOLDER, nonce);
+      const body = (p === '/demo' ? indexHtmlTemplate : brand().html).replace(CSP_NONCE_PLACEHOLDER, nonce);
       const htmlFrameSrc = p === '/demo' ? "'self'" : frameSrc;
       res.writeHead(200, {
         ...SECURITY_HEADERS,
@@ -258,7 +306,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       return res.end(body);
     }
     if (req.method === 'GET' && files[p]) {
-      const f = files[p];
+      const f = p === MANIFEST_ROUTE ? brand().manifest : files[p];
       if (p === '/demo-preview.html') {
         res.writeHead(200, {
           ...SECURITY_HEADERS,
@@ -283,6 +331,18 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       });
       if (matches) return res.end();
       return res.end(f.body);
+    }
+    if (req.method === 'GET' && p === '/board-icon') {
+      const { icon } = ownSettings();
+      if (!icon) return send(res, 404, { error: 'not_found' });
+      res.writeHead(200, {
+        ...SECURITY_HEADERS, ...hstsHeaders,
+        'content-type': icon.type,
+        // The owner's picture is only ever drawn. Opened on its own, an svg may run and load nothing.
+        'content-security-policy': "default-src 'none'; sandbox",
+        'cache-control': url.searchParams.get('v') === icon.hash ? 'public, max-age=31536000, immutable' : 'no-cache',
+      });
+      return res.end(icon.body);
     }
     if (req.method === 'GET' && p.startsWith('/project-icons/') && p.endsWith('.svg')) {
       const body = iconFile(p.slice('/project-icons/'.length, -'.svg'.length));
@@ -682,7 +742,8 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       version: VERSION,
       asset_version: assetVersion,
       board_instance_id: boardInstanceId,
-      tz: config.tz,
+      tz: boardTz(),
+      settings: ownerSettings(ownSettings()),
       preview_origins: config.previewOrigins ?? [],
       projects: projects.rows,
       cards: mappedCards,
@@ -1718,7 +1779,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
           version: VERSION,
           board_instance_id: await getBoardInstanceId(pool),
           public_url: config.publicUrl,
-          tz: config.tz,
+          tz: boardTz(),
           actions: ACTIONS.map((a) => a.name),
         });
       case 'GET projects':

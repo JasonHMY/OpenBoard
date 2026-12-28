@@ -21,17 +21,25 @@ let demoStore = IS_DEMO ? createDemoStore() : null;
 
 // Sections that ask nothing of the owner fold away, and this browser remembers which. Older finished cards start folded.
 const CARD_WORDS = new Set(['you', 'todo', 'doing', 'queued', 'waiting', 'stopped', 'done']);
+// The board's sections in their usual order; the owner's settings may put some first or away.
+const SECTION_IDS = ['you', 'look', 'stopped', 'todos', 'doing', 'queued', 'waiting', 'todo', 'tasks', 'done-hour', 'done-today', 'done-before'];
 const FOLDABLE = ['doing', 'queued', 'waiting', 'todo', 'done-hour', 'done-today', 'done-before'];
 const sectionOpen = (section) => ui.folds[section] ?? !['done-today', 'done-before'].includes(section);
 
+// The owner's own settings (docs/customization.md). The page carries what may be seen before sign-in; the rest comes with
+// the board and is gone after signing out. What this browser remembers wins over their language and appearance.
+const LOOK = JSON.parse((!IS_DEMO && document.querySelector('meta[name="ob-look"]')?.content) || '{}');
+const own = () => ui.data?.settings ?? LOOK;
+
 const ui = {
-  lang: 'en',
-  theme: 'auto',
+  lang: LOOK.language ?? 'en',
+  theme: LOOK.mode ?? 'auto',
   view: 'board', // 'board' | 'questions' | 'agents' | 'activity' | 'speed'
   project: ALL_PROJECT,
   sideFolded: false,
   othersOpen: false,
   folds: {},
+  hiddenOpen: false,
   openCards: new Set(),
   drafts: new Map(),
   taskPagesLoaded: 1,
@@ -127,7 +135,7 @@ function persistDrafts() {
 loadSavedDrafts();
 loadPresses();
 
-const t = (key) => STRINGS[ui.lang]?.[key] ?? STRINGS.en[key] ?? key;
+const t = (key) => own().words?.[ui.lang]?.[key] ?? STRINGS[ui.lang]?.[key] ?? STRINGS.en[key] ?? key;
 const fill = (key, values) => t(key).replace(/\{(\w+)\}/g, (_, name) => values[name]);
 const tKnown = (key) => (key ? (STRINGS[ui.lang]?.[key] ?? STRINGS.en[key] ?? '') : '');
 const $ = (id) => document.getElementById(id);
@@ -148,7 +156,12 @@ function remember(key, value) {
 function applyTheme() {
   if (ui.theme === 'auto') document.documentElement.removeAttribute('data-theme');
   else document.documentElement.setAttribute('data-theme', ui.theme);
+  const { accent } = own();
+  document.documentElement.toggleAttribute('data-accent', Boolean(accent));
+  for (const [name, value] of Object.entries(accent ?? {})) document.documentElement.style.setProperty(`--own-${name}`, value);
 }
+
+const iconSrc = () => own().icon ?? (STATIC_DEMO ? './icon.svg' : '/icon.svg');
 
 function themeLabel() {
   if (ui.theme === 'light') return t('themeLight');
@@ -393,7 +406,7 @@ function setNotifications(enabled) {
 
 function syncNotificationControls() {
   for (const button of [$('notify-side'), $('notify-top')]) {
-    button.hidden = IS_DEMO || !ui.data;
+    button.hidden = IS_DEMO || !ui.data || own().notify?.length === 0;
     if (button.hidden) continue;
     button.textContent = t(notifyEnabled ? 'notifyOn' : 'notifyOff');
     if (button.id === 'notify-top' && compactTop.matches) {
@@ -432,13 +445,18 @@ async function toggleNotifications(event) {
   syncNotificationControls();
 }
 
+const ALERT_KIND = { question: 'you', stop: 'stopped' };
 function notifyNewAttention(previous, next) {
   if (IS_DEMO || !notifyEnabled || !previous || loggingOut) return;
   const before = new Set();
   const after = new Set();
   projectCounts(ALL_PROJECT, previous, before);
   projectCounts(ALL_PROJECT, next, after);
-  if (![...after].some(id => !before.has(id))) return;
+  const wanted = (id) => {
+    const kind = id.slice(0, id.indexOf(':'));
+    return !next.settings?.notify || next.settings.notify.includes(ALERT_KIND[kind] ?? kind);
+  };
+  if (![...after].some(id => !before.has(id) && wanted(id))) return;
   try {
     if (window.Notification?.permission === 'granted') {
       new window.Notification(t('title'));
@@ -1862,6 +1880,10 @@ function renderChrome() {
   syncNotificationControls();
   syncUndoStackLabel();
   syncLoadError();
+  for (const img of document.querySelectorAll('.brand-icon')) if (img.getAttribute('src') !== iconSrc()) img.src = iconSrc();
+  const skipped = own().problems ?? [];
+  $('settings-note').textContent = fill('settingsSkipped', { list: skipped.join(', ') });
+  $('settings-note').hidden = !skipped.length;
   $('brand-name').textContent = t('title');
   $('brand-name-mobile').textContent = t('title');
   $('demo-badge-side').textContent = t('demoBadge');
@@ -2170,8 +2192,8 @@ function render({ animateFlip = false } = {}) {
       return;
     }
     main.replaceChildren(h('div', { class: 'panel sign-in-box' },
-      h('img', { src: STATIC_DEMO ? './icon.svg' : '/icon.svg', alt: '', width: 48, height: 48 }),
-      h('h2', { text: t('signInTitle') }),
+      h('img', { src: iconSrc(), alt: '', width: 48, height: 48 }),
+      h('h2', { text: fill('signInTitle', { name: t('title') }) }),
       ui.error ? h('p', { class: 'error-text', text: ui.error }) : null,
       h('p', { class: 'muted', text: t('signInBody') }),
       recoveredTodos.length > 0 && h('details', { id: 'todo-recovery' },
@@ -3734,6 +3756,7 @@ function todoSection(d) {
   if (!box) todoBoxes.set(scope, box = makeTodoBox(scope));
   box.title.textContent = t('secTodos');
   const waiting = shown.filter((item) => item.state === 'open').length;
+  box.waiting = waiting;
   box.count.textContent = waiting ? String(waiting) : '';
   syncTodoList(box.list, box.rows, lines);
   if (box.input) {
@@ -3745,6 +3768,21 @@ function todoSection(d) {
   box.head.hidden = !lines.length;
   box.empty = !lines.length && box.folds.every((part) => part.el.hidden);
   return box;
+}
+
+let hiddenSec = null; // kept, so a refresh does not take the focus off it
+function hiddenHead(total, urgent) {
+  if (!hiddenSec) {
+    const btn = h('button', { type: 'button', class: 'fold-head', onclick: () => { ui.hiddenOpen = !ui.hiddenOpen; render(); } },
+      h('span'), h('span'), svgIcon('i-chev'));
+    hiddenSec = h('section', { class: 'sec', 'data-section': 'hidden' }, h('div', { class: 'sec-head' }, h('h2', {}, btn)));
+  }
+  const btn = hiddenSec.querySelector('button');
+  btn.setAttribute('aria-expanded', String(ui.hiddenOpen));
+  btn.children[0].textContent = t('hiddenSections');
+  btn.children[1].className = urgent.count ? `pill pill-${urgent.tone}` : 'sec-count num';
+  btn.children[1].textContent = String(urgent.count || total || '');
+  return hiddenSec;
 }
 
 function syncBoardView(d, main) {
@@ -3812,24 +3850,18 @@ function syncBoardView(d, main) {
   // What waits for a day is read by its day, the nearest first; what waits for no day comes after.
   inSection.get('waiting')?.sort((a, b) => (Date.parse(a.due_at) || Infinity) - (Date.parse(b.due_at) || Infinity) || 0);
 
-  const turned = pickYou([...(inSection.get('you') ?? []).map(cardId), ...standaloneQs.map(questionId)]);
-  mountCardSection('secYou', 'you', standaloneQs);
-  if (turned) {
+  const mountYou = () => {
+    const turned = pickYou([...(inSection.get('you') ?? []).map(cardId), ...standaloneQs.map(questionId)]);
+    mountCardSection('secYou', 'you', standaloneQs);
+    if (!turned) return;
     // It fades in, and cannot be pressed until it stands: the press was for the one before.
     const { bodyWrap } = youEntry(turned);
     bodyWrap.classList.add('is-next');
     setTimeout(() => bodyWrap.classList.remove('is-next'), 450);
-  }
-  mountCardSection('secLook', 'look');
-  mountCardSection('secStopped', 'stopped');
+  };
   const todos = todoSection(d);
-  if (todos) nextSections.push(todos.sec);
-  mountCardSection('secDoing', 'doing');
-  mountCardSection('secQueued', 'queued');
-  mountCardSection('secWaiting', 'waiting');
-  mountCardSection('secTodo', 'todo');
-
-  if (projTasks.length || d.has_more_open_tasks) {
+  const mountTasks = () => {
+    if (!projTasks.length && !d.has_more_open_tasks) return;
     liveSectionKeys.add('tasks');
     let tasksRec = sectionRegistry.get('tasks');
     if (!tasksRec) {
@@ -3851,16 +3883,39 @@ function syncBoardView(d, main) {
         : []),
     );
     nextSections.push(tasksRec.secEl);
-  }
-
-  mountCardSection('secDoneHour', 'done-hour');
-  mountCardSection('secDoneToday', 'done-today');
-  mountCardSection('secDoneBefore', 'done-before');
+  };
+  const mounts = {
+    you: mountYou,
+    look: () => mountCardSection('secLook', 'look'),
+    stopped: () => mountCardSection('secStopped', 'stopped'),
+    todos: () => { if (todos) nextSections.push(todos.sec); },
+    doing: () => mountCardSection('secDoing', 'doing'),
+    queued: () => mountCardSection('secQueued', 'queued'),
+    waiting: () => mountCardSection('secWaiting', 'waiting'),
+    todo: () => mountCardSection('secTodo', 'todo'),
+    tasks: mountTasks,
+    'done-hour': () => mountCardSection('secDoneHour', 'done-hour'),
+    'done-today': () => mountCardSection('secDoneToday', 'done-today'),
+    'done-before': () => mountCardSection('secDoneBefore', 'done-before'),
+  };
+  const order = [...new Set([...(own().order ?? []), ...SECTION_IDS])];
+  const hidden = order.filter((id) => own().hidden?.includes(id));
+  for (const id of order) if (!hidden.includes(id)) mounts[id]();
 
   // A to-do section holding only its add line does not make a page with something on it.
   if (nextSections.every((sec) => sec === todos?.sec && todos.empty)) {
     const gettingStarted = isAll && !d.cards.length && !d.questions.length && !ui.openTasks.length;
     nextSections.unshift(gettingStarted ? firstSteps(visible) : h('div', { class: 'empty-box', text: t('noCards') }));
+  }
+  // What the owner's settings hide is one press away at the end, and says when something in there waits for the owner.
+  const away = Object.fromEntries(hidden.map((id) => [id, inSection.get(id)?.length ?? 0]));
+  if ('you' in away) away.you += standaloneQs.length;
+  if ('todos' in away) away.todos = todos?.waiting ?? 0;
+  if ('tasks' in away) away.tasks = projTasks.length;
+  const total = Object.values(away).reduce((sum, n) => sum + n, 0);
+  if (total || (todos && hidden.includes('todos')) || (d.has_more_open_tasks && hidden.includes('tasks'))) {
+    nextSections.push(hiddenHead(total, attentionBadge({ you: away.you ?? 0, stop: away.stopped ?? 0, look: away.look ?? 0 })));
+    if (ui.hiddenOpen) for (const id of hidden) mounts[id]();
   }
   syncChildList(boardHost, nextSections);
 
@@ -4937,7 +4992,9 @@ function goToCard(c) {
   ui.view = 'board';
   ui.project = visibleProjectSet().has(c.project) ? c.project : ALL_PROJECT;
   const id = cardId(c), latest = getDisplayData();   // the card may have moved since it was drawn
-  ui.folds[sectionFinder(latest)(latest.cards.find((x) => cardId(x) === id) ?? c)] = true;
+  const section = sectionFinder(latest)(latest.cards.find((x) => cardId(x) === id) ?? c);
+  ui.folds[section] = true;
+  if (own().hidden?.includes(section)) ui.hiddenOpen = true;
   ui.openCards.add(id);
   youWanted = id;
   remember('wb-tab', 'board');

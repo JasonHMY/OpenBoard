@@ -1,0 +1,2 @@
+- Added: An optional `custom/settings.json` beside the board's data sets its name, icon, accent colour, default language and appearance, time zone, section order and names, status names and desktop alerts. See `docs/customization.md`.
+- Added: Hidden sections stay one press away at the end of the board, and still say when something needs you.

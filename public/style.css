@@ -13,6 +13,13 @@
   --side-shadow: 0 1px 2px rgb(0 0 0 / 5%), 0 10px 30px rgb(0 0 0 / 8%);
 }
 
+/* theme.accent in custom/settings.json: app.js puts its readable shades on <html>. */
+:root[data-accent] {
+  --color-accent: light-dark(var(--own-fill), var(--own-fill-dark));
+  --color-accent-text: light-dark(var(--own-text), var(--own-text-dark));
+  --color-accent-strong: var(--own-text);
+  --color-accent-subtle: color-mix(in srgb, var(--color-accent) var(--color-subtle-strength), transparent);
+}
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --card-you: color-mix(in srgb, var(--you) 10%, var(--card));

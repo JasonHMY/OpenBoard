@@ -1,4 +1,5 @@
 import { parseSqliteUrl } from './db-sqlite.js';
+import { customDir } from './settings.js';
 
 // Server settings come from the environment only (pure: zero filesystem side effects).
 // Defaults are safe for a single machine.
@@ -47,6 +48,7 @@ export function loadConfig(env = process.env) {
     storage: databaseUrl.startsWith('sqlite:') ? 'sqlite' : 'postgres',
     sqliteSync: sqliteSyncRaw,
     localLockPath,
+    customDir: customDir(env),
     tz,
     previewOrigins,
     trustProxy,
