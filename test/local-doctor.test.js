@@ -101,6 +101,11 @@ test('only the private configured database qualifies, without hiding names, atta
   }
   const isHistory = localHistoryMatcher(options);
   assert.equal(typeof isHistory, 'function');
+  // Letter case, a default port or a trailing slash does not make it another board.
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(options.url, 'HTTP://Board.Example.com:80/'));
+  assert.equal(typeof localHistoryMatcher({ ...options, url: 'http://board.example.com' }), 'function');
+  assert.equal(localHistoryMatcher({ ...options, url: 'http://board.example.com:81' }), undefined);
+  configure(url);
   assert.deepEqual(scanForId([home], id, { isHistory }), []);
   const direct = scanForId([db], id, { isHistory, filesOnly: true });
   assert.ok(direct.length > 0);

@@ -213,6 +213,26 @@ describe('SQLite engine: parity, security, concurrency, and CHECK constraints', 
 });
 
 describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards', () => {
+  test('up with the public address written another way changes nothing', async (t) => {
+    const home = tempDir('local-same-url');
+    const boardHome = path.join(home, '.config', 'openboard');
+    const env = cleanEnv({ HOME: home, BOARD_HOME: boardHome, BOARD_SERVICE_DIR: path.join(home, 'LaunchAgents'), BOARD_DOCKER: 'nonexistent-docker-binary' });
+    const boardCmd = (args) => run(path.join(REPO, 'bin', 'board'), args, { cwd: home, env });
+    t.after(() => boardCmd(['down', '--force']).catch(() => {}));
+
+    const port = await freePort();
+    const first = await boardCmd(['up', '--port', String(port), '--public-url', 'https://board.example.com']);
+    assert.equal(first.code, 0, first.all);
+    const saved = fs.readFileSync(path.join(boardHome, 'local.env'), 'utf8');
+    const again = await boardCmd(['up', '--public-url', 'https://Board.Example.com:443/']);
+    assert.equal(again.code, 0, again.all);
+    assert.match(again.out, /already running/);
+    assert.equal(fs.readFileSync(path.join(boardHome, 'local.env'), 'utf8'), saved);
+    // Another path is another address, and a running board still has to be stopped for it.
+    const other = await boardCmd(['up', '--public-url', 'https://board.example.com/team']);
+    assert.equal(other.code, 2, other.all);
+    assert.match(other.err, /Stop it with/);
+  });
   test('full zero-Docker lifecycle: detect -> up -> idempotent -> port update -> status -> doctor -> agent/cards -> service -> down -> uninstall (Residue: 0)', async (t) => {
     const home = tempDir('local-home');
     const boardHome = path.join(home, '.config', 'openboard');
