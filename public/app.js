@@ -846,7 +846,15 @@ function labelReplyUndo(entries) {
     return [question, projectLabel(q.project), title].filter(Boolean).join(' / ');
   }).filter(Boolean);
   if (!names.length) return;
-  const about = names.join(', ');
+  // Two messages can name the same titles and questions. Then what this one chose goes first, where it is not cut off.
+  const mine = new Set(entries.map((entry) => entry.qKey));
+  const said = (q) => JSON.stringify([q.project, q.key ? aboutCard(q) : '', q.body]);
+  const others = [...ui.data.questions, ...ui.data.answered, ...[...pendingReplies.values()].map((entry) => entry.questionSnapshot)]
+    .filter((q) => q && !mine.has(qIdStr(q)));
+  const twins = typeof entries[0].group === 'string'
+    && entries.some(({ questionSnapshot: q }) => others.some((other) => said(other) === said(q)));
+  const chose = twins ? [...new Set(entries.map((entry) => entry.answerPreview))].join(', ') + ' - ' : '';
+  const about = chose + names.join(', ');
   const message = item.querySelector('.ds-toast-stack__msg');
   const copy = h('span', { class: 'undo-copy' }, h('span', { class: 'undo-about', text: about }));
   message.replaceWith(copy);

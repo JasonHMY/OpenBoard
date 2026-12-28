@@ -847,3 +847,33 @@ test('signing out forgets a reply still unheard of', { skip }, async (t) => {
   assert.equal(await evalJs(`sessionStorage.getItem('wb-reply-presses')`), null);
   await clean();
 });
+
+test('two batches that share title and question are told apart by what each one chose', { skip }, async (t) => {
+  const { b, act } = await board(t);
+  for (const n of [1, 2, 3, 4]) {
+    await act('write_card', { project: 'web', key: `slot-${n}`, base: null, title: 'Booking', state: 'you',
+      ask: 'Which slot?', suggest: `Slot ${n}`, options: [`Slot ${n}`, 'None'] });
+  }
+  const { evalJs, until, resize, clean } = await openBoardPage(t, b);
+  const stack = '.ds-toast-stack__item:not([data-leaving])';
+  for (const [n, picked] of [[1, ['Slot 1', 'Slot 2']], [2, ['Slot 3', 'Slot 4']]]) {
+    await evalJs(`el('.batch-row').click();
+      for (const row of all('#batch-list label')) if (${JSON.stringify(picked)}.includes(row.querySelector('.batch-pick').textContent)) row.querySelector('input').click();
+      el('#batch-send').click()`);
+    await until(`all('${stack} button').length === ${n}`);
+  }
+  for (const width of [390, 1280]) {
+    await resize(width, 844);
+    await until("!el('.ds-toast-stack').getAnimations({ subtree: true }).length");
+    const rows = await evalJs(`all('${stack}').map((x) => ({ text: x.querySelector('.undo-about').textContent,
+      shown: x.querySelector('.undo-about').checkVisibility(), name: x.querySelector('button').getAttribute('aria-label'), box: x.getBoundingClientRect().toJSON(), overflow: x.scrollWidth - x.clientWidth }))`);
+    for (const picked of [['Slot 1', 'Slot 2'], ['Slot 3', 'Slot 4']]) {
+      const [row, ...more] = rows.filter((x) => picked.every((slot) => x.text.includes(slot)));
+      assert.equal(more.length, 0, JSON.stringify(rows));
+      assert.ok(row && /^Slot \d, Slot \d/.test(row.text), JSON.stringify(rows));
+      assert.ok(row.name.includes(row.text), row.name);
+    }
+    assert.ok(rows.every(({ shown, box, overflow }) => shown && box.left >= 0 && box.right <= width && overflow <= 0), JSON.stringify(rows));
+  }
+  await clean();
+});

@@ -1,0 +1,1 @@
+- Fixed: Two batches of answers whose cards share a title and a question now show what each one chose, so their Undo messages can be told apart.
