@@ -1346,6 +1346,9 @@ html[data-theme="dark"] .compose-dock[data-mode="tray"] .ds-morph-tray__surface 
 .cmdk-head {
   padding: 8px 12px;
 }
+/* The search opens with the caret in its one field: a square frame round half of a rounded panel says nothing more.
+   The design system's clear outline stays, so forced colors still mark the field. */
+.cmdk-head:has(> .cmdk-input:focus) { box-shadow: none; }
 .cmdk-input {
   height: 40px;
 }

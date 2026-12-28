@@ -42,8 +42,8 @@
     {
       "path": "public/wb-body.js",
       "kind": "text",
-      "bytes": 35108,
-      "sha256": "d03055dc01b70c265ca685b655f69fa575be385d2f7ae8c9c6f2b57a8f638f19"
+      "bytes": 35857,
+      "sha256": "eed9718856587e5a21108a7650a11bd5616172ab89bbe5eaa8144ca3133d658c"
     },
     {
       "path": "public/design-system/tokens.css",
