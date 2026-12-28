@@ -1,0 +1,2 @@
+- Fixed: New local boards use the computer's time zone unless you set `BOARD_TZ` or pass `--tz` to `board up`. Existing boards keep their saved zone. Docker and standalone servers still default to UTC.
+- Fixed: The page and built-in welcome card now follow the browser's preferred language (Chinese for `zh`, English otherwise). A manual choice still takes priority over the board's language setting and the browser default.

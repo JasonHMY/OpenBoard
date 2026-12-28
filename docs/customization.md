@@ -71,8 +71,8 @@ icon. No restart is needed.
 | `icon` | A [Lucide](https://lucide.dev/icons) name such as `"rocket"`, drawn in white on the accent, or a picture as text (below). |
 | `theme.accent` | One colour, `#rgb` or `#rrggbb`, for buttons, links and focus rings. Darker and lighter shades are worked out so text stays readable in light and dark. |
 | `theme.mode` | `auto`, `light` or `dark`. |
-| `language` | `en` or `zh`. |
-| `timezone` | An IANA name such as `Asia/Tokyo`. It wins over `BOARD_TZ`. |
+| `language` | `en` or `zh`. If omitted, a browser whose preferred language starts with `zh` gets Chinese. Other browsers get English. A manual choice on the page takes priority. |
+| `timezone` | An IANA name such as `Asia/Tokyo`. It wins over `BOARD_TZ`, so existing boards (including those with `UTC` in `local.env`) can change timezone without reinstalling. |
 | `sections.order` | Sections to put first, in this order. The others follow in their usual order. |
 | `sections.hidden` | Sections to put away. |
 | `sections.names` | New headings, by section. |
@@ -141,8 +141,8 @@ A preset's name is lowercase letters, digits and dashes (up to 40), starting wit
 
 ## What always holds
 
-- **This browser's choice wins.** `language` and `theme.mode` are only the start. Once someone picks a language or an
-  appearance on the page, that browser keeps it. Desktop alerts still have to be turned on in each browser.
+- **This browser's choice wins.** A manual language or appearance choice on the page wins over `language` and
+  `theme.mode` in `settings.json`. Turn on desktop alerts separately in each browser.
 - **Hidden is not lost.** Hidden sections wait behind **Hidden sections** at the end of the board, with a coloured count
   when something in there needs you. Sidebar counts and search still include them.
 - **Names are only names.** Cards keep their stored status, and agents, the API, MCP, permissions and the database work as

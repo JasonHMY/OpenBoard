@@ -334,26 +334,27 @@ export async function ownerSetTodo(pool, { project, id, rev, state }) {
 
 // What the page's snapshot carries: everything open, anything that could not be told, and how many are folded away.
 export async function todoSnapshot(pool) {
-  const [rows, counts] = await Promise.all([
+  const [rows, folded] = await Promise.all([
     pool.query(
       `select ${COLS}, t.cid ${FROM}
        where t.state = 'open' or ${UNTOLD} or m.receipt = 'failed' or m.withdrawn_at is not null
        order by t.due_on asc nulls last, t.created_at, t.id`,
     ),
-    pool.query(`select p.name as project, t.state, cast(count(*) as integer) as n,
-      string_agg(cast(t.id as text) || ':' || t.rev || ':' || coalesce(c.version, 0), ',' order by t.id) as revisions
+    // One row each, joined below: ordering inside an aggregate needs SQLite 3.44.
+    pool.query(`select p.name as project, t.state, cast(t.id as text) as todo_id, t.rev, coalesce(c.version, 0) as card_version
       from todos t join projects p on p.id = t.project_id
       left join cards c on c.project_id = t.project_id and c.key = t.card_key
-      where t.state <> 'open' group by p.name, t.state`),
+      where t.state <> 'open' order by p.name, t.state, t.id`),
   ]);
   const byProject = {}, versions = {};
   const items = (await shaped(pool, rows.rows)).filter((item) => item.state === 'open' || item.problem);
   const problems = Map.groupBy(items.filter(i => i.problem), i => `${i.project} ${i.state}`);
-  for (const { project, state, n, revisions } of counts.rows) {
-    const key = `${project} ${state}`;
+  for (const [key, group] of Map.groupBy(folded.rows, (row) => `${row.project} ${row.state}`)) {
+    const [{ project, state }] = group;
+    const revisions = group.map((row) => `${row.todo_id}:${row.rev}:${row.card_version}`).join(',');
     versions[key] = sha256(revisions + JSON.stringify(problems.get(key) ?? []));
     byProject[project] ??= { parked: 0, done: 0, dropped: 0 };
-    byProject[project][state] = Number(n);
+    byProject[project][state] = group.length;
   }
   return { items, counts: byProject, versions };
 }

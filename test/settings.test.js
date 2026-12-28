@@ -176,6 +176,15 @@ describe('settings.json: reading the file', () => {
 });
 
 describe('settings.json: what the server sends', () => {
+  test('only a local installation falls back to the host zone when the saved zone is missing', () => {
+    const base = { BOARD_ADMIN_KEY: 'k'.repeat(40), DATABASE_URL: 'sqlite:/tmp/none.db' };
+    const local = { ...base, BOARD_LOCAL_ENV: '/data/local.env' };
+    assert.equal(loadConfig(local).tz, Intl.DateTimeFormat().resolvedOptions().timeZone);
+    assert.equal(loadConfig({ ...local, BOARD_TZ: 'UTC' }).tz, 'UTC');
+    assert.equal(loadConfig(base).tz, 'UTC');
+    assert.equal(loadConfig({ ...base, DATABASE_URL: 'postgres://db/board' }).tz, 'UTC');
+  });
+
   test('without a file nothing changes', async (t) => {
     const b = await startBoard({ BOARD_CUSTOM_DIR: custom().dir });
     t.after(() => b.close());
@@ -195,7 +204,7 @@ describe('settings.json: what the server sends', () => {
       name: '</title><script>alert(1)</script>$&"', icon: PNG, theme: { accent: '#7c3aed' }, language: 'zh', timezone: 'Asia/Tokyo',
       sections: { hidden: ['tasks'], names: { you: 'Private words' } }, presets: { inner: { entry: '/private/preset' } }, bogus: 'value-canary',
     });
-    const b = await startBoard({ BOARD_CUSTOM_DIR: c.dir });
+    const b = await startBoard({ BOARD_CUSTOM_DIR: c.dir, BOARD_TZ: 'Europe/Berlin' });
     t.after(() => b.close());
     const res = await fetch(b.base);
     const html = await res.text();
@@ -343,6 +352,61 @@ describe('settings.json: what the page does', { skip: !findChrome() && 'Chrome n
     // A project page keeps its to-do line one press away.
     await page.evalJs(`el('#plist button').click()`);
     assert.equal(await page.evalJs(`Boolean(el('[data-section="todos"] input'))`), true);
+    await page.clean();
+  });
+
+  test('the welcome words matched by the page are the ones first-run writes', () => {
+    for (const key of ['welcomeTitle', 'welcomeAsk', 'welcomeTour', 'welcomeCustomize']) {
+      assert.ok(read('src/first-run.js').includes(`'${STRINGS.en[key]}'`), key);
+    }
+  });
+
+  test('browser language sets the initial page and welcome labels without changing the question', async (t) => {
+    const { b } = await board(t);
+    await b.project('general');
+    const token = await b.addAgent('bot', { permissions: { v: 1, projects: ['general'], actions: '*' } });
+    const welcome = { project: 'general', key: 'welcome-bot', base: null, state: 'you', title: 'Your first task',
+      ask: 'What would you like me to work on first?', options: ['Show me around', 'Explain customization'] };
+    assert.equal((await b.act(token, 'write_card', welcome)).status, 200);
+    // The same words elsewhere are someone's own: a card whose key is not its holder's, and an independent question.
+    assert.equal((await b.act(token, 'write_card', { ...welcome, key: 'welcome-other' })).status, 200);
+    const asked = await b.act(token, 'ask_owner', { project: 'general', question: welcome.ask, options: welcome.options });
+    assert.equal(asked.status, 200);
+    const page = await openBoardPage(t, b, { before: `Object.defineProperty(navigator, 'language', {value: 'zh-TW'})` });
+    const own = '[data-card="general/welcome-bot"]';
+    // One card that needs the owner is open at a time.
+    const open = (card) => page.evalJs(`el('${card}').classList.contains('open') || el('${card} .card-top').click()`);
+    const words = `[document.documentElement.lang, el('${own} .card-title').textContent, el('${own} .ask-text').textContent,
+      ...all('${own} .opt-btn').map(b => b.textContent)]`;
+    await open(own);
+    assert.equal(await page.evalJs('document.documentElement.lang'), 'zh');
+    assert.equal(await page.evalJs("localStorage.getItem('wb-lang')"), null);
+    const zh = STRINGS.zh;
+    assert.deepEqual(await page.evalJs(words), ['zh', zh.welcomeTitle, zh.welcomeAsk, zh.welcomeTour, zh.welcomeCustomize]);
+    await page.evalJs(`all('#vlist .nav-row')[1].click()`);
+    const inboxTitle = await page.evalJs(`el('[data-question] .card-title[title="welcome-bot"]').textContent`);
+    await page.evalJs(`el('#cmdk-top').click()`);
+    const search = (query) => page.evalJs(`el('#cmdk-input').value = ${JSON.stringify(query)},
+      el('#cmdk-input').dispatchEvent(new Event('input')), all('.cmdk-item-title').map(x => x.textContent)`);
+    assert.ok(inboxTitle.endsWith(zh.welcomeTitle));
+    assert.deepEqual(await search(zh.welcomeTitle), [zh.welcomeTitle]);
+    assert.ok((await search(welcome.title)).includes(zh.welcomeTitle));
+    await page.evalJs(`el('#cmdk-close').click(); all('#vlist .nav-row')[0].click()`);
+    assert.equal(await page.evalJs(`el('[data-card="general/welcome-other"] .card-title').textContent`), welcome.title);
+    await open('[data-question]');
+    assert.deepEqual(await page.evalJs(`[el('[data-question] .ask-text').textContent,
+      ...all('[data-question] .opt-btn').map(b => b.textContent)]`), [welcome.ask, ...welcome.options]);
+    await open(own);
+    await page.evalJs(`el('#lang-side').click()`);
+    assert.deepEqual(await page.evalJs(words), ['en', welcome.title, welcome.ask, ...welcome.options]);
+    await page.send('Page.reload');
+    await page.until(`document.readyState === 'complete' && el('${own}')`);
+    assert.equal(await page.evalJs('document.documentElement.lang'), 'en');
+    await open(own);
+    await page.evalJs(`el('#lang-side').click(); el('${own} .opt-btn').click()`);
+    await page.until(`el('[data-section="waiting"] [data-card="general/welcome-bot"]')`);
+    const { data } = await (await b.owner())('GET', '/owner/state');
+    assert.equal(data.cards.find(c => c.key === welcome.key).last_answer, welcome.options[0]);
     await page.clean();
   });
 

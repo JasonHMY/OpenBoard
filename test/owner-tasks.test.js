@@ -69,6 +69,57 @@ describe('Batch 2C: POST /owner/task dispatch, recipient checks & rollback drill
     assert.ok(tokA);
   });
 
+  test('retry treats an empty agent_id like an omitted one and keeps every retry limit', async (t) => {
+    const board = await startBoard();
+    t.after(() => board.close());
+    await board.project('app');
+    const owner = await board.owner();
+    await board.addAgent('bot-a');
+    const tokB = await board.addAgent('bot-b');
+    const send = async () => {
+      const r = await owner('POST', '/owner/task', { project: 'app', agent_id: 'bot-b', text: 'Run checks' });
+      assert.equal(r.status, 200);
+      return r.data.task_id_str;
+    };
+    const tasks = async () => (await board.pool.query(
+      "select agent_id from messages where kind = 'task' order by id")).rows.map((r) => r.agent_id);
+    // The empty form and the omitted form must be refused in exactly the same way, and write nothing.
+    const refused = async (taskId, status, error) => {
+      const before = await tasks();
+      const omitted = await owner('POST', '/owner/task/retry', { task_id: taskId });
+      const empty = await owner('POST', '/owner/task/retry', { task_id: taskId, agent_id: '' });
+      assert.equal(omitted.status, status);
+      assert.equal(omitted.data.error, error);
+      assert.deepEqual(empty, omitted);
+      assert.deepEqual(await tasks(), before);
+    };
+
+    const first = await send();
+    const retried = await owner('POST', '/owner/task/retry', { task_id: first, agent_id: '' });
+    assert.equal(retried.status, 200);
+    assert.deepEqual(await tasks(), ['bot-b', 'bot-b']);
+    await refused(first, 409, 'already_superseded');
+
+    const second = retried.data.task_id_str;
+    assert.equal((await board.act(tokB, 'fetch_replies', {})).status, 200);
+    await refused(second, 409, 'task_already_claimed');
+    const forced = await owner('POST', '/owner/task/retry', { task_id: second, agent_id: '', force_claimed: true });
+    assert.equal(forced.status, 200);
+    assert.equal(forced.data.warning, 'prior_recipient_may_have_executed');
+    assert.deepEqual(await tasks(), ['bot-b', 'bot-b', 'bot-b']);
+
+    const third = forced.data.task_id_str;
+    assert.equal((await owner('POST', '/owner/task/withdraw', { task_id: third })).status, 200);
+    await refused(third, 409, 'already_cancelled');
+
+    const fourth = await send();
+    await board.pool.query('update agents set permissions = $1 where id = $2',
+      [JSON.stringify({ v: 1, projects: ['app'], actions: ['read_card'] }), 'bot-b']);
+    await refused(fourth, 403, 'permission_denied');
+    assert.equal((await board.admin('POST', '/admin/agents/bot-b/revoke', {})).status, 200);
+    await refused(fourth, 409, 'agent_revoked');
+  });
+
   test('rollback drill: 205 open tasks dispatched by 2C stay paginated, cancellable, retryable on v2-read-baseline, and survive re-upgrade', { skip: !process.env.WBCORE_TEST_PG ? 'PostgreSQL-only historical rollback drill' : false }, async (t) => {
     const board2c = await startBoard();
     let board2cClosed = false;

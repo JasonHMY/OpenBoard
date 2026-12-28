@@ -28,11 +28,12 @@ const sectionOpen = (section) => ui.folds[section] ?? !['done-today', 'done-befo
 
 // The owner's own settings (docs/customization.md). The page carries what may be seen before sign-in; the rest comes with
 // the board and is gone after signing out. What this browser remembers wins over their language and appearance.
+// With neither, the page speaks Chinese to a Chinese browser and English to any other.
 const LOOK = JSON.parse((!IS_DEMO && document.querySelector('meta[name="ob-look"]')?.content) || '{}');
 const own = () => ui.data?.settings ?? LOOK;
 
 const ui = {
-  lang: LOOK.language ?? 'en',
+  lang: LOOK.language ?? (/^zh/i.test(navigator.language) ? 'zh' : 'en'),
   theme: LOOK.mode ?? 'auto',
   view: 'board', // 'board' | 'questions' | 'agents' | 'activity' | 'speed'
   project: ALL_PROJECT,
@@ -139,6 +140,17 @@ const t = (key) => own().words?.[ui.lang]?.[key] ?? STRINGS[ui.lang]?.[key] ?? S
 const fill = (key, values) => t(key).replace(/\{(\w+)\}/g, (_, name) => values[name]);
 const tKnown = (key) => (key ? (STRINGS[ui.lang]?.[key] ?? STRINGS.en[key] ?? '') : '');
 const $ = (id) => document.getElementById(id);
+// The card first-run makes (src/first-run.js) is stored in English. The page shows its title, and its own question and
+// options, in the page's language only while they are exactly as written. Nothing stored or sent changes.
+const WELCOME = new Map(['welcomeAsk', 'welcomeTour', 'welcomeCustomize'].map((key) => [STRINGS.en[key], key]));
+const welcomeWord = (text) => (WELCOME.has(text) ? t(WELCOME.get(text)) : text);
+const welcomeOptions = (options) => JSON.stringify(options) === JSON.stringify([STRINGS.en.welcomeTour, STRINGS.en.welcomeCustomize]);
+const isWelcomeCard = (c) => c?.project === 'general' && c.key === `welcome-${c.holder}`
+  && c.title === STRINGS.en.welcomeTitle && c.ask === STRINGS.en.welcomeAsk && welcomeOptions(c.options);
+const cardTitle = (c) => isWelcomeCard(c) ? t('welcomeTitle') : c.title;
+const isWelcomeQuestion = (q) => q?.source === 'card_you' && q.body === STRINGS.en.welcomeAsk && welcomeOptions(q.options)
+  && isWelcomeCard(ui.data?.cards.find((c) => c.project === q.project && c.key === q.key));
+
 const currentLocale = () => (ui.lang === 'zh' ? 'zh-CN' : 'en-US');
 const prefersReducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -547,7 +559,8 @@ function cardId(c) {
 
 // A card that a question or a task is about, by its title. Its key is not words to read: it goes in the tooltip.
 function aboutCard({ project, key }) {
-  return ui.data?.cards.find((c) => c.project === project && c.key === key)?.title || t('anotherCard');
+  const card = ui.data?.cards.find((c) => c.project === project && c.key === key);
+  return card ? cardTitle(card) : t('anotherCard');
 }
 // The cards a text of one project names: "project/key", or a key alone when it has a number in it. Alone it is a card of that
 // same project, never of another one: whoever writes there could give a card this name and put its title in this text. Words
@@ -859,7 +872,7 @@ function labelReplyUndo(entries) {
     if (!q) return '';
     // Independent questions can share a card, and different cards can share a title.
     const title = q.key && aboutCard(q);
-    const repeated = ui.data.cards.some(c => c.project === q.project && c.key !== q.key && c.title === title);
+    const repeated = ui.data.cards.some(c => c.project === q.project && c.key !== q.key && cardTitle(c) === title);
     const question = entries.length === 1 || !title || repeated ? q.body : '';
     return [question, projectLabel(q.project), title].filter(Boolean).join(' / ');
   }).filter(Boolean);
@@ -1005,7 +1018,7 @@ async function queueReplyWithUndo({ q, payload, answerPreview, buttonEl, cardEl 
   const label = buttonEl ? [...buttonEl.childNodes] : [];
   if (buttonEl) {
     buttonEl.classList.add('is-confirmed');
-    if (payload.option) buttonEl.textContent = `\u2713 ${payload.option}`;
+    if (payload.option) buttonEl.textContent = `\u2713 ${isWelcomeQuestion(q) ? welcomeWord(payload.option) : payload.option}`;
   }
   const restoreDraftOnFailure = () => {
     pendingReplies.delete(qKey);
@@ -2320,7 +2333,9 @@ function renderDecisionBox(c, q, cardEl, compared = []) {
   const qKey = qIdStr(q);
 
   const box = h('div', { class: 'decision-box', 'data-qkey': qKey || '' });
-  if (askText) box.append(h('div', { class: 'ask-text' }, saidText(askText, c.project)));
+  const welcome = isWelcomeQuestion(q);
+  const shown = (text) => (welcome ? welcomeWord(text) : text);
+  if (askText) box.append(h('div', { class: 'ask-text' }, saidText(shown(askText), c.project)));
   // A suggestion that is one of the options is said by that option's own button.
   const suggested = qKey ? suggestedOption({ suggest: suggestText, options }) : null;
   if (suggestText && !suggested) {
@@ -2368,7 +2383,7 @@ function renderDecisionBox(c, q, cardEl, compared = []) {
       const btn = h('button', {
         type: 'button',
         class: opt === suggested ? 'opt-btn opt-suggested' : 'opt-btn',
-        title: name === opt ? null : opt,
+        title: name === opt ? null : shown(opt),
         onclick: (ev) => {
           ev.stopPropagation();
           queueReplyWithUndo({
@@ -2379,7 +2394,7 @@ function renderDecisionBox(c, q, cardEl, compared = []) {
             cardEl,
           });
         },
-      }, name, opt === suggested && h('span', { class: 'sr-only', text: t('suggestedChoice') }));
+      }, shown(name), opt === suggested && h('span', { class: 'sr-only', text: t('suggestedChoice') }));
       return btn;
     })));
   }
@@ -2932,7 +2947,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
   entry.dotEl.className = `dot ${dotClass}`;
   entry.topEl.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
 
-  entry.titleRowEl.replaceChildren(h('span', { class: 'card-title', text: c.title }));
+  entry.titleRowEl.replaceChildren(h('span', { class: 'card-title', text: cardTitle(c) }));
 
   const subNodes = [];
   if (c.steps?.length) {
@@ -4464,6 +4479,7 @@ function renderProjectsDialog() {
     inOthersBox.checked = Boolean(p.in_others);
     const hiddenBox = h('input', { type: 'checkbox' });
     hiddenBox.checked = Boolean(p.hidden);
+    const currentIcon = p.icon?.split(':', 1)[0];
     let picked = null;
     const iconBtn = h('button', {
       type: 'button', class: 'nav-act icon-pick', 'aria-label': t('projectIcon'), title: t('projectIcon'), 'aria-expanded': 'false',
@@ -4471,10 +4487,10 @@ function renderProjectsDialog() {
     }, projectIcon(p.icon));
     const iconGrid = h('div', { class: 'icon-grid', role: 'group', 'aria-label': t('projectIcon'), hidden: true },
       ...PROJECT_ICONS.map((name) => h('button', {
-        type: 'button', class: 'nav-act', 'aria-label': name, 'aria-pressed': String(name === p.icon), 'data-icon': name,
+        type: 'button', class: 'nav-act', 'aria-label': name, 'aria-pressed': String(name === currentIcon), 'data-icon': name,
         onclick: () => {
-          picked = name;
-          iconBtn.replaceChildren(projectIcon(name));
+          picked = name === currentIcon ? null : name;
+          iconBtn.replaceChildren(projectIcon(picked ?? p.icon));
           for (const b of iconGrid.children) b.setAttribute('aria-pressed', String(b.dataset.icon === name));
           toggleIcons(false);
           iconBtn.focus();
@@ -5081,10 +5097,11 @@ function buildCmdkItems(query) {
   const loaded = new Set(d.cards.map(cardId));
   for (const c of [...d.cards, ...olderCards.filter((older) => !loaded.has(cardId(older)))]) {
     if (!visibleSet.has(c.project)) continue;
-    if (matches(c.title, c.key, c.project, projectLabel(c.project), c.state)) {
+    const title = cardTitle(c);
+    if (matches(title, c.title, c.key, c.project, projectLabel(c.project), c.state)) {
       items.push({
         group: t('cmdkGroupCards'),
-        title: c.title,
+        title,
         sub: `${projectLabel(c.project)} \u00b7 ${t(`state_${c.state}`)}`,
         run: () => goToCard(c),
       });

@@ -1,0 +1,4 @@
+- Fixed: Relay service installation now stops with an error when systemd cannot reload its units.
+- Fixed: Service stop now fails when launchctl or systemctl is ended by a signal instead of reporting success.
+- Fixed: doctor --deep no longer reads the current directory when HOME is empty, unset or relative, and says so when it cannot finish.
+- Fixed: Local uninstall now shows the error code when the database cannot be moved to Trash.

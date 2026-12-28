@@ -82,6 +82,49 @@ async function waitingProcess(t, { cwd, env }) {
   };
 }
 
+test('first-run takes the local time zone once and keeps a saved UTC choice', async (t) => {
+  const f = fixture(t);
+  f.env.TZ = 'Asia/Tokyo';
+  await f.ok('first-run', '--preset', 'codex');
+  assert.equal(readLocalEnv(f.home).BOARD_TZ, 'Asia/Tokyo');
+  await f.ok('down');
+  const file = path.join(f.home, 'local.env');
+  const saved = fs.readFileSync(file, 'utf8').replace('BOARD_TZ=Asia/Tokyo', 'BOARD_TZ=UTC');
+  fs.writeFileSync(file, saved);
+  f.env.BOARD_TZ = 'Europe/Berlin';
+  await f.ok('first-run');
+  assert.ok(fs.readFileSync(file, 'utf8') === saved);
+});
+
+test('a new local board honors BOARD_TZ ahead of the host zone and --tz ahead of both', async (t) => {
+  const f = fixture(t);
+  f.env.BOARD_TZ = 'Europe/Berlin';
+  const options = { root: REPO, home: f.home, env: f.env, port: await freePort(), bootstrap: false };
+  await localUp(options);
+  assert.equal(readLocalEnv(f.home).BOARD_TZ, 'Europe/Berlin');
+  await f.ok('down');
+  await localUp({ ...options, tz: 'UTC' });
+  assert.equal(readLocalEnv(f.home).BOARD_TZ, 'UTC');
+});
+
+test('an unusable time zone writes nothing, and a port change does not invent a missing one', async (t) => {
+  const f = fixture(t);
+  const options = { root: REPO, home: f.home, env: f.env, port: await freePort(), bootstrap: false };
+  for (const bad of ['Mars/Base', 'UTC\nBOARD_HOST=0.0.0.0']) {
+    await assert.rejects(localUp({ ...options, env: { ...f.env, BOARD_TZ: bad } }), /^Error: BOARD_TZ must be/);
+  }
+  await assert.rejects(localUp({ ...options, tz: 'Mars/Base' }), /--tz must be/);
+  const file = path.join(f.home, 'local.env');
+  assert.equal(fs.existsSync(file), false);
+  await localUp(options);
+  await f.ok('down');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/^BOARD_TZ=.*\n/m, ''));
+  const port = await freePort();
+  await localUp({ ...options, port, env: { ...f.env, BOARD_TZ: 'Mars/Base' } });
+  assert.equal(readLocalEnv(f.home).BOARD_PORT, String(port));
+  assert.equal(readLocalEnv(f.home).BOARD_TZ, '');
+});
+
 test('a single foreground install stays available for a late choice while quick checks still work', { timeout: 20000 }, async (t) => {
   const f = fixture(t);
   const pending = await waitingProcess(t, f);

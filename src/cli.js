@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { allows } from './access.js';
 import { PRESETS, ownPreset, presetOnlyFile } from './agent-presets.js';
@@ -11,7 +11,7 @@ import { parsePgBigInt } from './ids.js';
 import { containsBoardSecret } from './secrets.js';
 import {
   agentsDir, applyHookConfigPlan, beginEntry, boardHome, cleanupSharedRelayFiles, defaultEntryPath, entryBlock,
-  finishEntry, hookEntryId, hookScriptPath, insertBlock, installHookFile, isKnownRelayServicePath, isPidAlive,
+  finishEntry, hookEntryId, hookScriptPath, insertBlock, installHookFile, isKnownRelayServicePath,
   LAUNCHD_PLIST_NAME, machineName, manifestPath, mask, newManifest, planHookConfigEntry, planHookFile,
   probeRelayLock, registrationConfirmed, readManifest, readRelayPid, readRelayService, readToken,
   relayInstallRef, removeAgentFromRelayTargets, relayLogPath, relayPidPath, relayServicePath, saveManifest, saveRelayService,
@@ -22,9 +22,11 @@ import { isAllowedUrlIp, loadRelayState, loadRelayTargets, relayLockPath, relayS
 import {
   assertNotNpxRoot, cleanupLocalFiles, detectModeConflict, getBoardStatus, localDoctorCheck, localHistoryMatcher,
   localEnvPath, localLockPath, localServiceInstall, localServiceUninstall, localUp,
-  readLocalEnv, readServerService, stopLocalServer, systemdQuote,
+  readLocalEnv, readServerService, stopLocalServer,
 } from './local-server.js';
+import { serviceDefinition, startService } from './service-units.js';
 import { probeLocalServerLock } from './local-lock.js';
+import { parseEnvText } from './config.js';
 import { firstRun } from './first-run.js';
 import { validProjectIcon } from './project-icons.js';
 import { matchT3Icons, readT3Icons, t3DatabasePath } from './t3-icons.js';
@@ -115,12 +117,7 @@ function parseDotenv(file) {
   } catch {
     return {};
   }
-  const env = {};
-  for (const line of text.split('\n')) {
-    const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
-    if (m) env[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2');
-  }
-  return env;
+  return parseEnvText(text);
 }
 
 export function settings(env = process.env, { allowConflict = false } = {}) {
@@ -764,7 +761,13 @@ async function doctor(s, id, flags = {}, removedManifest = null) {
     if (m && m.machine && m.machine !== machineName(s.env)) continue;
     for (const e of m?.entries ?? []) if (typeof e.path === 'string' && path.isAbsolute(e.path)) files.add(e.path);
   }
-  if (flags.deep) for (const f of DEEP_FILES) files.add(path.join(s.env.HOME || '', f));
+  if (flags.deep) {
+    // Only an absolute home is usable: anything else would point these files into the current directory.
+    let userHome = s.env.HOME;
+    try { userHome ??= os.homedir(); } catch { /* No account entry: reported below. */ }
+    if (userHome && path.isAbsolute(userHome)) for (const f of DEEP_FILES) files.add(path.join(userHome, f));
+    else unreadable.push('the home directory (no absolute path for it), so the deep check is not complete');
+  }
   const paths = new Set([s.home, ...files]);
   // A namesake in another board's relay is not this installation. Keep checking
   // actual markers and token copies, even in files owned by that service.
@@ -865,15 +868,6 @@ async function uninstallAgents(s, flags) {
   }
   out(`agents undone: ${names.length}; entry files checked: ${entryPaths.size}; leftover markers: ${leftovers}`);
   return ok && !leftovers ? 0 : 1;
-}
-
-function xmlEsc(text) {
-  return String(text)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
 }
 
 function readSecretFromFile(file) {
@@ -1136,68 +1130,24 @@ async function relayInstallServiceCmd(s, flags) {
   let servicePath = null;
   let loaded = false;
 
-  if (svcType === 'launchd') {
-    const dir = s.env.BOARD_SERVICE_DIR || path.join(homeDir, 'Library', 'LaunchAgents');
+  if (svcType !== 'pid') {
+    const launchd = svcType === 'launchd';
+    const dir = s.env.BOARD_SERVICE_DIR || (launchd
+      ? path.join(homeDir, 'Library', 'LaunchAgents')
+      : path.join(homeDir, '.config', 'systemd', 'user'));
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    servicePath = path.join(dir, LAUNCHD_PLIST_NAME);
-    const plist = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>io.openboard.relay</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>${xmlEsc(process.execPath)}</string>
-    <string>${xmlEsc(path.join(s.root, 'src', 'cli.js'))}</string>
-    <string>_relay-daemon</string>
-    <string>--url</string><string>${xmlEsc(baseUrl)}</string>
-    <string>--interval-ms</string><string>${intervalMs}</string>
-  </array>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>BOARD_ROOT</key><string>${xmlEsc(s.root)}</string>
-    <key>BOARD_HOME</key><string>${xmlEsc(s.home)}</string>
-    <key>BOARD_URL</key><string>${xmlEsc(baseUrl)}</string>
-  </dict>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>${xmlEsc(relayLogPath(s.home))}</string>
-  <key>StandardErrorPath</key><string>${xmlEsc(relayLogPath(s.home))}</string>
-</dict>
-</plist>
-`;
-    fs.writeFileSync(servicePath, plist, { mode: 0o600 });
+    servicePath = path.join(dir, launchd ? LAUNCHD_PLIST_NAME : SYSTEMD_UNIT_NAME);
+    const definition = serviceDefinition(svcType, {
+      label: 'io.openboard.relay',
+      description: 'OpenBoard host push relay',
+      program: [process.execPath, path.join(s.root, 'src', 'cli.js'), '_relay-daemon',
+        '--url', baseUrl, '--interval-ms', String(intervalMs)],
+      env: [['BOARD_ROOT', s.root], ['BOARD_HOME', s.home], ['BOARD_URL', baseUrl]],
+      logFile: relayLogPath(s.home),
+    });
+    fs.writeFileSync(servicePath, definition, { mode: 0o600 });
     if (!noLoad) {
-      const uid = typeof process.getuid === 'function' ? process.getuid() : '';
-      const r = spawnSync('launchctl', ['bootstrap', `gui/${uid}`, servicePath], { encoding: 'utf8' });
-      if (r.status !== 0) throw new CliError(1, `launchctl bootstrap failed: ${(r.stderr || r.stdout || '').trim()}`);
-      loaded = true;
-    }
-  } else if (svcType === 'systemd') {
-    const dir = s.env.BOARD_SERVICE_DIR || path.join(homeDir, '.config', 'systemd', 'user');
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    servicePath = path.join(dir, SYSTEMD_UNIT_NAME);
-    const unit = `[Unit]
-Description=OpenBoard host push relay
-After=network.target
-
-[Service]
-Type=simple
-Environment=${systemdQuote(`BOARD_ROOT=${s.root}`)}
-Environment=${systemdQuote(`BOARD_HOME=${s.home}`)}
-Environment=${systemdQuote(`BOARD_URL=${baseUrl}`)}
-ExecStart=${systemdQuote(process.execPath)} ${systemdQuote(path.join(s.root, 'src', 'cli.js'))} _relay-daemon --url ${systemdQuote(baseUrl)} --interval-ms ${intervalMs}
-Restart=on-failure
-RestartSec=3
-
-[Install]
-WantedBy=default.target
-`;
-    fs.writeFileSync(servicePath, unit, { mode: 0o600 });
-    if (!noLoad) {
-      spawnSync('systemctl', ['--user', 'daemon-reload'], { encoding: 'utf8' });
-      const r = spawnSync('systemctl', ['--user', 'enable', '--now', SYSTEMD_UNIT_NAME], { encoding: 'utf8' });
-      if (r.status !== 0) throw new CliError(1, `systemctl enable failed: ${(r.stderr || r.stdout || '').trim()}`);
+      try { startService(svcType, servicePath, s.env); } catch (e) { throw new CliError(1, e.message); }
       loaded = true;
     }
   }
@@ -1241,7 +1191,7 @@ async function relayCmd(s, sub, rest, flags) {
     const svc = readRelayService(s.home);
     const pid = readRelayPid(s.home);
     const lockHeld = probeRelayLock(s.home).held;
-    const running = lockHeld || Boolean(pid && isPidAlive(pid) && lockHeld);
+    const running = lockHeld;
     const targetsDoc = fs.existsSync(relayTargetsPath(s.home)) ? loadRelayTargets(s.home) : { targets: {} };
     const stateDoc = fs.existsSync(relayStatePath(s.home)) ? loadRelayState(s.home) : { items: {} };
     const info = {
@@ -1313,8 +1263,9 @@ Local mode (zero server, zero Docker — requires Node 24+):
                                         --wait waits up to 120 seconds for just the welcome reply
   board --workspace DIR open             open the owner's browser without touching agent replies
   board --workspace DIR <command>       use the same private local board for later commands
-  board up [--port 8080] [--public-url URL] [--tz UTC] [--foreground] [--seed]
+  board up [--port 8080] [--public-url URL] [--tz ZONE] [--foreground] [--seed]
                                         start local SQLite OpenBoard and print a one-time login link
+                                        new local boards use --tz, BOARD_TZ or the computer time zone, in that order
                                         --seed adds three sample cards only to an empty board
   board down [--force]                  stop the local OpenBoard server (and unload its service)
   board status [--json]                 show current mode, health, URL, database path and PID

@@ -9,6 +9,24 @@ Contributors add fragment files under `changelog.d/` instead of editing this fil
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-29
+
+### Changed
+
+- `GET /admin/questions` reads only the open questions instead of building the whole board state.
+
+### Fixed
+
+- New local boards use the computer's time zone unless you set `BOARD_TZ` or pass `--tz` to `board up`. Existing boards keep their saved zone. Docker and standalone servers still default to UTC.
+- The page and built-in welcome card now follow the browser's preferred language (Chinese for `zh`, English otherwise). A manual choice still takes priority over the board's language setting and the browser default.
+- Relay service installation now stops with an error when systemd cannot reload its units.
+- Service stop now fails when launchctl or systemctl is ended by a signal instead of reporting success.
+- doctor --deep no longer reads the current directory when HOME is empty, unset or relative, and says so when it cannot finish.
+- Local uninstall now shows the error code when the database cannot be moved to Trash.
+- Manage projects now marks a coloured icon as selected and keeps its colour when you pick it again.
+- Retrying a task with an empty `agent_id` now keeps the original recipient, the same as leaving it out.
+- The board page and to-do summary now work when Node.js uses a SQLite library older than 3.44.0.
+
 ## [0.2.0] - 2026-12-29
 
 OpenBoard now takes an agent from a clean checkout to a first conversation on your own computer.

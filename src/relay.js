@@ -8,6 +8,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { readManifest, readToken, tokenPath } from './install.js';
+import { sha256 as sha256Hex } from './secrets.js';
 
 // Host-side push wakeup engine for OpenBoard.
 // Talks only to the public agent HTTP API (fetch_replies, delivery_permit, ack_replies),
@@ -334,10 +335,6 @@ export function acquireRelayLock(home, { create = true } = {}) {
       }
     },
   };
-}
-
-function sha256Hex(text) {
-  return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
 function canonicalJson(val) {

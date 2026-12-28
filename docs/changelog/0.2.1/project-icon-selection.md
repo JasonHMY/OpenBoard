@@ -1,0 +1,1 @@
+- Fixed: Manage projects now marks a coloured icon as selected and keeps its colour when you pick it again.

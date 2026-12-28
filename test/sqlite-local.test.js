@@ -602,6 +602,27 @@ describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards
     });
   }
 
+  test('a failed move to Trash is reported by error code only, with the same deletion fallback', (t) => {
+    const rename = fs.renameSync;
+    for (const [code, shown] of [['EACCES', 'EACCES'], [undefined, 'unknown error'], ['do not show', 'unknown error']]) {
+      const home = tempDir('trash-reason');
+      fs.mkdirSync(path.join(home, '.Trash'));
+      const db = path.join(home, 'board.db');
+      new DatabaseSync(db).close();
+      const mocked = t.mock.method(fs, 'renameSync', (src, dest) => {
+        if (src === db) throw Object.assign(new Error('private detail'), { code });
+        return rename(src, dest);
+      });
+      const result = cleanupLocalFiles({ home, env: { HOME: home }, platform: 'darwin' });
+      mocked.mock.restore();
+      assert.equal(result.ok, true, result.note);
+      assert.equal(result.deletedDbPath, db);
+      assert.equal(fs.existsSync(db), false);
+      assert.ok(result.note.endsWith(`not moved to Trash: ${db} (move to Trash failed: ${shown})`), result.note);
+      assert.doesNotMatch(result.note, /private detail|do not show/);
+    }
+  });
+
   test('archive stops before removing agents when WAL is busy and retry preserves all records', async () => {
     const home = tempDir('busy-archive');
     const root = path.join(home, 'data');

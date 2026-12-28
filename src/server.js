@@ -10,8 +10,8 @@ import {
   AgentError, agentForToken, checkPermissions, createAgent, getAgent, leaveAgent, listAgents, releaseAgent, revokeAgent,
   revokeAndReleaseAgent, setManifest, touchAgent, updateAgentRoute,
 } from './agents.js';
-import { loadConfig } from './config.js';
-import { audit, createPool, getBoardInstanceId, isSqlite, migrate, tx } from './db.js';
+import { loadConfig, parseEnvText } from './config.js';
+import { audit, createPool, getBoardInstanceId, migrate, tsParam, tx } from './db.js';
 import { HttpError, SECURITY_HEADERS, bearer, clientIp, readJson, send as sendHttp } from './http.js';
 import { formatWireId, formatWireIdStr, parsePgBigInt } from './ids.js';
 import { acquireLocalServerLock } from './local-lock.js';
@@ -55,6 +55,16 @@ const cardReplySql = (only = '') => `select q.card_id, q.id as question_id, q.ag
     and q.kind = 'question' and q.source = 'card_you' and q.card_id is not null
     and q.withdrawn_at is null ${only}
   order by r.id desc`;
+
+const OPEN_QUESTIONS_SQL = `select q.id, q.source, q.card_id, q.agent_id, a.label as agent_label, p.name as project,
+  q.card_key as key, q.body, q.suggest, q.options, q.created_at, c.id as linked_id, c.version as card_version,
+  cast(last_reply.id as text) as last_undo
+  from messages q join agents a on a.id = q.agent_id join projects p on p.id = q.project_id
+  left join cards c on c.project_id = q.project_id and c.key = q.card_key
+  left join (select question_id, max(id) as id from messages
+             where kind = 'reply' and cancelled_at is not null group by question_id) last_reply
+    on last_reply.question_id = q.id
+  where q.kind = 'question' and q.answered_at is null and q.withdrawn_at is null order by q.id`;
 
 // Adds what a card shows beyond its own row: a holder gone quiet, and what became of the owner's reply.
 // Each row is STATE_CARD_COLS plus _card_id.
@@ -654,6 +664,18 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     return { items: todos, next };
   }
 
+  // Rows of OPEN_QUESTIONS_SQL. `shown` holds the card versions a caller displays beside them, by card id.
+  function openQuestions(rows, shown = new Map()) {
+    return rows.map(({ linked_id, card_version, last_undo, ...q }) => ({
+      ...q,
+      id: formatWireId(q.id),
+      id_str: formatWireIdStr(q.id),
+      question_version: questionVersion(q.source, shown.get(String(linked_id)) ?? card_version, last_undo),
+      card_id: q.card_id === null ? null : formatWireId(q.card_id),
+      card_id_str: formatWireIdStr(q.card_id),
+    }));
+  }
+
   async function ownerState(url) {
     const rawAfter = url?.searchParams?.get('tasks_after');
     const tasksAfter = rawAfter === null || rawAfter === undefined || rawAfter === ''
@@ -671,15 +693,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       pool.query(`select c.id as _card_id, ${STATE_CARD_COLS}
                   from cards c join projects p on p.id = c.project_id
                   order by c.updated_at desc, c.id desc limit ${STATE_CARDS}`),
-      pool.query(`select q.id, q.source, q.card_id, q.agent_id, a.label as agent_label, p.name as project, q.card_key as key,
-                         q.body, q.suggest, q.options, q.created_at, c.id as linked_id, c.version as card_version,
-                         cast(last_reply.id as text) as last_undo
-                  from messages q join agents a on a.id = q.agent_id join projects p on p.id = q.project_id
-                  left join cards c on c.project_id = q.project_id and c.key = q.card_key
-                  left join (select question_id, max(id) as id from messages
-                             where kind = 'reply' and cancelled_at is not null group by question_id) last_reply
-                    on last_reply.question_id = q.id
-                  where q.kind = 'question' and q.answered_at is null and q.withdrawn_at is null order by q.id`),
+      pool.query(OPEN_QUESTIONS_SQL),
       pool.query(`select q.id, q.source, q.card_id, q.agent_id, a.label as agent_label, a.revoked_at as agent_revoked_at, p.name as project,
                          q.card_key as key, q.body, q.created_at, q.answered_at, q.withdrawn_at, q.superseded_by,
                          r.id as reply_id, r.body as reply, r.reply_kind, r.fetched_at, r.acked_at, r.receipt, r.refusal,
@@ -749,14 +763,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       projects: projects.rows,
       cards: mappedCards,
       has_older_cards: cards.rows.length === STATE_CARDS,
-      questions: questions.rows.map(({ linked_id, card_version, last_undo, ...q }) => ({
-        ...q,
-        id: formatWireId(q.id),
-        id_str: formatWireIdStr(q.id),
-        question_version: questionVersion(q.source, versions.get(String(linked_id)) ?? card_version, last_undo),
-        card_id: q.card_id === null ? null : formatWireId(q.card_id),
-        card_id_str: formatWireIdStr(q.card_id),
-      })),
+      questions: openQuestions(questions.rows, versions),
       answered: answered.rows.map((q) => ({
         ...q,
         id: formatWireId(q.id),
@@ -802,10 +809,6 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       listAgents(pool),
     ]);
     return { cards: withCardStatus(cards.rows, agents, replies.rows) };
-  }
-
-  function tsParam(c, index) {
-    return isSqlite(c) ? `$${index}` : `cast($${index} as timestamptz)`;
   }
 
   async function lockMessagesAsc(c, ids) {
@@ -1538,7 +1541,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
   async function ownerTaskRetry(body) {
     const taskId = parsePgBigInt(body?.task_id);
     if (!taskId) throw new HttpError(400, { error: 'invalid_input', message: 'task_id is required' });
-    const explicitAgent = body?.agent_id !== undefined && body.agent_id !== null ? String(body.agent_id) : null;
+    const explicitAgent = body?.agent_id !== undefined && body.agent_id !== null && body.agent_id !== '' ? String(body.agent_id) : null;
     const forceClaimed = body?.force_claimed === true;
 
     const pre = await pool.query("select agent_id from messages where id = cast($1 as bigint) and kind = 'task'", [taskId]);
@@ -1868,10 +1871,8 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       }
       case 'GET audit':
         return send(res, 200, await auditPage(url));
-      case 'GET questions': {
-        const state = await ownerState();
-        return send(res, 200, { questions: state.questions });
-      }
+      case 'GET questions':
+        return send(res, 200, { questions: openQuestions((await pool.query(OPEN_QUESTIONS_SQL)).rows) });
       case 'POST reply':
         return send(res, 200, await ownerReply(await readJson(req), { admin: true }));
       default:
@@ -1947,12 +1948,7 @@ function isDbDown(err) {
 function readLocalEnvFile(filePath) {
   const st = fs.lstatSync(filePath);
   if (st.isSymbolicLink() || !st.isFile()) throw new Error(`BOARD_LOCAL_ENV must be a regular file: ${filePath}`);
-  const out = {};
-  for (const line of fs.readFileSync(filePath, 'utf8').split('\n')) {
-    const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
-    if (m) out[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2');
-  }
-  return out;
+  return parseEnvText(fs.readFileSync(filePath, 'utf8'));
 }
 
 async function main() {

@@ -171,7 +171,7 @@ docker compose up -d --build --wait --wait-timeout 600                          
 }
 ```
 
-首次安装完成后再保存设置。用 `node src/settings.js /path/to/custom/settings.json` 检查写法。名称、颜色和分组约 10 秒内生效，语言、主题模式和标签页图标需要刷新页面。要让新助手只读一个项目，可运行 `./bin/board --workspace "$HOME/OpenBoard-local" agent add night-review --preset reviewer --projects general --actions list_cards,read_card`。
+首次安装完成后再保存设置。用 `node src/settings.js /path/to/custom/settings.json` 检查写法。名称、颜色和分组约 10 秒内生效，语言、主题模式和标签页图标需要刷新页面。未在页面手动切换语言且未在 `custom/settings.json` 设置 `language` 时，界面按浏览器首选语言显示（`zh` 开头用中文，其余用英文）。要让新助手只读一个项目，可运行 `./bin/board --workspace "$HOME/OpenBoard-local" agent add night-review --preset reviewer --projects general --actions list_cards,read_card`。
 
 ## 升级与回退
 
@@ -319,7 +319,7 @@ T3 Code 用 `--preset t3` 写入 `./AGENTS.md`，OpenBot 用 `--preset openbot` 
 |---|---|---|
 | `BOARD_PORT` | `8080` | 手动本地或 Docker 模式绑定 `127.0.0.1` 的端口（`--workspace ... first-run` 会自动分配空闲端口） |
 | `BOARD_PUBLIC_URL` | `http://127.0.0.1:<port>` | 登录链接与 Agent 接入说明中使用的实际访问地址 |
-| `BOARD_TZ` | `UTC` | 页面时间展示时区（IANA 名称） |
+| `BOARD_TZ` | 本机新装用电脑时区，Docker 和直接运行的服务器用 `UTC` | 填 IANA 时区名称。首次运行 `board up` 时，`--tz` 优先。旧版保存的时区（含 `UTC`）会保留。在 [custom/settings.json](docs/customization.md) 里设置 `timezone` 即可覆盖，无需重装。 |
 | `BOARD_CUSTOM_DIR` | `<data>/custom` | 存放 `settings.json` 的自定义目录绝对路径 |
 | `BOARD_ADMIN_KEY` | 随机生成 | 供 CLI 使用的管理员密钥 |
 | `POSTGRES_PASSWORD` | 随机生成 | PostgreSQL 数据库密码 |

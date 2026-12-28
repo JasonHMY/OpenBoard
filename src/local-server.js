@@ -4,12 +4,14 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { hostTimeZone, isTimeZone, parseEnvText } from './config.js';
 import { audit, migrate, tx } from './db.js';
 import { checkpointSqliteDbForArchive, createSqlitePool, openSqliteDbForHealthCheck, parseSqliteUrl } from './db-sqlite.js';
 import { agentsDir, isPidAlive } from './install.js';
 import { probeLocalServerLock } from './local-lock.js';
 import { sameBoard } from './relay.js';
 import { newAdminKey } from './secrets.js';
+import { serviceDefinition, startService, stopService } from './service-units.js';
 
 export const SERVER_LAUNCHD_PLIST_NAME = 'io.openboard.server.plist';
 export const SERVER_SYSTEMD_UNIT_NAME = 'openboard-server.service';
@@ -23,11 +25,8 @@ export const serverLogPath = (home) => path.join(home, 'server.log');
 export const serverServicePath = (home) => path.join(home, 'server-service.json');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-export function systemdQuote(s) {
-  const escaped = String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '');
-  return `"${escaped}"`;
-}
+// The character check keeps a value from adding lines to local.env.
+const isSavableTimeZone = (tz) => /^[A-Za-z0-9_+/-]+$/.test(tz) && isTimeZone(tz);
 
 const LOCAL_OVERRIDE_ENV_KEYS = [
   'DATABASE_URL',
@@ -44,9 +43,6 @@ const LOCAL_OVERRIDE_ENV_KEYS = [
   'BOARD_LOG_REQUESTS',
   'BOARD_SQLITE_SYNC',
 ];
-function xmlEsc(s) {
-  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
 
 export function isNpxRoot(root) {
   const s = String(root || '');
@@ -73,12 +69,7 @@ export function parseEnvFile(filePath) {
     if (e.code === 'ENOENT') return null;
     throw e;
   }
-  const env = {};
-  for (const line of text.split('\n')) {
-    const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
-    if (m) env[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2');
-  }
-  return env;
+  return parseEnvText(text);
 }
 
 export function readLocalEnv(home) {
@@ -219,7 +210,7 @@ function formatLocalEnv(cfg) {
     `BOARD_ADMIN_KEY=${cfg.BOARD_ADMIN_KEY}`,
     `BOARD_PORT=${cfg.BOARD_PORT}`,
     `BOARD_PUBLIC_URL=${cfg.BOARD_PUBLIC_URL}`,
-    `BOARD_TZ=${cfg.BOARD_TZ}`,
+    `BOARD_TZ=${cfg.BOARD_TZ || ''}`,
   ];
   for (const [k, v] of Object.entries(cfg)) {
     if (known.has(k) || v === undefined || v === null) continue;
@@ -404,8 +395,8 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
   if (!Number.isInteger(effPort) || effPort < 1024 || effPort > 65535) {
     throw new Error('--port must be a number from 1024 to 65535');
   }
-  const effTz = tzProvided ? String(tz) : 'UTC';
-  if (!/^[A-Za-z0-9_+/-]+$/.test(effTz)) {
+  const effTz = tzProvided ? String(tz) : null;
+  if (tzProvided && !isSavableTimeZone(effTz)) {
     throw new Error('--tz must be an IANA time zone such as UTC or Europe/Berlin');
   }
   const effUrl = (urlProvided ? String(publicUrl) : `http://127.0.0.1:${effPort}`).replace(/\/+$/, '');
@@ -417,7 +408,8 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
   if (cfg) {
     const existingPort = Number(cfg.BOARD_PORT || 8080);
     const existingUrl = String(cfg.BOARD_PUBLIC_URL || `http://127.0.0.1:${existingPort}`).replace(/\/+$/, '');
-    const existingTz = String(cfg.BOARD_TZ || 'UTC');
+    // A missing value stays missing: the server then follows this computer.
+    const existingTz = String(cfg.BOARD_TZ || '');
     const desiredPort = portProvided ? effPort : existingPort;
     const desiredUrl = urlProvided
       ? effUrl
@@ -449,6 +441,10 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
       overwriteLocalEnvAtomic(home, cfg);
     }
   } else {
+    const freshTz = effTz ?? (env.BOARD_TZ?.trim() || hostTimeZone());
+    if (!isSavableTimeZone(freshTz)) {
+      throw new Error('BOARD_TZ must be an IANA time zone such as UTC or Europe/Berlin');
+    }
     if (await isPortBusy(effPort)) {
       throw new Error(`port ${effPort} on 127.0.0.1 is in use. Pick a free one: ./bin/board up --port 18080`);
     }
@@ -457,7 +453,7 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
       BOARD_ADMIN_KEY: newAdminKey(),
       BOARD_PORT: String(effPort),
       BOARD_PUBLIC_URL: effUrl,
-      BOARD_TZ: effTz,
+      BOARD_TZ: freshTz,
     };
     const res = createLocalEnvAtomic(home, freshCfg);
     cfg = res.env;
@@ -589,21 +585,9 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
 
 export async function stopLocalServer({ home, env = process.env, force = false, timeoutMs = 5000 } = {}) {
   const svc = readServerService(home);
-  if (svc?.service_type === 'launchd' && svc.service_path && svc.loaded) {
-    const uid = typeof process.getuid === 'function' ? process.getuid() : '';
-    const r = spawnSync('launchctl', ['bootout', `gui/${uid}`, svc.service_path], { encoding: 'utf8', env });
-    if (r.error) return { ok: false, note: `launchctl bootout failed: ${r.error.message}` };
-    if (typeof r.status === 'number' && r.status !== 0 && r.status !== 3 && r.status !== 113) {
-      return { ok: false, note: `launchctl bootout failed (exit ${r.status}): ${(r.stderr || r.stdout || '').trim()}` };
-    }
-    saveServerService(home, { ...svc, loaded: false });
-  } else if (svc?.service_type === 'systemd' && svc.service_path && svc.loaded) {
-    const unit = path.basename(svc.service_path);
-    const r = spawnSync('systemctl', ['--user', 'disable', '--now', unit], { encoding: 'utf8', env });
-    if (r.error) return { ok: false, note: `systemctl stop failed: ${r.error.message}` };
-    if (typeof r.status === 'number' && r.status !== 0 && r.status !== 5) {
-      return { ok: false, note: `systemctl disable --now failed (exit ${r.status}): ${(r.stderr || r.stdout || '').trim()}` };
-    }
+  if ((svc?.service_type === 'launchd' || svc?.service_type === 'systemd') && svc.service_path && svc.loaded) {
+    const failed = stopService(svc.service_type, svc.service_path, env);
+    if (failed) return { ok: false, note: failed };
     saveServerService(home, { ...svc, loaded: false });
   }
 
@@ -692,63 +676,24 @@ export async function localServiceInstall({ root, home, env = process.env, type 
   }
   if (noLoad && previous?.loaded) throw new Error('Cannot replace a loaded service with --no-load.');
 
-  let definition;
-  if (launchd) {
-    definition = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>io.openboard.server</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>${xmlEsc(process.execPath)}</string>
-    <string>${xmlEsc(serverScript)}</string>
-  </array>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>BOARD_ROOT</key><string>${xmlEsc(root)}</string>
-    <key>BOARD_HOME</key><string>${xmlEsc(home)}</string>
-    <key>BOARD_LOCAL_ENV</key><string>${xmlEsc(localEnvPath(home))}</string>
-    <key>BOARD_LOCAL_LOCK</key><string>${xmlEsc(localLockPath(home))}</string>
-    <key>BOARD_LOCAL_PID</key><string>${xmlEsc(serverPidPath(home))}</string>
-  </dict>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>${xmlEsc(logFile)}</string>
-  <key>StandardErrorPath</key><string>${xmlEsc(logFile)}</string>
-</dict>
-</plist>
-`;
-  } else {
-    definition = `[Unit]
-Description=OpenBoard local server
-After=network.target
-
-[Service]
-Type=simple
-Environment=${systemdQuote(`BOARD_ROOT=${root}`)}
-Environment=${systemdQuote(`BOARD_HOME=${home}`)}
-Environment=${systemdQuote(`BOARD_LOCAL_ENV=${localEnvPath(home)}`)}
-Environment=${systemdQuote(`BOARD_LOCAL_LOCK=${localLockPath(home)}`)}
-Environment=${systemdQuote(`BOARD_LOCAL_PID=${serverPidPath(home)}`)}
-ExecStart=${systemdQuote(process.execPath)} ${systemdQuote(serverScript)}
-Restart=on-failure
-RestartSec=3
-
-[Install]
-WantedBy=default.target
-`;
-  }
+  const definition = serviceDefinition(svcType, {
+    label: 'io.openboard.server',
+    description: 'OpenBoard local server',
+    program: [process.execPath, serverScript],
+    env: [
+      ['BOARD_ROOT', root],
+      ['BOARD_HOME', home],
+      ['BOARD_LOCAL_ENV', localEnvPath(home)],
+      ['BOARD_LOCAL_LOCK', localLockPath(home)],
+      ['BOARD_LOCAL_PID', serverPidPath(home)],
+    ],
+    logFile,
+  });
 
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (!noLoad) {
     const stopped = await stopLocalServer({ home, env });
     if (!stopped.ok) throw new Error(`Cannot install the service until the current server stops: ${stopped.note}`);
-  }
-
-  function run(command, args, action) {
-    const r = spawnSync(command, args, { encoding: 'utf8', env });
-    if (r.status !== 0) throw new Error(`${command} ${action} failed: ${r.error?.message || (r.stderr || r.stdout || '').trim() || r.signal || r.status}`);
   }
 
   // Keep the last definition until the service manager accepts its replacement.
@@ -758,12 +703,7 @@ WantedBy=default.target
   try {
     fs.writeFileSync(servicePath, definition, { mode: 0o600, flag: 'wx' });
     written = true;
-    if (!noLoad && launchd) {
-      run('launchctl', ['bootstrap', `gui/${process.getuid()}`, servicePath], 'bootstrap');
-    } else if (!noLoad) {
-      run('systemctl', ['--user', 'daemon-reload'], 'daemon-reload');
-      run('systemctl', ['--user', 'enable', '--now', SERVER_SYSTEMD_UNIT_NAME], 'enable');
-    }
+    if (!noLoad) startService(svcType, servicePath, env);
   } catch (error) {
     if (existing) fs.renameSync(backup, servicePath);
     else if (written) fs.unlinkSync(servicePath);
@@ -1026,11 +966,16 @@ export function cleanupLocalFiles({ home, env = process.env, platform = process.
   }
 
   let trashedTo = null;
+  let trashFailure = '';
   let deletedDbPath = null;
   if (exists) {
     try {
       trashedTo = moveDbToTrash(dbPath, { env, platform });
-    } catch { /* A failed move has the same permanent deletion fallback as unavailable Trash. */ }
+    } catch (e) {
+      // A failed move has the same permanent deletion fallback as unavailable Trash.
+      // Show the error code only: messages can carry paths and other details.
+      trashFailure = /^[A-Z][A-Z0-9_]*$/.test(e?.code) ? e.code : 'unknown error';
+    }
     if (!trashedTo) {
       fs.unlinkSync(dbPath);
       deletedDbPath = dbPath;
@@ -1051,7 +996,10 @@ export function cleanupLocalFiles({ home, env = process.env, platform = process.
   ];
   const notes = [];
   if (trashedTo) notes.push(`moved database to Trash: ${trashedTo}`);
-  if (deletedDbPath) notes.push(`permanently deleted database, not moved to Trash: ${deletedDbPath}`);
+  if (deletedDbPath) {
+    const why = trashFailure ? ` (move to Trash failed: ${trashFailure})` : '';
+    notes.push(`permanently deleted database, not moved to Trash: ${deletedDbPath}${why}`);
+  }
   let ok = true;
   for (const f of files) {
     // Keep the installation marker (last) so uninstall --local can resume after a partial cleanup.

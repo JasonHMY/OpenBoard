@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { accessOf, allows, effectivePermissions, switchOf } from './access.js';
-import { audit, isSqlite, tx } from './db.js';
+import { audit, isSqlite, tsParam, tx } from './db.js';
 import { formatWireId, formatWireIdStr, parsePgBigInt } from './ids.js';
 import { containsBoardSecret } from './secrets.js';
 import {
@@ -319,10 +319,6 @@ async function listProjects({ pool, agent }) {
     projects: rows.filter((p) => allows(agent.permissions?.projects, p.name)).map(({ name, created_at }) => ({ name, created_at })),
     snapshot_at: rows[0]?.snapshot_at ?? new Date(),
   };
-}
-
-function tsParam(db, index) {
-  return isSqlite(db) ? `$${index}` : `cast($${index} as timestamptz)`;
 }
 
 function heldCardsSql(db, nowIdx) {
