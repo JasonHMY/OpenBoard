@@ -6,7 +6,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { allows } from './access.js';
-import { PRESETS, ownPreset } from './agent-presets.js';
+import { PRESETS, ownPreset, presetOnlyFile } from './agent-presets.js';
 import { parsePgBigInt } from './ids.js';
 import { containsBoardSecret } from './secrets.js';
 import {
@@ -34,6 +34,9 @@ import { batches, collectSpeed } from './speed-collect.js';
 // everything else to this file (on the host, or inside the app image).
 const AGENT_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const TARGET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+// The environment as the running board sees it: what local.env says wins over this shell.
+const boardEnv = (s) => ({ ...s.env, BOARD_HOME: s.home, ...(s.mode === 'local-sqlite' ? readLocalEnv(s.home) : null) });
+
 // What an own preset adds to the instruction file. A symbol, so no command line flag can set it.
 const INSTRUCTIONS = Symbol('instructions');
 
@@ -45,9 +48,7 @@ function applyPreset(flags, s = null) {
   if (!p && !s) throw new CliError(2, `--preset must be one of: ${Object.keys(PRESETS).join(', ')}`);
   if (!p) {
     try {
-      // As the running board sees it: what local.env says wins over this shell.
-      const local = s.mode === 'local-sqlite' ? readLocalEnv(s.home) : null;
-      p = ownPreset({ ...s.env, BOARD_HOME: s.home, ...local }, name, s.adminKey);
+      p = ownPreset(boardEnv(s), name, s.adminKey);
     } catch (e) {
       throw new CliError(2, e.message);
     }
@@ -769,8 +770,10 @@ async function doctor(s, id, flags = {}, removedManifest = null) {
     if (isKnownRelayServicePath(service.service_path)) foreign.add(service.service_path);
   }
   const homeHits = scanForId([s.home], id, { isHistory: localHistoryMatcher(s) });
+  const ownSettings = presetOnlyFile(boardEnv(s), id, s.adminKey);
   for (const h of [...homeHits, ...scanForId([...files], id, { filesOnly: true })]) {
     if (foreign.has(h.path) && h.why !== 'installation marker') continue;
+    if (h.path === ownSettings && h.why === 'name match only') continue;
     hits.push(`file: ${h.path}${h.line ? `:${h.line}` : ''} (${h.why})`);
   }
   // A copy of the token in a file that does not name the agent (for example an MCP client config).

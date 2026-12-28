@@ -1,8 +1,10 @@
 // Agent presets for `board agent add` and `board join`: the built-in ones, and the owner's own under "presets" in
 // custom/settings.json. A preset only supplies defaults for the agent being added. It can never grant projects or
 // actions, choose where a file is written, or run anything; a preset with any other field is refused as a whole.
+import fs from 'node:fs';
 import path from 'node:path';
 import { KIND } from './agents.js';
+import { idPattern } from './install.js';
 import { SETTINGS_FILE, customDir, readSettingsJson, textLine } from './settings.js';
 
 export const PRESETS = Object.freeze({
@@ -90,4 +92,18 @@ export function ownPreset(env, name, adminKey = null) {
   const { preset, problems } = parsePreset(name, presets[name]);
   if (!preset) throw new Error(`${problems.map((p) => `${p.path} ${p.why}`).join('; ')} (${file})`);
   return preset;
+}
+
+// The owner's settings file, when all it says about `id` is inside a usable preset of that name, else null. That is a
+// setting the owner keeps, not something an install left behind. Any doubt gives null, so the file is reported.
+export function presetOnlyFile(env, id, adminKey = null) {
+  try {
+    const file = path.join(customDir(env), SETTINGS_FILE);
+    const presets = readSettingsJson(file, { adminKey }).raw?.presets;
+    if (!isObject(presets) || !Object.hasOwn(presets, id) || !parsePreset(id, presets[id]).preset) return null;
+    const mentions = (text) => text.match(new RegExp(idPattern(id), 'g'))?.length ?? 0;
+    return mentions(fs.readFileSync(file, 'utf8')) <= mentions(JSON.stringify({ [id]: presets[id] })) ? file : null;
+  } catch {
+    return null;
+  }
 }

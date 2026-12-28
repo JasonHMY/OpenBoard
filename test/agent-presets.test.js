@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { defaultEntryPath, manifestPath } from '../src/install.js';
+import { defaultEntryPath, manifestPath, tokenPath } from '../src/install.js';
 import { REPO, run, startBoard, tempDir } from './helpers.js';
 
 const CLI = path.join(REPO, 'src', 'cli.js');
@@ -194,4 +194,75 @@ test('node src/settings.js checks presets too, and the documented example is acc
   const good = await check(example);
   assert.equal(good.code, 0, good.all);
   assert.match(good.out, /^ok: /);
+});
+
+test('an agent named like its preset is removed cleanly, and the preset stays', async (t) => {
+  const settings = { presets: { reviewer: { kind: 'reviewer', instructions: ['You are the reviewer.'] } } };
+  const m = await machine(t, settings);
+  const file = path.join(m.data, 'custom', 'settings.json');
+  const before = fs.readFileSync(file, 'utf8');
+  // With a push channel the agent also has a binding in the shared relay, which removal takes out again.
+  fs.mkdirSync(m.data, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(m.data, 'relay-service.json'), JSON.stringify({ board_url: m.board.base, bound_agents: [] }), { mode: 0o600 });
+  const added = await m.cli('agent', 'add', 'reviewer', '--preset', 'reviewer', '--channel', 'push-webhook', '--route', '{"target":"hook"}');
+  assert.equal(added.code, 0, added.all);
+
+  const removed = await m.cli('agent', 'remove', 'reviewer');
+  assert.equal(removed.code, 0, removed.all);
+  assert.match(removed.out, /doctor reviewer: 0 hits/);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  assert.equal((await m.cli('doctor', 'reviewer')).code, 0);
+});
+
+test('a preset of the same name hides nothing else', async (t) => {
+  const preset = { label: 'Night Reviewer' };
+  const m = await machine(t, { presets: { reviewer: preset } });
+  const file = path.join(m.data, 'custom', 'settings.json');
+  const added = await m.cli('agent', 'add', 'reviewer', '--preset', 'reviewer');
+  assert.equal(added.code, 0, added.all);
+  const token = fs.readFileSync(tokenPath(m.data, 'reviewer'), 'utf8').trim();
+  assert.equal((await m.cli('agent', 'remove', 'reviewer')).code, 0);
+
+  const found = async (why) => {
+    const r = await m.cli('doctor', 'reviewer');
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, why);
+    assert.doesNotMatch(r.all, /wba_/);
+  };
+  const inSettings = /HIT file: .*custom\/settings\.json/;
+  for (const value of [
+    // The name said anywhere else in the file.
+    { name: 'reviewer', presets: { reviewer: preset } },
+    { presets: { reviewer: preset, other: { instructions: ['Hand over to reviewer.'] } } },
+    // No usable preset of that name.
+    { presets: { reviewer: { projects: '*' } } },
+    { presets: { other: { kind: 'reviewer' } } },
+    '{"presets": {"reviewer"',
+    // An installation marker inside the preset itself.
+    { presets: { reviewer: { instructions: ['# wb-hook:reviewer begin'] } } },
+  ]) {
+    m.save(value);
+    await found(inSettings);
+  }
+  m.save({ presets: { reviewer: { instructions: [token] } } });
+  await found(/custom\/settings\.json \(holds this agent's token\)/);
+  m.save({ presets: { reviewer: preset } });
+  assert.equal((await m.cli('doctor', 'reviewer')).code, 0);
+
+  // The same words in any other file still count, a second settings.json and a service file included.
+  for (const [name, text] of [
+    ['relay-service.json', JSON.stringify({ board_url: m.board.base, bound_agents: ['reviewer'] })],
+    ['relay-targets.json', JSON.stringify({ targets: { hook: { allowed_agent_ids: ['reviewer'] } } })],
+    ['old/settings.json', JSON.stringify({ presets: { reviewer: preset } })],
+    ['notes.md', '<!-- wb-agent:reviewer begin -->'],
+    ['token-copy', token],
+  ]) {
+    const other = path.join(m.data, name);
+    fs.mkdirSync(path.dirname(other), { recursive: true });
+    fs.writeFileSync(other, text, { mode: 0o600 });
+    await found(new RegExp(`HIT file: \\S*${name}`));
+    fs.unlinkSync(other);
+  }
+  assert.equal((await m.cli('doctor', 'reviewer')).code, 0);
+  assert.ok(fs.existsSync(file));
 });
