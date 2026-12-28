@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { probeRelayLock } from '../src/install.js';
 import { createRichBodyRenderer } from '../public/wb-body.js';
-import { systemdQuote } from '../src/local-server.js';
+import { systemdQuote } from '../src/service-units.js';
 import { acquireRelayLock, relayLockPath } from '../src/relay.js';
 import { REPO, freePort, run, startBoard, tempDir } from './helpers.js';
 

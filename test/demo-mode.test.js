@@ -127,6 +127,18 @@ describe('Login-free interactive Demo mode (/demo)', () => {
     assert.equal(page2.data.has_more_open_tasks, false);
     assert.equal(page2.data.open_tasks[0].id_str, t2.data.task_id_str);
 
+    // An empty agent_id means the same as none: the original recipient keeps the task.
+    const emptyFirst = await store.handle('/owner/task', { project: 'web-app', agent_id: 'codex-worker', text: 'Empty recipient' });
+    const emptyRetry = await store.handle('/owner/task/retry', { task_id: emptyFirst.data.task_id_str, agent_id: '' });
+    assert.equal(emptyRetry.status, 200);
+    const emptyState = await store.handle('/owner/state');
+    assert.equal(emptyState.data.open_tasks.find((x) => x.id_str === emptyRetry.data.task_id_str).agent_id, 'codex-worker');
+    assert.deepEqual(
+      await store.handle('/owner/task/retry', { task_id: emptyFirst.data.task_id_str, agent_id: '' }),
+      await store.handle('/owner/task/retry', { task_id: emptyFirst.data.task_id_str }),
+    );
+    assert.equal((await store.handle('/owner/task/withdraw', { task_id: emptyRetry.data.task_id_str })).status, 200);
+
     // Retry rejects revoked/unauthorized/unknown recipients without mutating original task.
     assert.equal((await store.handle('/owner/task/retry', { task_id: t1.data.task_id_str, agent_id: 'legacy-bot' })).status, 409);
     assert.equal((await store.handle('/owner/task/retry', { task_id: t1.data.task_id_str, agent_id: 'cursor-ops' })).status, 403);

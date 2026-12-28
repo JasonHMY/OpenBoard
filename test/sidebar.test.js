@@ -211,6 +211,55 @@ describe('Sidebar project list and project icons', () => {
     assert.deepEqual(errors, []);
   });
 
+  test('icon picker marks a coloured icon as picked, and saving the row keeps the stored icon', { skip: !chrome ? 'Chrome not found' : false }, async (t) => {
+    const board = await startBoard();
+    t.after(() => board.close());
+    const owner = await board.owner();
+    const picture = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const stored = [['tinted', 'rocket:blue'], ['plain', 'map'], ['other', 'anchor:red'], ['custom', picture], ['bare', null]];
+    for (const [name] of stored) await owner('POST', '/owner/projects', { action: 'add', name });
+    // The signed-in page shows its sections once the board holds something.
+    const token = await board.addAgent('bot');
+    await board.act(token, 'write_card', { project: 'bare', key: 'work', base: null, title: 'Work', state: 'doing' });
+    await board.admin('POST', '/admin/projects/icons', { icons: stored.filter(([, icon]) => icon).map(([name, icon]) => ({ name, icon })) });
+    const projects = async () => (await owner('GET', '/owner/state')).data.projects;
+    const icons = async () => Object.fromEntries((await projects()).map((p) => [p.name, p.icon]));
+
+    const { evalJs, until, clean } = await openBoardPage(t, board);
+    await evalJs(`el('#manage-projects').click()`);
+    const marked = `Object.fromEntries(all('.proj-edit-row').map((row) => [row.querySelector('.proj-slug').textContent,
+      [...row.querySelectorAll('.icon-grid [aria-pressed="true"]')].map((b) => b.dataset.icon)]))`;
+    assert.deepEqual(await evalJs(marked), { tinted: ['rocket'], plain: ['map'], other: [], custom: [], bare: [] });
+
+    // Saving a row without picking an icon leaves colours, pictures and other icons as they were.
+    const row = (name) => `all('.proj-edit-row').find((r) => r.querySelector('.proj-slug').textContent === '${name}')`;
+    const save = async (name) => {
+      await evalJs(`(() => { const r = ${row(name)}; r.querySelector('input[type="text"]').value = '${name} saved'; r.querySelector('.soft-btn').click(); })()`);
+      // The dialog is drawn again from the saved board, with the new name as the field's default.
+      await until(`${row(name)}.querySelector('input[type="text"]').defaultValue === '${name} saved'`);
+    };
+    for (const [name] of stored) await save(name);
+    assert.ok((await projects()).every((p) => p.display_name === `${p.name} saved`));
+    assert.deepEqual(await icons(), Object.fromEntries(stored));
+    assert.equal(await evalJs(`${row('tinted')}.querySelector('.icon-pick .nav-i').dataset.tint`), 'blue');
+
+    // Confirming the already selected icon must not discard its colour.
+    await evalJs(`window.oldRow = ${row('tinted')}; oldRow.querySelector('.icon-pick').click();
+      oldRow.querySelector('[aria-pressed="true"]').click(); oldRow.querySelector('.soft-btn').click()`);
+    await until(`!oldRow.isConnected`);
+    assert.equal((await icons()).tinted, 'rocket:blue');
+
+    // Picking another icon still moves the mark and replaces the stored one.
+    await evalJs(`(() => { const r = ${row('tinted')}; r.querySelector('.icon-pick').click(); r.querySelector('[data-icon="heart"]').click(); })()`);
+    assert.deepEqual((await evalJs(marked)).tinted, ['heart']);
+    await evalJs(`window.oldRow = ${row('tinted')}; oldRow.querySelector('.soft-btn').click()`);
+    await until(`!oldRow.isConnected`);
+    assert.deepEqual((await evalJs(marked)).tinted, ['heart']);
+    assert.equal(await evalJs(`${row('tinted')}.querySelector('.icon-pick .nav-i').hasAttribute('data-tint')`), false);
+    assert.equal((await icons()).tinted, 'heart');
+    await clean();
+  });
+
   test('a keyboard focus in the sidebar is drawn whole and stands out, light and dark, wide and folded', { skip: !chrome ? 'Chrome not found' : false }, async (t) => {
     const board = await startBoard();
     t.after(() => board.close());

@@ -1622,7 +1622,7 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
       const old = openIdx >= 0 ? db.open_tasks[openIdx] : db.recent_tasks.find((tk) => tk.id === taskId);
       if (!old) return { status: 404, data: { error: 'not_found' } };
 
-      const explicitAgent = body?.agent_id !== undefined && body.agent_id !== null ? String(body.agent_id) : null;
+      const explicitAgent = body?.agent_id !== undefined && body.agent_id !== null && body.agent_id !== '' ? String(body.agent_id) : null;
       const targetAgentId = explicitAgent ?? old.agent_id;
       const ag = db.agents.find((a) => a.id === targetAgentId);
       if (!ag) return { status: 404, data: { error: 'no_agent', message: `No agent ${targetAgentId}` } };

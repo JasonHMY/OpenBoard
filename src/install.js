@@ -2,9 +2,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { redact } from './secrets.js';
+import { redact, sha256 as sha } from './secrets.js';
 import { acquireRelayLock, loadRelayState, loadRelayTargets, normalizeBoardUrl, relayLockPath, relayServes, relayStatePath, relayTargetsPath, saveRelayState } from './relay.js';
+import { stopService } from './service-units.js';
 
 // The machine-side half of adding and removing an agent: the local manifest, the entry marker block,
 // the token file, undo in reverse, and the residue scan used by `board doctor <id>`.
@@ -33,8 +33,6 @@ export const SYSTEMD_UNIT_NAME = 'openboard-relay.service';
 export const markerBegin = (id) => `<!-- wb-agent:${id} begin -->`;
 export const markerEnd = (id) => `<!-- wb-agent:${id} end -->`;
 export const machineName = (env = process.env) => env.BOARD_MACHINE || os.hostname();
-
-const sha = (text) => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 
 export function ensureAgentsDir(home) {
   fs.mkdirSync(agentsDir(home), { recursive: true, mode: 0o700 });
@@ -695,11 +693,6 @@ export function applyHookConfigPlan(plan) {
   return plan.meta;
 }
 
-export function insertHookConfigEntry(opts) {
-  const plan = planHookConfigEntry(opts);
-  return applyHookConfigPlan(plan);
-}
-
 function undoHookConfigEntry(entry, id, force) {
   if (typeof entry.path !== 'string' || !path.isAbsolute(entry.path)) {
     return { ok: false, note: 'hook config path is not absolute; not touched' };
@@ -897,25 +890,9 @@ export async function stopSharedRelay(home, { env = process.env, stopTimeoutMs }
     : (Number(env.BOARD_RELAY_STOP_TIMEOUT_MS) >= 50 ? Number(env.BOARD_RELAY_STOP_TIMEOUT_MS) : 5000);
   const svc = readRelayService(home);
 
-  if (svc?.service_type === 'launchd' && svc.service_path && svc.loaded) {
-    const uid = typeof process.getuid === 'function' ? process.getuid() : '';
-    const r = spawnSync('launchctl', ['bootout', `gui/${uid}`, svc.service_path], { encoding: 'utf8', env });
-    if (r.error) {
-      return { ok: false, note: `launchctl bootout failed: ${r.error.message}` };
-    }
-    // Exit 3 / 113 means the service was already unloaded; any other non-zero exit fails closed.
-    if (typeof r.status === 'number' && r.status !== 0 && r.status !== 3 && r.status !== 113) {
-      return { ok: false, note: `launchctl bootout failed (exit ${r.status}): ${(r.stderr || r.stdout || '').trim()}` };
-    }
-  } else if (svc?.service_type === 'systemd' && svc.service_path && svc.loaded) {
-    const unit = path.basename(svc.service_path);
-    const r = spawnSync('systemctl', ['--user', 'disable', '--now', unit], { encoding: 'utf8', env });
-    if (r.error) {
-      return { ok: false, note: `systemctl stop failed: ${r.error.message}` };
-    }
-    if (typeof r.status === 'number' && r.status !== 0 && r.status !== 5) {
-      return { ok: false, note: `systemctl disable --now failed (exit ${r.status}): ${(r.stderr || r.stdout || '').trim()}` };
-    }
+  if ((svc?.service_type === 'launchd' || svc?.service_type === 'systemd') && svc.service_path && svc.loaded) {
+    const failed = stopService(svc.service_type, svc.service_path, env);
+    if (failed) return { ok: false, note: failed };
   }
 
   const pid = readRelayPid(home);

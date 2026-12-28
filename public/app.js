@@ -4479,6 +4479,7 @@ function renderProjectsDialog() {
     inOthersBox.checked = Boolean(p.in_others);
     const hiddenBox = h('input', { type: 'checkbox' });
     hiddenBox.checked = Boolean(p.hidden);
+    const currentIcon = p.icon?.split(':', 1)[0];
     let picked = null;
     const iconBtn = h('button', {
       type: 'button', class: 'nav-act icon-pick', 'aria-label': t('projectIcon'), title: t('projectIcon'), 'aria-expanded': 'false',
@@ -4486,10 +4487,10 @@ function renderProjectsDialog() {
     }, projectIcon(p.icon));
     const iconGrid = h('div', { class: 'icon-grid', role: 'group', 'aria-label': t('projectIcon'), hidden: true },
       ...PROJECT_ICONS.map((name) => h('button', {
-        type: 'button', class: 'nav-act', 'aria-label': name, 'aria-pressed': String(name === p.icon), 'data-icon': name,
+        type: 'button', class: 'nav-act', 'aria-label': name, 'aria-pressed': String(name === currentIcon), 'data-icon': name,
         onclick: () => {
-          picked = name;
-          iconBtn.replaceChildren(projectIcon(name));
+          picked = name === currentIcon ? null : name;
+          iconBtn.replaceChildren(projectIcon(picked ?? p.icon));
           for (const b of iconGrid.children) b.setAttribute('aria-pressed', String(b.dataset.icon === name));
           toggleIcons(false);
           iconBtn.focus();

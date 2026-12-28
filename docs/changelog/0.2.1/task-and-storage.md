@@ -1,0 +1,3 @@
+- Fixed: Retrying a task with an empty `agent_id` now keeps the original recipient, the same as leaving it out.
+- Fixed: The board page and to-do summary now work when Node.js uses a SQLite library older than 3.44.0.
+- Changed: `GET /admin/questions` reads only the open questions instead of building the whole board state.

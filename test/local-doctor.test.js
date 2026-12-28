@@ -145,3 +145,51 @@ test('revocation before release is not a clean removal while tasks still need ha
     task_id: task.data.task_id_str, agent_id: 'agent-next',
   })).status, 200);
 });
+
+// Run src/cli.js directly: these cases are about the HOME the CLI itself sees. The account lookup is
+// always replaced, so no case can read a real home directory.
+function deepFixture() {
+  const { cwd, home, env } = fixture();
+  // Both places a missing or relative HOME could wrongly resolve to.
+  for (const dir of [cwd, path.join(cwd, 'relative')]) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '.claude.json'), 'agent-q');
+  }
+  const doctor = (override, lookup) => {
+    const preload = `import os from 'node:os'; os.homedir = () => { ${lookup} };`;
+    return run(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(preload),
+      path.join(REPO, 'src', 'cli.js'), 'doctor', 'agent-q', '--deep'],
+    { cwd, env: { PATH: env.PATH, BOARD_HOME: home, ...override } });
+  };
+  return { doctor };
+}
+
+const account = () => {
+  const dir = tempDir('doctor-account');
+  fs.writeFileSync(path.join(dir, '.claude.json'), 'agent-q');
+  return dir;
+};
+
+for (const [name, env, lookup] of [
+  ['HOME is empty', { HOME: '' }, "return ''"],
+  ['HOME is empty even when the account lookup would answer', { HOME: '' }, `return ${JSON.stringify(account())}`],
+  ['HOME is relative', { HOME: 'relative' }, "return 'relative'"],
+  ['HOME is unset and the lookup is empty', {}, "return ''"],
+  ['HOME is unset and the lookup is relative', {}, "return 'relative'"],
+  ['HOME is unset and the lookup fails', {}, "throw new Error('no account')"],
+]) {
+  test(`deep check says it is incomplete when ${name}`, async () => {
+    const r = await deepFixture().doctor(env, lookup);
+    assert.doesNotMatch(r.all, /[.]claude[.]json/);
+    assert.match(r.out, /CANNOT CHECK the home directory.*deep check is not complete/);
+    assert.equal(r.code, 2, r.all);
+  });
+}
+
+test('deep check without HOME reads the account home directory, not the current one', async () => {
+  const dir = account();
+  const r = await deepFixture().doctor({}, `return ${JSON.stringify(dir)}`);
+  const hits = r.out.split('\n').filter((line) => line.includes('HIT'));
+  assert.equal(hits.length, 1, r.all);
+  assert.ok(hits[0].includes(path.join(dir, '.claude.json')), r.all);
+});

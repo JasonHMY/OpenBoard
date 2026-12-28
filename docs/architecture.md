@@ -50,6 +50,7 @@ Host-side tools talk only to those public interfaces:
 | `src/todos.js`, `src/model-speed.js`, `src/speed-collect.js` | Owner-decided to-do list and privacy-preserving 30-day model speed reporting (`board speed`). |
 | `src/owner-tokens.js`, `src/secrets.js`, `src/ratelimit.js`, `src/ids.js` | Login links, origin-scoped sessions, `credential_blocked` checks, in-memory rate limits, wire IDs. |
 | `src/local-server.js`, `src/local-lock.js`, `src/relay.js` | Local SQLite server lifecycle, exclusive SQLite `server.lock.db`, and host push relay (`relay.lock`, SSRF guards). |
+| `src/service-units.js` | launchd/systemd definitions and start/stop calls shared by the local server and relay services. |
 | `src/project-icons.js`, `src/t3-icons.js`, `src/lucide-icons.json` | Project icon serving and optional T3 Code icon sync. |
 | `public/index.html`, `public/app.js`, `public/style.css`, `public/i18n.js` | Focus UI, `Cmd+K` quick jump, Preview Drawer, and `en`/`zh` string table. |
 | `public/demo-data.js`, `public/demo-preview.html`, `public/demo-preview.css` | In-memory `/demo` dataset and strict-CSP preview fixture (`connect-src 'none'`). |

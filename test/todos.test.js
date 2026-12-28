@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { createDemoStore } from '../public/demo-data.js';
+import { sha256 } from '../src/secrets.js';
 import { startBoard } from './helpers.js';
 
 const ago = (seconds) => new Date(Date.now() - seconds * 1000).toISOString();
@@ -53,6 +54,32 @@ describe('To-dos: what the owner adds, ticks and sees', () => {
     assert.deepEqual(todos.items.map((i) => i.title), ['Call the venue']);
     assert.deepEqual(todos.counts, {});
     assert.equal(todos.items[0].cid, 'press-1');
+  });
+
+  test('folded versions join rows in numeric id order without SQL that older SQLite lacks', async (t) => {
+    const { b, add, jot, press, card, state } = await setup(t);
+    await card('source');
+    const made = [await add('From a card', { card: 'source' })];
+    for (let i = 2; i <= 11; i += 1) made.push(await jot(`Item ${i}`));
+    assert.deepEqual(made.map((x) => Number(x.id)), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    // Pressed out of order, so only the query can put them right. As text, 10 would sort before 2.
+    for (const i of [10, 2, 1]) await press(made[i - 1], 'done');
+    await press(made[10], 'parked');
+
+    // string_agg and ORDER BY inside an aggregate need SQLite 3.44.
+    const query = b.pool.query.bind(b.pool);
+    const seen = [];
+    b.pool.query = (sql, params) => { seen.push(sql); return query(sql, params); };
+    t.after(() => { b.pool.query = query; });
+    const { todos } = await state();
+    b.pool.query = query;
+    assert.deepEqual(seen.filter((sql) => /\bstring_agg\b/i.test(sql)), []);
+
+    assert.deepEqual(todos.counts, { web: { done: 3, parked: 1, dropped: 0 } });
+    assert.deepEqual(todos.versions, {
+      'web done': sha256('1:2:1,2:2:0,10:2:0[]'),
+      'web parked': sha256('11:2:0[]'),
+    });
   });
 
   test('a tick is kept, counted, and undone; an old revision is refused with the row as it is now', async (t) => {

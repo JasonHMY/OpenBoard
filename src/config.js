@@ -1,6 +1,16 @@
 import { parseSqliteUrl } from './db-sqlite.js';
 import { customDir } from './settings.js';
 
+// Each caller checks its own file and handles missing settings before parsing.
+export function parseEnvText(text) {
+  const env = {};
+  for (const line of text.split('\n')) {
+    const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
+    if (m) env[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2');
+  }
+  return env;
+}
+
 // Server settings come from the environment only (pure: zero filesystem side effects).
 // Defaults are safe for a single machine.
 export function loadConfig(env = process.env) {

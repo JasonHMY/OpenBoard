@@ -94,6 +94,11 @@ export async function migrate(pool) {
   });
 }
 
+// A bound timestamp: SQLite takes the ISO string as it is, PostgreSQL needs the cast.
+export function tsParam(db, index) {
+  return isSqlite(db) ? `$${index}` : `cast($${index} as timestamptz)`;
+}
+
 export async function getBoardInstanceId(pool) {
   const { rows } = await pool.query('select instance_id from board_meta where id = 1');
   return rows[0]?.instance_id ?? null;
