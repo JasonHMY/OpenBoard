@@ -142,11 +142,12 @@ const tKnown = (key) => (key ? (STRINGS[ui.lang]?.[key] ?? STRINGS.en[key] ?? ''
 const $ = (id) => document.getElementById(id);
 // The card first-run makes (src/first-run.js) is stored in English. The page shows its title, and its own question and
 // options, in the page's language only while they are exactly as written. Nothing stored or sent changes.
-const WELCOME = new Map(['welcomeTitle', 'welcomeAsk', 'welcomeTour', 'welcomeCustomize'].map((key) => [STRINGS.en[key], key]));
+const WELCOME = new Map(['welcomeAsk', 'welcomeTour', 'welcomeCustomize'].map((key) => [STRINGS.en[key], key]));
 const welcomeWord = (text) => (WELCOME.has(text) ? t(WELCOME.get(text)) : text);
 const welcomeOptions = (options) => JSON.stringify(options) === JSON.stringify([STRINGS.en.welcomeTour, STRINGS.en.welcomeCustomize]);
 const isWelcomeCard = (c) => c?.project === 'general' && c.key === `welcome-${c.holder}`
   && c.title === STRINGS.en.welcomeTitle && c.ask === STRINGS.en.welcomeAsk && welcomeOptions(c.options);
+const cardTitle = (c) => isWelcomeCard(c) ? t('welcomeTitle') : c.title;
 const isWelcomeQuestion = (q) => q?.source === 'card_you' && q.body === STRINGS.en.welcomeAsk && welcomeOptions(q.options)
   && isWelcomeCard(ui.data?.cards.find((c) => c.project === q.project && c.key === q.key));
 
@@ -558,7 +559,8 @@ function cardId(c) {
 
 // A card that a question or a task is about, by its title. Its key is not words to read: it goes in the tooltip.
 function aboutCard({ project, key }) {
-  return ui.data?.cards.find((c) => c.project === project && c.key === key)?.title || t('anotherCard');
+  const card = ui.data?.cards.find((c) => c.project === project && c.key === key);
+  return card ? cardTitle(card) : t('anotherCard');
 }
 // The cards a text of one project names: "project/key", or a key alone when it has a number in it. Alone it is a card of that
 // same project, never of another one: whoever writes there could give a card this name and put its title in this text. Words
@@ -870,7 +872,7 @@ function labelReplyUndo(entries) {
     if (!q) return '';
     // Independent questions can share a card, and different cards can share a title.
     const title = q.key && aboutCard(q);
-    const repeated = ui.data.cards.some(c => c.project === q.project && c.key !== q.key && c.title === title);
+    const repeated = ui.data.cards.some(c => c.project === q.project && c.key !== q.key && cardTitle(c) === title);
     const question = entries.length === 1 || !title || repeated ? q.body : '';
     return [question, projectLabel(q.project), title].filter(Boolean).join(' / ');
   }).filter(Boolean);
@@ -2945,7 +2947,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
   entry.dotEl.className = `dot ${dotClass}`;
   entry.topEl.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
 
-  entry.titleRowEl.replaceChildren(h('span', { class: 'card-title', text: isWelcomeCard(c) ? welcomeWord(c.title) : c.title }));
+  entry.titleRowEl.replaceChildren(h('span', { class: 'card-title', text: cardTitle(c) }));
 
   const subNodes = [];
   if (c.steps?.length) {
@@ -5094,10 +5096,11 @@ function buildCmdkItems(query) {
   const loaded = new Set(d.cards.map(cardId));
   for (const c of [...d.cards, ...olderCards.filter((older) => !loaded.has(cardId(older)))]) {
     if (!visibleSet.has(c.project)) continue;
-    if (matches(c.title, c.key, c.project, projectLabel(c.project), c.state)) {
+    const title = cardTitle(c);
+    if (matches(title, c.title, c.key, c.project, projectLabel(c.project), c.state)) {
       items.push({
         group: t('cmdkGroupCards'),
-        title: c.title,
+        title,
         sub: `${projectLabel(c.project)} \u00b7 ${t(`state_${c.state}`)}`,
         run: () => goToCard(c),
       });

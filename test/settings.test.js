@@ -383,6 +383,15 @@ describe('settings.json: what the page does', { skip: !findChrome() && 'Chrome n
     assert.equal(await page.evalJs("localStorage.getItem('wb-lang')"), null);
     const zh = STRINGS.zh;
     assert.deepEqual(await page.evalJs(words), ['zh', zh.welcomeTitle, zh.welcomeAsk, zh.welcomeTour, zh.welcomeCustomize]);
+    await page.evalJs(`all('#vlist .nav-row')[1].click()`);
+    const inboxTitle = await page.evalJs(`el('[data-question] .card-title[title="welcome-bot"]').textContent`);
+    await page.evalJs(`el('#cmdk-top').click()`);
+    const search = (query) => page.evalJs(`el('#cmdk-input').value = ${JSON.stringify(query)},
+      el('#cmdk-input').dispatchEvent(new Event('input')), all('.cmdk-item-title').map(x => x.textContent)`);
+    assert.ok(inboxTitle.endsWith(zh.welcomeTitle));
+    assert.deepEqual(await search(zh.welcomeTitle), [zh.welcomeTitle]);
+    assert.ok((await search(welcome.title)).includes(zh.welcomeTitle));
+    await page.evalJs(`el('#cmdk-close').click(); all('#vlist .nav-row')[0].click()`);
     assert.equal(await page.evalJs(`el('[data-card="general/welcome-other"] .card-title').textContent`), welcome.title);
     await open('[data-question]');
     assert.deepEqual(await page.evalJs(`[el('[data-question] .ask-text').textContent,
