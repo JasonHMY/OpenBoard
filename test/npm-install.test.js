@@ -76,6 +76,7 @@ describe('npm packaging (openboard-ai), tarball allowlist, and symlinked bin exe
       '.env',
       'docker-compose.yml',
       'Dockerfile',
+      'docs/README.md',
       'docs/RELEASING.md',
       'CHANGELOG.md',
       'CONTRIBUTING.md',

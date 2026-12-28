@@ -1,0 +1,2 @@
+- Added: Project documentation index (`docs/README.md`), architecture and fork compatibility guide (`docs/architecture.md`), and pragmatic roadmap (`ROADMAP.md`).
+- Changed: Refreshed the four light and dark README showcase PNGs under `docs/assets/` from live `/demo` captures.

@@ -1,0 +1,222 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, test } from 'node:test';
+import { REPO } from './helpers.js';
+
+const read = (rel) => fs.readFileSync(path.join(REPO, rel), 'utf8');
+
+const EXPECTED_EN_FIRST_LINE =
+  '> Use the current OpenBoard checkout or clone https://github.com/JasonHMY/OpenBoard if absent, ' +
+  'then follow AGENT_INSTALL.md to install or resume in a private folder with its own HOME, BOARD_HOME, ' +
+  'port and scratch project instructions, keep my data, leave global settings, existing projects and ' +
+  'startup services alone, open the owner page in my local browser without showing credentials or ' +
+  'answering for me, and post one welcome card and acknowledge only my reply to it.';
+
+const EXPECTED_ZH_FIRST_LINE =
+  '> \u8bf7\u4f18\u5148\u7528\u5f53\u524d\u7684 OpenBoard \u6e90\u7801\uff0c\u6ca1\u6709\u5c31\u4ece ' +
+  'https://github.com/JasonHMY/OpenBoard \u4e0b\u8f7d\uff0c\u6309 AGENT_INSTALL.md \u5728\u72ec\u7acb\u76ee\u5f55' +
+  '\u5b89\u88c5\u6216\u7eed\u7528\uff0c\u9694\u79bb HOME\u3001BOARD_HOME \u548c\u7aef\u53e3\uff0c\u53ea\u5199' +
+  '\u4e34\u65f6\u9879\u76ee\u8bf4\u660e\uff0c\u4fdd\u7559\u6570\u636e\uff0c\u4e0d\u6539\u5168\u5c40\u6216\u73b0\u6709' +
+  '\u9879\u76ee\u914d\u7f6e\u3001\u4e0d\u88c5\u81ea\u542f\u670d\u52a1\uff0c\u5728\u672c\u673a\u6d4f\u89c8\u5668' +
+  '\u4e3a\u6211\u6253\u5f00\u4e3b\u4eba\u9875\uff0c\u4e0d\u663e\u793a\u51ed\u636e\u3001\u4e0d\u4ee3\u7b54\uff0c' +
+  '\u53d1\u4e00\u5f20\u9996\u95ee\u5361\u5e76\u53ea\u63a5\u6536\u548c\u786e\u8ba4\u6211\u5bf9\u5b83\u7684\u56de\u590d\u3002';
+
+// The one line (paragraph or list item) that carries a marker.
+function lineWith(file, marker) {
+  const found = read(file).split('\n').filter((l) => l.includes(marker));
+  assert.equal(found.length, 1, `${file} needs exactly one line with ${marker}, found ${found.length}`);
+  return found[0];
+}
+
+function section(file, heading) {
+  const body = read(file).split(`\n## ${heading}\n`)[1];
+  assert.ok(body, `${file} needs the section ${heading}`);
+  return body.split('\n## ')[0];
+}
+
+function headingAnchors(text) {
+  return new Set(
+    [...text.matchAll(/^#{1,6}\s+(.+)$/gm)].map((m) =>
+      m[1].trim().toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, '').replace(/ /g, '-')),
+  );
+}
+
+describe('README release guide alignment', () => {
+  test('English and Chinese READMEs keep verbatim first-line agent prompts with real repo URL and entry', () => {
+    const en = read('README.md');
+    const zh = read('README.zh-CN.md');
+    assert.equal(en.split('\n')[0], EXPECTED_EN_FIRST_LINE);
+    assert.equal(zh.split('\n')[0], EXPECTED_ZH_FIRST_LINE);
+
+    // README.md stays pure ASCII except the single controlled Chinese language-switcher link.
+    const enStripped = en.replace(/<a href="\.\/README\.zh-CN\.md">\u7b80\u4f53\u4e2d\u6587<\/a>/, '');
+    assert.equal(/[^\x09\x0a\x0d\x20-\x7e]/.test(enStripped), false, 'README.md must remain pure ASCII');
+  });
+
+  test('both READMEs link all guide docs, preserve AGENT_INSTALL anchors, and avoid emails or npm claims', () => {
+    const requiredLinks = [
+      'AGENT_INSTALL.md',
+      'docs/README.md',
+      'docs/architecture.md',
+      'docs/customization.md',
+      'docs/upgrading.md',
+      'ROADMAP.md',
+      'SKILL.md',
+      'docs/api.md',
+      'docs/channels.md',
+      'SECURITY.md',
+    ];
+    const requiredCommands = [
+      'detect --json',
+      'first-run --preset codex --open --wait',
+      '--workspace "$HOME/OpenBoard-local" open',
+      '--workspace "$HOME/OpenBoard-local" status',
+      '--workspace "$HOME/OpenBoard-local" down',
+      'service install',
+      'service uninstall',
+      'node src/settings.js',
+      'agent add night-review --preset reviewer --projects general --actions list_cards,read_card',
+      'scripts/upgrade.mjs" --from',
+      'scripts/upgrade.mjs" --status',
+    ];
+
+    for (const file of ['README.md', 'README.zh-CN.md']) {
+      const text = read(file);
+      assert.doesNotMatch(text, /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/, `${file} must not contain emails`);
+      assert.doesNotMatch(text, /npm install:\s*openboard|openboard speed/i, `${file} must not claim npm CLI availability`);
+
+      const repo = 'https://github.com/JasonHMY/OpenBoard';
+      for (const [url] of text.matchAll(/https:\/\/github\.com\/[^\s)"<>]+/g)) {
+        assert.ok(url === repo || url === repo + '.git' || url.startsWith(repo + '/'), `${file} unexpected GitHub URL: ${url}`);
+      }
+      assert.ok(text.includes(file === 'README.md' ? 'Start this OpenBoard installation when I log in.'
+        : '\u8bf7\u8ba9\u8fd9\u4e2a OpenBoard \u5728\u6211\u767b\u5f55\u7535\u8111\u65f6\u81ea\u52a8\u542f\u52a8\u3002'), file);
+      for (const link of requiredLinks) {
+        assert.equal(text.includes(link), true, `${file} must link ${link}`);
+      }
+      for (const cmd of requiredCommands) {
+        assert.equal(text.includes(cmd), true, `${file} must include command snippet: ${cmd}`);
+      }
+    }
+
+    // Preserve anchors referenced by AGENT_INSTALL.md
+    const enAnchors = headingAnchors(read('README.md'));
+    const installDoc = read('AGENT_INSTALL.md');
+    for (const m of installDoc.matchAll(/\(README\.md#([^)]+)\)/g)) {
+      assert.equal(enAnchors.has(m[1]), true, `README.md missing anchor #${m[1]} referenced by AGENT_INSTALL.md`);
+    }
+  });
+
+  test('inline customization JSON examples in both READMEs pass src/settings.js validation', (t) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ob-readme-settings-'));
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+    const headings = { 'README.md': 'Customize Your Board', 'README.zh-CN.md': '\u81ea\u5b9a\u4e49\u770b\u677f' };
+    for (const [file, heading] of Object.entries(headings)) {
+      const match = /```json\n([\s\S]*?)\n```/.exec(section(file, heading));
+      assert.ok(match, `${file} must include a JSON customization example`);
+      assert.ok(JSON.parse(match[1]).presets, `${file} customization example must show a preset`);
+      const cfgPath = path.join(tmp, `${file}.json`);
+      fs.writeFileSync(cfgPath, match[1], 'utf8');
+      const out = execFileSync(process.execPath, [path.join(REPO, 'src/settings.js'), cfgPath], {
+        cwd: REPO,
+        env: { PATH: process.env.PATH, HOME: tmp, BOARD_HOME: path.join(tmp, 'data') },
+        encoding: 'utf8',
+      });
+      assert.doesNotMatch(out, /invalid|warning|error/i, `${file} JSON example must validate cleanly: ${out}`);
+    }
+  });
+
+  test('sub-docs accurately describe host files and uninstall preservation of custom settings', () => {
+    const arch = read('docs/architecture.md');
+    assert.doesNotMatch(arch, /All persistent state lives in the 8 database tables/i);
+    assert.match(arch, /custom\/settings\.json/);
+
+    const docsIndex = read('docs/README.md');
+    assert.doesNotMatch(docsIndex, /uninstall with zero residue/i);
+
+    const roadmap = read('ROADMAP.md');
+    assert.doesNotMatch(roadmap, /clean uninstall \(`Residue: 0`\)/i);
+  });
+
+  test('host files are placed where the code writes them, so a backup of BOARD_HOME alone is not enough', () => {
+    for (const file of ['README.md', 'docs/architecture.md']) {
+      const line = lineWith(file, '`first-run.json`');
+      assert.match(line, /`first-run\.json`[^.;]*workspace root/, file);
+      assert.match(line, /`\.env`[^.;]*checkout root/, file);
+    }
+    const zh = lineWith('README.zh-CN.md', '`first-run.json`');
+    assert.match(zh, /`first-run\.json`[^\u3002\uff1b]*\u5de5\u4f5c\u533a\u6839\u76ee\u5f55/);
+    assert.match(zh, /`\.env`[^\u3002\uff1b]*\u6e90\u7801\u6839\u76ee\u5f55/);
+  });
+
+  test('sign-in recovery spells out the workspace prefix and tries open before printing a link', () => {
+    const prefix = './bin/board --workspace "$HOME/OpenBoard-local"';
+    for (const [file, marker] of [['README.md', '**My login link expired.**'],
+      ['README.zh-CN.md', '**\u767b\u5f55\u94fe\u63a5\u5931\u6548\u4e86\u600e\u4e48\u529e\uff1f**']]) {
+      const line = lineWith(file, marker);
+      const open = line.indexOf(`\`${prefix} open\``);
+      const link = line.indexOf(`\`${prefix} login-link\``);
+      assert.ok(open >= 0 && link > open, `${file} must give the full open command, then the full login-link command`);
+    }
+  });
+
+  test('both READMEs send workspace owners to the retirement guide before listing destructive commands', () => {
+    const anchor = 'retire-a-private-installation';
+    assert.ok(headingAnchors(read('AGENT_INSTALL.md')).has(anchor));
+    for (const file of ['README.md', 'README.zh-CN.md']) {
+      const text = read(file);
+      const guide = text.indexOf(`(AGENT_INSTALL.md#${anchor})`);
+      const uninstall = text.indexOf('`./bin/board uninstall`');
+      assert.ok(guide >= 0 && guide < uninstall, file);
+      const note = lineWith(file, `(AGENT_INSTALL.md#${anchor})`);
+      assert.match(note, /--workspace/, file);
+      assert.match(note, /`uninstall --check`/, file);
+    }
+  });
+
+  test('uninstall notes name both kept folders and do not promise a clean report', () => {
+    for (const [file, marker] of [['README.md', '`board uninstall` intentionally preserves'],
+      ['README.zh-CN.md', '`board uninstall` \u4f1a\u523b\u610f\u4fdd\u7559'],
+      ['docs/architecture.md', '`board uninstall` intentionally preserves'],
+      ['docs/customization.md', '`board uninstall` never deletes']]) {
+      const at = read(file).indexOf(marker);
+      assert.ok(at >= 0, `${file} must describe what uninstall keeps`);
+      const paragraph = read(file).slice(at).split('\n\n')[0];
+      assert.match(paragraph, /`upgrade\/?`/, `${file} must say upgrade/ stays too`);
+      assert.doesNotMatch(paragraph, /for a clean report|if you want a `Residue: 0` report|\u5982\u9700\u770b\u5230 `Residue: 0`/, file);
+    }
+  });
+
+  test('architecture states the Origin check as the server applies it', () => {
+    const line = lineWith('docs/architecture.md', '**Origin-scoped sessions**');
+    assert.match(line, /non-GET `\/owner\/\*`/);
+    assert.match(line, /every `\/mcp`/);
+  });
+
+  test('agent removal instructions use the diagnostic output for an individual agent', () => {
+    for (const file of ['README.md', 'README.zh-CN.md', 'ROADMAP.md']) {
+      const note = lineWith(file, '`board doctor <id>`');
+      assert.match(note, /`0 hits`/, file);
+      assert.match(note, /`exit 0`/, file);
+    }
+  });
+
+  test('guide pages use doctor <id> for agent residue and plain doctor for the environment', () => {
+    for (const [file, marker] of [['docs/README.md', '[AGENT_INSTALL.md](../AGENT_INSTALL.md) -- end-to-end'],
+      ['docs/architecture.md', '**Strict CSP and reversible installs**']]) {
+      const line = lineWith(file, marker);
+      assert.match(line, /`board doctor <id>`/, file);
+      assert.match(line, /without an id[^.;)]*environment/, file);
+    }
+  });
+
+  test('customization does not read as if an npm release exists', () => {
+    const lines = read('docs/customization.md').split('\n').filter((l) => /from an installed package|npm root -g/.test(l));
+    assert.ok(lines.length > 0);
+    for (const line of lines) assert.match(line, /npm pack|packed yourself/, line);
+  });
+});

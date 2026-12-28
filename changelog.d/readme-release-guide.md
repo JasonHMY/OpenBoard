@@ -1,0 +1,1 @@
+- Changed: Align the English and Chinese root READMEs with the agent-first install, resume, customization, upgrade, rollback, and documentation navigation guides, and clarify host-file persistence and uninstall boundaries in docs.

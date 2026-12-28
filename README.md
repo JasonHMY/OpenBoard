@@ -1,5 +1,7 @@
 > Use the current OpenBoard checkout or clone https://github.com/JasonHMY/OpenBoard if absent, then follow AGENT_INSTALL.md to install or resume in a private folder with its own HOME, BOARD_HOME, port and scratch project instructions, keep my data, leave global settings, existing projects and startup services alone, open the owner page in my local browser without showing credentials or answering for me, and post one welcome card and acknowledge only my reply to it.
 
+Copy the sentence above and send it to Claude Code, Codex, or Gemini CLI to start via [AGENT_INSTALL.md](AGENT_INSTALL.md).
+
 <div align="center">
 
 <img src="./public/icon.svg" alt="OpenBoard logo" width="76" height="76" />
@@ -22,16 +24,16 @@
 
 <p>
   <a href="#quick-start">Quick Start</a> &middot;
-  <a href="#architecture">Architecture</a> &middot;
-  <a href="#how-the-focus-stream-works">Focus Stream</a> &middot;
-  <a href="#feature-spotlight">Features</a> &middot;
-  <a href="#supported-agents">Agents</a> &middot;
-  <a href="#how-agents-use-it">API &amp; MCP</a> &middot;
+  <a href="#customize-your-board">Customize</a> &middot;
+  <a href="#upgrading-and-rollback">Upgrade</a> &middot;
+  <a href="./docs/README.md">Docs</a> &middot;
+  <a href="./docs/architecture.md">Architecture &amp; Forks</a> &middot;
+  <a href="./ROADMAP.md">Roadmap</a> &middot;
   <a href="./SECURITY.md">Security</a>
 </p>
 
 <p>
-  Add <code>/demo</code> to your local board address to try it without signing in or changing your cards.
+  Add <code>/demo</code> to your actual local board address to try it without signing in or changing your cards.
 </p>
 
 From a source checkout, run `node scripts/build-static-demo.mjs` to export to `dist-demo`, or use `--out <dir>` to choose a new or empty directory. Existing files are never overwritten.
@@ -61,28 +63,34 @@ When multiple AI coding agents work across repositories in parallel, decisions a
 
 ## Highlights
 
-- **Zero-server local mode or Docker + PostgreSQL** -- run directly on Node 24's built-in `node:sqlite` with no Docker, no PostgreSQL, and no `npm ci`, or deploy with Docker Compose and PostgreSQL 17. Only one production dependency (`pg`) and zero frontend build step.
+- **Local SQLite or Docker + PostgreSQL** -- run directly on Node 24's built-in `node:sqlite` with no Docker, no PostgreSQL, and no `npm ci`, or deploy with Docker Compose and PostgreSQL 17. Only one production dependency (`pg`) and zero frontend build step.
 - **Single-column priority focus UI + login-free `/demo`** -- blocking questions (`Needs you`) and deliverables (`Done - look`) rise to the top automatically, with inline replies, a 5-second Top Layer Undo stack, structured step meters, a morphing Task Composer, `Cmd+K` quick jump, `?` shortcuts, light/dark themes, English/Chinese UI, and an offline interactive `/demo` showcase that needs no sign-in.
-- **A to-do list for what only you can do** -- tick, set aside or drop from each project, with Undo; agents add items and tick them with proof, never undo what you pressed, and hear what you did in one message.
+- **A to-do list for what only you can do** -- tick, set aside, or drop items per project with Undo; agents can add items and tick them with proof, never undo what you pressed, and hear what you did in one message.
 - **Parallel-safe optimistic concurrency** -- every card carries a signed `write_base` token (`<version>.<signature>`), so parallel agents never silently overwrite each other.
 - **Three transports, one contract** -- the same actions over CLI (`./bin/board`), plain JSON HTTP (`/api/v1/*`), and stateless Streamable HTTP MCP (`/mcp`).
 - **Opt-in sandboxed Preview Drawer** -- inspect HTML reports or visual deliverables in an isolated `sandbox="allow-scripts"` side drawer (`frame-src 'none'` by default; allowlist exact HTTPS origins via `BOARD_PREVIEW_ORIGINS`).
-- **Reversible per-agent installs (`Residue: 0`)** -- each agent receives its own `0600` scoped token and reversible local manifest. Removing an agent revokes its token immediately, returns unfinished cards, reverts touched files, and verifies zero residue with `board doctor <id>`.
+- **Reversible per-agent installs** -- each agent receives its own `0600` scoped token and reversible local manifest. Removing an agent revokes its token immediately, returns unfinished cards, reverts touched files, and checks for leftover files. Look for `0 hits` and `exit 0` in the output of `board doctor <id>`.
 - **Pull by default, optional host push wakeup** -- agents pull replies anywhere (including Docker-only hosts), or wake up via the built-in host relay (webhook or custom command) with strict destination allowlists, dual-layer SSRF checks, and snapshot-bound delivery permits.
 - **Access you can change later** -- switch an agent's reading or writing off, on, or on until a set time, from the Agents page or `board agent access`. Every change is logged and can be undone.
 - **Complete audit trail** -- every card write, question, reply, task, route update, acknowledgement, agent add/remove, and token revocation is recorded.
 
 ## Platform Support
 
-Local mode requires **Node 24+**. Run directly on macOS or Linux. On **Windows via WSL2**, install Node and run the commands inside your Linux distribution. Keep the checkout and SQLite data in your Linux home directory. Without systemd, start manually using the commands below.
+Local mode requires **Node 24+**. Run directly on macOS or Linux. On **Windows via WSL2**, install Node and run the commands inside your Linux distribution, keeping both the checkout and SQLite data in your Linux home directory. Without systemd, start manually using the commands below.
 
 ## Quick Start
 
-Give the sentence at the top to Claude Code, Codex or Gemini CLI. Following [the install guide](AGENT_INSTALL.md), your agent opens the board in your browser. Choose an option or type an answer on the first card under **Needs you** and the agent will confirm receipt. Clients that support skills can also use [SKILL.md](SKILL.md).
+Send the first sentence on this page to your coding agent. It follows [AGENT_INSTALL.md](AGENT_INSTALL.md) and opens a page in your browser. Under **Needs you**, choose an answer on **Your first task** or type your own. The agent will confirm that reply. Keep sign-in links private and answer the question yourself. Clients that support skills can use [SKILL.md](SKILL.md).
+
+OpenBoard supports two host layouts plus Docker:
+
+- **Private workspace** (recommended for an agent install). `--workspace <dir>` gives the board a separate home, an available local port and a scratch project for the agent instructions.
+- **Manual host mode (`./bin/board up`)** -- uses `${BOARD_HOME:-~/.config/openboard}` and `BOARD_PORT` (default `8080`) directly without `--workspace`.
+- **Docker + PostgreSQL** -- for servers and teams (Option B below).
 
 ### Option A: Local board in a private folder
 
-Requires **Node 24+** with built-in SQLite. No Docker or `npm ci` needed. To install from a terminal, choose a new folder and stop on any error. A private workspace does not search or import previous boards. For existing cards, use the original installation path. If you already have the code, create the private folder and stay in that checkout. Otherwise clone into the new folder.
+Requires **Node 24+** with built-in SQLite (no Docker or `npm ci`). Choose an empty folder outside Git and stop on any error. A private workspace does not search or import existing boards; to reuse an existing board, return to its original checkout and data path. If you already have an OpenBoard checkout, create the private folder and stay in that checkout instead of cloning again.
 
 ```sh
 mkdir -m 700 "$HOME/OpenBoard-local"
@@ -92,9 +100,9 @@ git clone https://github.com/JasonHMY/OpenBoard.git && cd OpenBoard
 ./bin/board --workspace "$HOME/OpenBoard-local" first-run --preset codex --open --wait
 ```
 
-Replace `codex` with `claude-code` or `gemini-cli` for those clients. If detection finds a legacy, mixed or unrelated installation, check [the install guide](AGENT_INSTALL.md) first. Setup selects a free loopback port, isolates `HOME` and `BOARD_HOME`, and writes instructions only in the adjacent scratch project, `project/`. The new agent pulls replies in `general` only. Keep the entire installation folder private and outside version control.
+Use `claude-code` or `gemini-cli` in place of `codex` for those clients. If detection reports a legacy, mixed or unrelated installation, stop and check [AGENT_INSTALL.md](AGENT_INSTALL.md). Use the actual address reported by `first-run` or `status`. **Keep the checkout and the private workspace in their original locations.** The instructions refer to both. Keep data outside version control.
 
-Answer in the browser while the command waits for up to two minutes. If it returns `waiting`, run `first-run --wait` again in the same folder. Omit `--wait` for a single check. If the host stops the server, return to the original checkout and run `open` first to restart it and reopen the page. This leaves your replies untouched.
+Answer in your browser while the command waits (up to 2 minutes). If it returns `waiting`, run `first-run --wait` again in the same checkout (omit `--wait` for a single check). Some agent hosts stop background processes when a turn ends; if the page stops responding, return to the original code directory and run `open` first to restart the board on its saved port and reopen the owner page without reading or acknowledging replies:
 
 ```sh
 cd "$HOME/OpenBoard-local/OpenBoard"
@@ -104,17 +112,13 @@ cd "$HOME/OpenBoard-local/OpenBoard"
 ./bin/board --workspace "$HOME/OpenBoard-local" --as codex cards general
 ```
 
-No service is installed automatically. To opt in, say "Start this OpenBoard installation when I log in." After checking for existing services, run `./bin/board --workspace "$HOME/OpenBoard-local" service install` in this checkout. Undo with `./bin/board --workspace "$HOME/OpenBoard-local" service uninstall`. Stop a manually started board with `./bin/board --workspace "$HOME/OpenBoard-local" down`.
+**Start at login**
 
-For separate registrations, `agent add` and invitations default to all projects and actions. Specify `--projects general` and `--actions`. For public projects, `--preset generic` creates standalone instructions. Replace the project path in the Docker example below. For a private installation keep `--workspace "$HOME/OpenBoard-local"` on every command, including `./bin/board --workspace "$HOME/OpenBoard-local" --as codex mcp`.
+To opt in, tell your agent "Start this OpenBoard installation when I log in." Check for existing services with `./bin/board --workspace "$HOME/OpenBoard-local" service status` before running `./bin/board --workspace "$HOME/OpenBoard-local" service install` on macOS or a Linux desktop with user systemd. To undo, run `./bin/board --workspace "$HOME/OpenBoard-local" service uninstall`. For a manual stop, run `./bin/board --workspace "$HOME/OpenBoard-local" down`.
 
-### Upgrading a pre-rename Docker installation
+For **manual host mode**, run `./bin/board up` in your own private terminal. This prints a one-time sign-in link. Use `./bin/board down` to stop. The data and `local.env` live under `${BOARD_HOME:-~/.config/openboard}`.
 
-Do not uninstall or run `docker compose down -v`. Either can delete your data. If `detect --json` reports `legacy_install: true`, stop here. Detection checks local files and services only. A volume alone can still trigger a warning at setup.
-
-1. Record the running Compose project and the database volume actually mounted. Stop writes and the old relay. Back up PostgreSQL, the old checkout, its private `.env` and the entire agent configuration directory, including tokens and manifests. Verify the backup restores on a disposable volume.
-2. Keep the old checkout and volume intact. Rehearse on an isolated host with a restored copy and the same PostgreSQL major version. Keep the original credentials, set `COMPOSE_PROJECT_NAME` and `BOARD_DB_VOLUME` explicitly to the intended project and restored volume, and point `BOARD_HOME` to the copied agent directory. Check paths in manifests and service definitions. Do not start a second server on a live volume.
-3. Check the declared volumes with `docker compose config --volumes`, then verify the actual database mount, existing cards, `board agent list` and each agent's `whoami` before switching traffic. Stop if anything is missing. To roll back before accepting writes, stop the new stack without removing volumes and restart the old checkout with its original settings, data and relay.
+For separate registrations, `agent add` and invitations default to all projects and actions -- specify `--projects general` and `--actions` explicitly. Use `--preset generic` for standalone instructions. In a private workspace, keep `--workspace "$HOME/OpenBoard-local"` on every command, including `./bin/board --workspace "$HOME/OpenBoard-local" --as codex mcp`.
 
 ### Option B: Docker + PostgreSQL Mode (for servers and teams)
 
@@ -123,16 +127,85 @@ Requires Docker with Compose v2 (host Node 24 is optional for pull-only mode):
 ```sh
 git clone https://github.com/JasonHMY/OpenBoard.git && cd OpenBoard
 ./bin/board detect                                                               # read-only check (zero writes)
-./bin/board doctor                                                               # check Docker and port 8080
+./bin/board doctor                                                               # check Docker and configured port
 ./bin/board setup                                                                # writes .env with random secrets
-docker compose up -d --build --wait --wait-timeout 600                           # starts board on http://127.0.0.1:8080
+docker compose up -d --build --wait --wait-timeout 600                           # starts on 127.0.0.1:${BOARD_PORT:-8080}
 ./bin/board init                                                                 # creates first project and login link
 ./bin/board agent add my-agent --projects general --actions list_projects,list_cards,read_card,write_card,ask_owner,fetch_replies,ack_replies --preset claude-code --entry /path/to/your-project/CLAUDE.md
 ```
 
 With Node 24+ on the host, connect a local stdio MCP client via `./bin/board --as my-agent mcp` without putting a token in its settings.
 
-Remove one agent with `./bin/board agent remove <id>`, or remove everything cleanly with `./bin/board uninstall` (verifies `Residue: 0` across managed paths and known client configs; pass `--deep` to scan all of `$HOME`; in local mode, moves `board.db` to macOS `~/.Trash` or Linux XDG Trash after a successful checkpoint). **If Trash is unavailable or the move fails, the database is permanently deleted.** A busy checkpoint stops the uninstall. Close other readers and retry. Use `./bin/board uninstall --local --json` for a machine-readable result.
+### Removing an installation
+
+**Private workspace.** Follow [Retire a private installation](AGENT_INSTALL.md#retire-a-private-installation) to stop services and keep a private backup of the entire directory. With `--workspace`, only the read-only `uninstall --check` is available. Omitting the workspace prefix can target a different board.
+
+**Other installations.** Back up your data and verify which installation you are managing. Remove one agent with `./bin/board agent remove <id>` (confirm `0 hits` and `exit 0` with `./bin/board doctor <id>`), or remove an installation with `./bin/board uninstall` (pass `--deep` to scan all of `$HOME`; in local mode, checkpoints and moves `board.db` to macOS `~/.Trash` or Linux XDG Trash). `board uninstall` intentionally preserves your `custom/` settings and any `upgrade/` directory from a host upgrade (database backup, previous settings and admin key; see [docs/upgrading.md](docs/upgrading.md)). Either one keeps the data folder in the residue report. Review both before moving anything; moving one of them does not by itself give `Residue: 0`. **If Trash is unavailable or the move fails, the database is permanently deleted.** A busy WAL checkpoint stops the uninstall; close other readers and retry. Use `./bin/board uninstall --local --json` for machine-readable output.
+
+## Customize Your Board
+
+Edit one optional JSON file outside the Git checkout so upgrades never touch your changes (see [docs/customization.md](docs/customization.md)):
+
+- Private workspace (`--workspace DIR`): `DIR/data/custom/settings.json`
+- Manual local mode (`board up`): `${BOARD_HOME:-~/.config/openboard}/custom/settings.json`
+- Docker: mount a read-only folder and set `BOARD_CUSTOM_DIR` (see [docs/customization.md](docs/customization.md))
+
+Minimal example changing the board name, accent color, sections, and adding a custom agent preset:
+
+```json
+{
+  "name": "Night Shift",
+  "theme": { "accent": "#7c3aed" },
+  "sections": {
+    "order": ["you", "stopped", "doing"],
+    "hidden": ["done-before"],
+    "names": { "doing": "In progress" }
+  },
+  "presets": {
+    "reviewer": {
+      "base": "codex",
+      "label": "Night Reviewer",
+      "instructions": ["Read open cards before starting."]
+    }
+  }
+}
+```
+
+After the first installation, save the file and check it with `node src/settings.js /path/to/custom/settings.json`. Name, color and section changes appear in about ten seconds. Reload for language, theme mode or the tab icon. To try the preset with read access in one project, run `./bin/board --workspace "$HOME/OpenBoard-local" agent add night-review --preset reviewer --projects general --actions list_cards,read_card`.
+
+## Upgrading and Rollback
+
+`scripts/upgrade.mjs` performs backup-first, verified copy-and-migrate upgrades for **manually stopped local SQLite** (`board up` or `--workspace ... first-run`) and **manually hosted dedicated local Unix-socket PostgreSQL 17/18** checkouts only. It does **not** manage Docker Compose stacks, auto-managed login services (`service install`), npm-only installs, or remote/shared databases. See [docs/upgrading.md](docs/upgrading.md) for the full procedure and requirements.
+
+Follow [the upgrade guide](docs/upgrading.md) to stop writers, identify the original checkout (`OLD`) and data directory (`OLD_HOME`), and verify the separate target checkout (`NEXT`) and its full commit ID (`COMMIT`). Run the upgrade in your own terminal.
+
+```sh
+BOARD_HOME="$OLD_HOME" node "$NEXT/scripts/upgrade.mjs" --from "$OLD" --to "$COMMIT"
+```
+
+**Rollback and recovery:** After a failure or power loss, inspect state with `BOARD_HOME="$OLD_HOME" node "$NEXT/scripts/upgrade.mjs" --status`. If the switch did not happen, resume the original checkout (`$OLD`) directly. Once switched and accepting writes, **never overwrite later writes with an old snapshot** -- preserve both states and use a reviewed forward fix, or rehearse recovery in a fresh directory.
+
+### Upgrading a pre-rename Docker installation
+
+Do not uninstall or run `docker compose down -v`. Either can delete your data. If `detect --json` reports `legacy_install: true`, stop here. Detection checks local files and services only; a volume alone can still trigger a warning at setup.
+
+1. Record the running Compose project and the database volume actually mounted. Stop writes and the old relay. Back up PostgreSQL, the old checkout, its private `.env`, and the entire agent configuration directory (including tokens and manifests). Verify the backup restores on a disposable volume.
+2. Keep the old checkout and volume intact. Rehearse on an isolated host with a restored copy and the same PostgreSQL major version. Keep the original credentials, set `COMPOSE_PROJECT_NAME` and `BOARD_DB_VOLUME` explicitly, and point `BOARD_HOME` to the copied agent directory. Do not start a second server on a live volume.
+3. Check declared volumes with `docker compose config --volumes`, then verify the actual mount, existing cards, `board agent list`, and each agent's `whoami` before switching traffic. To roll back before accepting writes, stop the new stack without removing volumes and restart the old checkout with its original settings, data, and relay.
+
+## Documentation & Forking
+
+The guides and screenshots below are part of the [full source checkout](https://github.com/JasonHMY/OpenBoard). If you are reading a locally packed copy, follow that link for the complete documentation.
+
+| Guide | Who it is for |
+|---|---|
+| [docs/README.md](docs/README.md) | Full documentation index grouped by role and reading path |
+| [AGENT_INSTALL.md](AGENT_INSTALL.md) & [SKILL.md](SKILL.md) | Agent-guided first install, resumption, and daily agent instructions |
+| [docs/customization.md](docs/customization.md) | `custom/settings.json` fields, custom presets, and fork styling/wording |
+| [docs/upgrading.md](docs/upgrading.md) | Backup-first host upgrades, `--status`, recovery, and scope limits |
+| [docs/architecture.md](docs/architecture.md) | System surfaces, module map, trust boundaries, and syncing a fork with upstream |
+| [ROADMAP.md](ROADMAP.md) | Shipped capabilities, current focus, and explicit non-goals |
+| [docs/api.md](docs/api.md) & [docs/channels.md](docs/channels.md) | HTTP API, MCP bridge, and optional host push relay |
 
 ## Architecture
 
@@ -166,7 +239,7 @@ Remove one agent with `./bin/board agent remove <id>`, or remove everything clea
 
 ## Supported Agents
 
-Run the installer from the target project or specify a file with `--entry`. Presets write instructions. Configure the MCP client separately if you want to use MCP.
+Run the installer from the target project or specify a file with `--entry`. Presets write instructions; configure the MCP client separately if you want to use MCP.
 
 | Agent | Preset | Default entry |
 |---|---|---|
@@ -181,7 +254,9 @@ Run the installer from the target project or specify a file with `--entry`. Pres
 
 T3 Code (`--preset t3`) uses `./AGENTS.md`. OpenBot (`--preset openbot`) gets standalone instructions. Both pull by default. Supply your own delivery command for `push-t3` or `push-openbot`.
 
-If you use T3 Code, `board project sync-icons` gives projects of the same name the icon, colour or small picture (16 KB at most) they have there. Run it again after you change one.
+You can also define your own reusable presets in `custom/settings.json` (see [docs/customization.md](docs/customization.md)).
+
+If you use T3 Code, `board project sync-icons` gives projects of the same name the icon, colour, or small picture (16 KB at most) they have there. Run it again after you change one.
 
 </details>
 
@@ -209,24 +284,24 @@ The exact same actions (`list_projects`, `list_cards`, `search_cards`, `read_car
 
 ## Model Speed
 
-**Settings → Model speed** lists every model you used in the last 30 days with its average reply speed (tokens per second) over the past day, week or month. The numbers come from the session logs Claude Code and Codex keep on your computer: `board speed` sends only hours, model names and counts, never text, paths or accounts. `board speed --dry-run` prints the rows of the last 31 days without sending anything.
+**Settings -> Model speed** lists every model you used in the last 30 days with its average reply speed (tokens per second) over the past day, week, or month. The numbers come from the session logs Claude Code and Codex keep on your computer: `board speed` sends only hours, model names, and counts, never text, paths, or accounts. `board speed --dry-run` prints the rows of the last 31 days without sending anything.
 
 Run it on each computer as one agent of that computer, then every hour from your own scheduler, for example cron:
 
 ```sh
-./bin/board speed --as my-agent          # npm install: openboard speed --as my-agent
+./bin/board speed --as my-agent
 
 # crontab -e (cron has a short PATH: put the folder that holds Node 24 on it)
 17 * * * * PATH="/path/to/node/bin:$PATH" /path/to/OpenBoard/bin/board speed --as my-agent >/dev/null 2>&1
 ```
 
-The first run reads the last 31 days, later runs only the days since the one before. Remove the cron line when you remove the agent.
+The first run reads the last 31 days; later runs only recalculate the days since the one before. Remove the cron line when you remove the agent.
 
 ## FAQ
 
-**Can I try it without saving sample cards?** Open `/demo` on the running board. Only an explicit `up --seed` saves examples to your local database.
+**Can I try it without saving sample cards?** Open `/demo` on your running board address. Only an explicit `up --seed` saves examples to your local database.
 
-**My login link expired.** Run `./bin/board login-link` on the board host for a fresh one-time link.
+**My login link expired.** Recover on the board host yourself, in a private terminal; never ask an agent to print or open the link for you. For a private workspace, first run `./bin/board --workspace "$HOME/OpenBoard-local" open` from the original checkout: it restarts a stopped board and opens a signed-in page in your browser. If no browser can be opened, run `./bin/board --workspace "$HOME/OpenBoard-local" login-link` for a fresh one-time link. Keep `--workspace` directly after `./bin/board`. Use the same workspace path every time. In manual host mode or Docker, run `./bin/board login-link`.
 
 **Will my reply wake an agent?** Agents fetch replies by default. For immediate notification, configure a webhook or command using the [relay guide](docs/channels.md).
 
@@ -235,15 +310,17 @@ The first run reads the last 31 days, later runs only the days since the one bef
 <details>
 <summary><strong>Configuration &amp; Environment Variables</strong></summary>
 
-- **Local mode**: `./bin/board up` writes `${BOARD_HOME:-~/.config/openboard}/local.env` (mode `0600`) and stores data in `board.db` (mode `0600`, WAL + `synchronous=FULL`).
+- **Private workspace (`--workspace DIR`)**: isolates `HOME` in `DIR/home`, `BOARD_HOME` in `DIR/data`, and picks a free loopback port saved in `DIR/data/local.env`.
+- **Manual local mode**: `./bin/board up` writes `${BOARD_HOME:-~/.config/openboard}/local.env` (mode `0600`) and stores data in `board.db` (mode `0600`, WAL + `synchronous=FULL`).
 - **Docker mode**: `./bin/board setup` writes `.env`; Docker Compose reads it.
-- Do not enable both local mode and Docker mode at the same time; `./bin/board status` detects conflicts and `./bin/board uninstall --local` or `--docker` resolves them cleanly.
+- If `./bin/board status` reports conflicting installations, keep the data intact. Identify the original board before continuing. Uninstalling either mode may delete its data.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `BOARD_PORT` | `8080` | Port on `127.0.0.1` |
-| `BOARD_PUBLIC_URL` | `http://127.0.0.1:<port>` | Address used in login links and agent instructions |
+| `BOARD_PORT` | `8080` | Port on `127.0.0.1` for manual/Docker mode (`--workspace ... first-run` allocates a free port automatically) |
+| `BOARD_PUBLIC_URL` | `http://127.0.0.1:<port>` | Actual address used in login links and agent instructions |
 | `BOARD_TZ` | `UTC` | Time zone for times on the page (IANA name) |
+| `BOARD_CUSTOM_DIR` | `<data>/custom` | Absolute path to the directory holding `settings.json` |
 | `BOARD_ADMIN_KEY` | random | Admin key for the CLI |
 | `POSTGRES_PASSWORD` | random | Database password |
 | `BOARD_DB_VOLUME` | `openboard_db-data` | Docker volume name for PostgreSQL data (required in `.env` so upgrades never silently switch databases) |
@@ -253,14 +330,14 @@ The first run reads the last 31 days, later runs only the days since the one bef
 | `BOARD_LOGIN_LINK_MINUTES` | `15` | Login link lifetime |
 | `BOARD_SESSION_DAYS` | `7` | Owner session lifetime |
 
-The CLI keeps agent, hook, and relay files in `${XDG_CONFIG_HOME:-~/.config}/openboard` (override with `BOARD_HOME`).
+The CLI keeps agent, hook, and relay files in `${XDG_CONFIG_HOME:-~/.config}/openboard` (override with `BOARD_HOME`, or `DIR/data` under `--workspace DIR`).
 
 </details>
 
 <details>
 <summary><strong>Data Model &amp; Local SQLite Notes</strong></summary>
 
-Seven tables: `board_meta`, `projects`, `cards`, `agents`, `messages`, `owner_tokens`, and `audit`. See [schema.sql](schema.sql) (PostgreSQL) and [schema-sqlite.sql](schema-sqlite.sql) (local SQLite).
+Eight tables: `board_meta`, `projects`, `agents`, `cards`, `messages`, `todos`, `owner_tokens`, and `audit`. See [schema.sql](schema.sql) (PostgreSQL) and [schema-sqlite.sql](schema-sqlite.sql) (local SQLite). Host files are private and not all in one place, so back up each that applies. `local.env`, `custom/settings.json` (unless `BOARD_CUSTOM_DIR` points elsewhere), agent tokens/manifests, and relay config are under `BOARD_HOME` (`DIR/data` in a private workspace). `first-run.json` is in the workspace root `DIR`, outside `data/`. Docker's `.env` is in the checkout root, outside `BOARD_HOME`.
 
 - OpenBoard registers custom SQLite functions (`regexp`, `now`, `greatest`) used by schema CHECK constraints and defaults. Do not write to `board.db` or run `PRAGMA integrity_check` with a bare `sqlite3` CLI; use `./bin/board doctor` for database health checks.
 - Project names sort in UTF-8 byte order under SQLite and locale collation (`en_US`) under Docker PostgreSQL.

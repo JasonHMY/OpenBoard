@@ -6,11 +6,14 @@ nothing changes.
 
 ## Where the file goes
 
-The file goes in the board's data folder, not in the code. Find the way you run the board:
+Complete the first installation before creating this file. The installer needs an empty data folder.
+Use a built-in preset for `first-run`. You can use your own presets with `agent add` or `join` after setup.
+
+Find the data folder for your board:
 
 | How the board runs | The file |
 |---|---|
-| On this computer, by hand or as a login service: `./bin/board up`, or `openboard-ai up` from an installed package | `~/.config/openboard/custom/settings.json` (`$XDG_CONFIG_HOME/openboard/custom/settings.json` when that is set, `$BOARD_HOME/custom/settings.json` when `BOARD_HOME` is set) |
+| On this computer, by hand or as a login service: `./bin/board up`, or `openboard-ai up` from a package you packed yourself (`npm pack`; no npm release is published) | `~/.config/openboard/custom/settings.json` (`$XDG_CONFIG_HOME/openboard/custom/settings.json` when that is set, `$BOARD_HOME/custom/settings.json` when `BOARD_HOME` is set) |
 | On this computer, as a private installation whose commands start `./bin/board --workspace DIR` ([AGENT_INSTALL.md](../AGENT_INSTALL.md)) | `DIR/data/custom/settings.json` |
 | In a container, with `docker compose` | in a folder you mount (below) |
 | Any folder you name | `$BOARD_CUSTOM_DIR/settings.json`; the path must be absolute |
@@ -153,14 +156,19 @@ A preset's name is lowercase letters, digits and dashes (up to 40), starting wit
 
 A field that is wrong is skipped and named at the top of the page; the rest still applies. If the file cannot be read as
 JSON, the last good settings stay until it can or the board restarts. The server log gives the reason, and so does this
-check, run from the checkout (or `$(npm root -g)/openboard-ai`) with your file's path from the table above:
+check, run from the checkout (or `$(npm root -g)/openboard-ai` for a package you packed yourself) with your file's path from the table above:
 
 ```sh
 node src/settings.js ~/.config/openboard/custom/settings.json
 ```
 
-`board uninstall` never deletes your settings. It leaves the `custom` folder, reports the data folder as still present and
-exits with 1. Move `custom` elsewhere first for a clean report.
+For a private workspace, follow [Retire a private installation](../AGENT_INSTALL.md#retire-a-private-installation).
+Keep the whole workspace private, including its backup.
+
+For a manual local installation, `board uninstall` never deletes your settings. It leaves the `custom` folder, and the `upgrade` folder if a host upgrade
+made one (database backup, previous settings and admin key; see `docs/upgrading.md` in a checkout). It then reports the
+data folder as still present and exits with 1. Moving `custom` alone does not clear the report while `upgrade` or other
+files remain.
 
 ## Keeping your changes together
 

@@ -1,5 +1,7 @@
 > 请优先用当前的 OpenBoard 源码，没有就从 https://github.com/JasonHMY/OpenBoard 下载，按 AGENT_INSTALL.md 在独立目录安装或续用，隔离 HOME、BOARD_HOME 和端口，只写临时项目说明，保留数据，不改全局或现有项目配置、不装自启服务，在本机浏览器为我打开主人页，不显示凭据、不代答，发一张首问卡并只接收和确认我对它的回复。
 
+直接复制上面这句话发给 Claude Code、Codex 或 Gemini CLI，即可按 [AGENT_INSTALL.md](AGENT_INSTALL.md) 开始安装或续用。
+
 <div align="center">
 
 <img src="./public/icon.svg" alt="OpenBoard logo" width="76" height="76" />
@@ -22,16 +24,16 @@
 
 <p>
   <a href="#快速开始">快速开始</a> &middot;
-  <a href="#系统架构">系统架构</a> &middot;
-  <a href="#焦点流与并发安全">焦点流</a> &middot;
-  <a href="#特色功能">特色功能</a> &middot;
-  <a href="#兼容列表">支持的 Agent</a> &middot;
-  <a href="#使用示例">API 与 MCP</a> &middot;
+  <a href="#自定义看板">自定义</a> &middot;
+  <a href="#升级与回退">升级与回退</a> &middot;
+  <a href="./docs/README.md">文档索引</a> &middot;
+  <a href="./docs/architecture.md">架构与 Fork</a> &middot;
+  <a href="./ROADMAP.md">路线图</a> &middot;
   <a href="./SECURITY.md">安全模型</a>
 </p>
 
 <p>
-  在看板地址后加 <code>/demo</code> 即可免登录体验，操作不会改动真实卡片。
+  在实际本机看板地址后加 <code>/demo</code> 即可免登录体验，操作不会改动真实卡片。
 </p>
 
 在源码目录运行 `node scripts/build-static-demo.mjs` 可将静态演示导出到 `dist-demo`，也可用 `--out <目录>` 指定新目录或空目录。已有文件不会被覆盖。
@@ -61,28 +63,34 @@
 
 ## 核心亮点
 
-- **零服务器本地模式，也支持 Docker + PostgreSQL** —— 本机只需 Node 24 即可直接用内置 `node:sqlite` 运行（无需 Docker、无需 PostgreSQL、无需 `npm ci`）；服务器与团队场景可使用 Docker Compose + PostgreSQL 17。全仓库仅 1 个生产依赖（`pg`），零前端构建步骤。
-- **单列优先级焦点流界面** —— 需要你拍板的决策（`等你定` / `Needs you`）与等待验收的成果（`做完待看` / `Done - look`）自动置顶，支持卡片内一键回复与 5 秒撤销栈、展开式底部新任务面板、流畅卡片重排、内置免登录交互演示（`/demo`）、分段步骤进度条与圆环、`Cmd+K` 全局速跳、`?` 快捷键、深浅主题以及中英文界面切换。
+- **本地 SQLite 或 Docker + PostgreSQL** —— 本机只需 Node 24 即可直接用内置 `node:sqlite` 运行（无需 Docker、无需 PostgreSQL、无需 `npm ci`）；服务器与团队场景可使用 Docker Compose + PostgreSQL 17。全仓库仅 1 个生产依赖（`pg`），零前端构建步骤。
+- **单列优先级焦点流界面 + 免登录 `/demo`** —— 需要你拍板的决策（`等你定` / `Needs you`）与等待验收的成果（`做完待看` / `Done - look`）自动置顶，支持卡片内一键回复与 5 秒撤销栈、展开式底部新任务面板、分段步骤进度条与圆环、`Cmd+K` 全局速跳、`?` 快捷键、深浅主题、中英文界面切换，以及离线免登录的 `/demo` 交互演示。
 - **只有你能做的事单独成待办** —— 每个项目一栏：点圆圈打勾、可撤销、先放着或不做了；Agent 能添加、有依据时划掉，改不回你点过的，并用一条消息得知你做了什么。
 - **并发安全的乐观锁写入** —— 每张卡片携带签名后的 `write_base` 版本令牌（`<version>.<signature>`），多个并行 Agent 写入同一张卡时绝不会静默互相覆盖。
 - **三种接入方式，同一套契约** —— 命令行（`./bin/board`）、纯 JSON HTTP（`/api/v1/*`）与无状态 Streamable HTTP MCP（`/mcp`）共享同一套动作与校验逻辑。
 - **按需开启的沙箱预览抽屉** —— 默认禁用内嵌（`frame-src 'none'`），管理员可通过 `BOARD_PREVIEW_ORIGINS` 精确白名单 HTTPS 来源，在隔离的 `sandbox="allow-scripts"` 侧边抽屉中安全查看 HTML 报告与可视化预览。
-- **可逆的单 Agent 接入与零残留卸载（`Residue: 0`）** —— 每个 Agent 拥有独立的 `0600` 权限令牌和可逆本地清单；移除 Agent 时立即吊销令牌、交还进行中的卡片、还原所有修改过的文件，并用 `board doctor <id>` 验证零残留。
+- **可逆的单 Agent 接入** —— 每个 Agent 拥有独立的 `0600` 权限令牌和可逆本地清单；移除 Agent 时立即吊销令牌、交还进行中的卡片、还原由它改过的文件。运行 `board doctor <id>`，确认输出包含 `0 hits` 和 `exit 0`。
 - **默认拉取，可选宿主机推送唤醒** —— 任何环境（含纯 Docker 宿主机）默认可直接拉取回复；如需实时唤醒，可启用内置宿主机中继（Webhook 或自定义脚本），具备严格目标白名单、双层 SSRF 防护与快照绑定的投递许可。
 - **权限可以随时改** —— 在 Agents 页面或用 `board agent access` 关闭、开启某个 Agent 的读写，或只开到某个时间点。每次改动都有记录，可撤销。
 - **完整审计日志** —— 每一次卡片写入、提问、回复、派单、路由变更、确收、Agent 增删与令牌吊销都有据可查。
 
 ## 平台支持
 
-本机模式需要 **Node 24+**。macOS 和 Linux 可直接运行。Windows 请在 **WSL2** 的 Linux 发行版内安装 Node、克隆项目并运行命令。建议将仓库和 SQLite 数据放在 Linux 主目录下。若未启用 systemd，可按下文手动启动。
+本机模式需要 **Node 24+**。macOS 和 Linux 可直接运行。Windows 请在 **WSL2** 的 Linux 发行版内安装 Node、克隆项目并运行命令，并将源码目录和 SQLite 数据目录都放在 Linux 主目录下。若未启用 systemd，可按下文手动启动。
 
 ## 快速开始
 
-把开头那句话发给 Claude Code、Codex 或 Gemini CLI 即可。按[安装指南](AGENT_INSTALL.md)操作的助手会在本机浏览器打开看板。在「等你定」的第一张卡上点选一项或输入回答，助手收到后会向你确认。也可以把 [SKILL.md](SKILL.md) 交给支持技能的助手。
+把本页第一句话发给你的助手。它会按 [安装指南](AGENT_INSTALL.md) 操作，在本机浏览器打开看板。找到「等你定」里的第一张卡片，点选或输入回答，助手会确认收到这条回复。登录链接只供你自己使用。支持技能的客户端也可以用 [SKILL.md](SKILL.md)。
+
+OpenBoard 支持两种本机运行方式以及 Docker：
+
+- **独立工作区（`--workspace <目录>`）** —— 隔离 `HOME`、`BOARD_HOME`、空闲本机端口与临时 `project/` 说明文件，不改动你机器上的其他配置，推荐用于 Agent 首次安装与试用。
+- **手动本机模式（`./bin/board up`）** —— 直接使用 `${BOARD_HOME:-~/.config/openboard}` 与 `BOARD_PORT`（默认 `8080`），不加 `--workspace`。
+- **Docker + PostgreSQL** —— 适合服务器与团队部署（见下方方案 B）。
 
 ### 方案 A：在独立目录安装本机版
 
-需要 **Node 24+** 和内置 SQLite，无需 Docker 或 `npm ci`。下面是自己在终端安装的步骤。独立目录不会查找或导入旧看板。已有卡片请使用原安装路径，找不到就先核对路径。已有源码就留在当前仓库，只创建独立目录，跳过切换目录和克隆。新安装选一个未占用的目录，任一步失败就停下。
+需要 **Node 24+** 和内置 SQLite，无需 Docker 或 `npm ci`。选一个 Git 仓库之外的空目录，任一步失败就停下。独立工作区不会查找或导入旧看板；已有卡片请回到原代码目录和数据目录。如果本地已有源码，创建独立目录后留在原源码目录即可，跳过克隆步骤。
 
 ```sh
 mkdir -m 700 "$HOME/OpenBoard-local"
@@ -92,9 +100,9 @@ git clone https://github.com/JasonHMY/OpenBoard.git && cd OpenBoard
 ./bin/board --workspace "$HOME/OpenBoard-local" first-run --preset codex --open --wait
 ```
 
-把 `codex` 换成当前助手对应的 `claude-code` 或 `gemini-cli` 即可。若检测到旧版、两种模式共存或已有其他安装，先按[安装指南](AGENT_INSTALL.md)核对。程序会挑选空闲的本机端口，隔离 `HOME` 和 `BOARD_HOME`，只把助手说明写进旁边的临时项目 `project/`。新助手只接入 `general`，按需拉取回复。请保留整个安装目录，别把它提交到 Git。
+Claude Code 和 Gemini CLI 用户请把 `codex` 分别换成 `claude-code` 和 `gemini-cli`。如果检测到旧版、模式冲突或其他安装，请先按 [安装指南](AGENT_INSTALL.md) 核对。访问时用 `first-run` 或 `status` 返回的实际地址。**请把源码和独立工作区留在原位置。** 助手的命令需要用到这两个目录。私人数据不要放进 Git。
 
-在浏览器里回答即可，命令会等两分钟。若返回 `waiting`，在原目录运行 `first-run --wait` 继续等。去掉 `--wait` 可只查一次。如果运行环境关掉了看板进程，回到原仓库先用 `open` 恢复服务并打开主人页，它不会读取或确认回复。
+在浏览器里回答即可，命令会等最多两分钟；若返回 `waiting`，在原代码目录再运行 `first-run --wait` 继续等（去掉 `--wait` 只查一次）。部分 Agent 临时宿主在回合结束后会停掉后台进程；如果页面打不开，回到原代码目录先执行 `open` 按原端口重启并重新打开主人页（不会读取或确认回复）：
 
 ```sh
 cd "$HOME/OpenBoard-local/OpenBoard"
@@ -104,17 +112,13 @@ cd "$HOME/OpenBoard-local/OpenBoard"
 ./bin/board --workspace "$HOME/OpenBoard-local" --as codex cards general
 ```
 
-默认不安装服务。需要时告诉助手「给刚装好的 OpenBoard 开启登录自启」。确认没有其他同名服务后，在原目录运行 `./bin/board --workspace "$HOME/OpenBoard-local" service install`，关闭用 `./bin/board --workspace "$HOME/OpenBoard-local" service uninstall`。手动运行的看板可用 `./bin/board --workspace "$HOME/OpenBoard-local" down` 停止。
+**登录时自动启动**
 
-已有看板需要单独加助手时，`agent add` 和邀请默认会开放所有项目和操作，请显式指定 `--projects general` 和 `--actions`。公开项目可用 `--preset generic` 生成独立说明。下方 Docker 示例里的项目路径需自行替换。独立目录的命令始终保留 `--workspace "$HOME/OpenBoard-local"`，例如 `./bin/board --workspace "$HOME/OpenBoard-local" --as codex mcp`。
+需要自启时，告诉助手「请让这个 OpenBoard 在我登录电脑时自动启动。」可以先用 `./bin/board --workspace "$HOME/OpenBoard-local" service status` 检查已有服务，再运行 `./bin/board --workspace "$HOME/OpenBoard-local" service install`。支持 macOS 和启用了用户级 systemd 的 Linux 桌面。取消自启用 `./bin/board --workspace "$HOME/OpenBoard-local" service uninstall`。手动停止用 `./bin/board --workspace "$HOME/OpenBoard-local" down`。
 
-### 从改名前的 Docker 版升级
+**手动本机模式**下，请在自己的私人终端运行 `./bin/board up`，屏幕会显示一次性登录链接。用 `./bin/board down` 停止服务。数据与 `local.env` 位于 `${BOARD_HOME:-~/.config/openboard}`。
 
-不要卸载，也不要运行 `docker compose down -v`，两者都可能删掉数据。若 `detect --json` 报告 `legacy_install: true`，请先暂停安装。它只检查本地文件和服务，只有旧数据卷时，安装阶段仍可能发出提示。
-
-1. 记下原 Compose 项目名和数据库实际挂载的卷名，暂停写入并停用旧中继。备份 PostgreSQL、旧源码目录、私有的 `.env` 和整个助手配置目录，保留令牌及安装清单。用临时卷验证备份能恢复。
-2. 保留旧目录和旧卷，在隔离机器上用相同大版本的 PostgreSQL 和恢复出的副本演练。沿用原凭据，明确把 `COMPOSE_PROJECT_NAME` 和 `BOARD_DB_VOLUME` 设为目标项目名和恢复出的卷名，让 `BOARD_HOME` 指向助手配置副本。检查清单和服务中的路径。不要让两个服务同时使用正在运行的数据库卷。
-3. 用 `docker compose config --volumes` 查看声明的卷，再检查实际挂载、原有卡片、`board agent list` 和各助手的 `whoami`。有缺失就停止切换。在恢复写入前需要回退时，停止新服务并保留卷，用原目录、原配置、旧数据和中继重新启动。
+单独接入更多助手时，`agent add` 和邀请默认开放所有项目和操作，请显式指定 `--projects general` 和 `--actions`。公开项目可用 `--preset generic` 生成独立说明。独立工作区的所有命令都要保留 `--workspace "$HOME/OpenBoard-local"`，包括 `./bin/board --workspace "$HOME/OpenBoard-local" --as codex mcp`。
 
 ### 方案 B：Docker + PostgreSQL 模式（推荐用于服务器与团队）
 
@@ -123,16 +127,85 @@ cd "$HOME/OpenBoard-local/OpenBoard"
 ```sh
 git clone https://github.com/JasonHMY/OpenBoard.git && cd OpenBoard
 ./bin/board detect                                                               # 只读环境检测（零写入）
-./bin/board doctor                                                               # 检查 Docker 与 8080 端口
+./bin/board doctor                                                               # 检查 Docker 与目标端口
 ./bin/board setup                                                                # 生成含随机密钥的 .env
-docker compose up -d --build --wait --wait-timeout 600                           # 启动看板服务（http://127.0.0.1:8080）
+docker compose up -d --build --wait --wait-timeout 600                           # 默认监听 127.0.0.1:${BOARD_PORT:-8080}
 ./bin/board init                                                                 # 创建首个项目并生成一次性登录链接
 ./bin/board agent add my-agent --projects general --actions list_projects,list_cards,read_card,write_card,ask_owner,fetch_replies,ack_replies --preset claude-code --entry /path/to/your-project/CLAUDE.md
 ```
 
 宿主机有 Node 24+ 时，可用 `./bin/board --as my-agent mcp` 连接本地 stdio MCP 客户端，无需把令牌粘进配置。
 
-移除单个 Agent 使用 `./bin/board agent remove <id>`，彻底卸载使用 `./bin/board uninstall`（默认核验受控路径与常见客户端配置零残留 `Residue: 0`，如需全盘扫描 `$HOME` 可加 `--deep`；本地模式卸载前会先执行 SQLite WAL checkpoint，并将 `board.db` 移入 macOS `~/.Trash` 或 Linux XDG 废纸篓）。**没有废纸篓或移动失败时，数据库都会永久删除。** 如果日志无法合入主文件，卸载会停止。请关闭正在读取数据库的程序后重试。需要机器可读的结果时使用 `./bin/board uninstall --local --json`。
+### 停用或卸载看板
+
+**独立工作区。** 请按[停用独立工作区](AGENT_INSTALL.md#retire-a-private-installation)的步骤停止服务，私下备份整个目录。带 `--workspace` 时，卸载命令只允许执行只读检查 `uninstall --check`。省略工作区参数可能会操作另一块看板。
+
+**其他安装方式。** 先备份数据，确认要操作的是哪块看板。移除单个 Agent 用 `./bin/board agent remove <id>`，再用 `./bin/board doctor <id>` 确认输出包含 `0 hits` 和 `exit 0`；卸载整套安装用 `./bin/board uninstall`（加 `--deep` 扫描整个 `$HOME`；本地模式卸载前先做 WAL checkpoint 并将 `board.db` 移入 macOS `~/.Trash` 或 Linux XDG 废纸篓）。`board uninstall` 会刻意保留你的 `custom/` 自定义目录，以及本机升级留下的 `upgrade/` 目录（数据库备份、旧配置和管理员密钥，见 [docs/upgrading.md](docs/upgrading.md)）。只要其中一个还在，残留检查就会把数据目录算进去。移动前请两个都查看；只移走其中一个，并不代表就能得到 `Residue: 0`。**没有废纸篓或移动失败时，数据库会被永久删除。** 若日志无法合入主文件，卸载会停止，请关闭其他读取程序后重试。需要机器可读输出时用 `./bin/board uninstall --local --json`。
+
+## 自定义看板
+
+只需编辑一个放在 Git 仓库之外的可选 JSON 文件，升级代码时不会被覆盖（详见 [docs/customization.md](docs/customization.md)）：
+
+- 独立工作区（`--workspace DIR`）：`DIR/data/custom/settings.json`
+- 手动本机模式（`board up`）：`${BOARD_HOME:-~/.config/openboard}/custom/settings.json`
+- Docker 模式：只读挂载目录并设置 `BOARD_CUSTOM_DIR`（见 [docs/customization.md](docs/customization.md)）
+
+同时修改看板名称、主题色、分组顺序/名称，并增加一个自定义 Agent 预设的极简例子：
+
+```json
+{
+  "name": "Night Shift",
+  "theme": { "accent": "#7c3aed" },
+  "sections": {
+    "order": ["you", "stopped", "doing"],
+    "hidden": ["done-before"],
+    "names": { "doing": "进行中" }
+  },
+  "presets": {
+    "reviewer": {
+      "base": "codex",
+      "label": "Night Reviewer",
+      "instructions": ["Read open cards before starting."]
+    }
+  }
+}
+```
+
+首次安装完成后再保存设置。用 `node src/settings.js /path/to/custom/settings.json` 检查写法。名称、颜色和分组约 10 秒内生效，语言、主题模式和标签页图标需要刷新页面。要让新助手只读一个项目，可运行 `./bin/board --workspace "$HOME/OpenBoard-local" agent add night-review --preset reviewer --projects general --actions list_cards,read_card`。
+
+## 升级与回退
+
+`scripts/upgrade.mjs` 仅支持**手动停服后的本地 SQLite**（`board up` 或 `--workspace ... first-run`）以及**手动托管的本地专用 Unix socket PostgreSQL 17/18** 源码部署，会先备份、恢复副本并校验迁移后再切换。它**不支持** Docker Compose、自动托管的登录自启服务（`service install`）、纯 npm 安装或远程/共享数据库。完整步骤与前提见 [docs/upgrading.md](docs/upgrading.md)。
+
+先按[升级指南](docs/upgrading.md)停止写入，确认原源码目录（`OLD`）、原数据目录（`OLD_HOME`）、单独下载并核对过的新版目录（`NEXT`）和完整提交号（`COMMIT`）。在你自己的终端里执行升级。
+
+```sh
+BOARD_HOME="$OLD_HOME" node "$NEXT/scripts/upgrade.mjs" --from "$OLD" --to "$COMMIT"
+```
+
+**回退与异常恢复：** 升级中断或断电后，先执行 `BOARD_HOME="$OLD_HOME" node "$NEXT/scripts/upgrade.mjs" --status` 查看状态。尚未切换时直接用原代码目录（`$OLD`）恢复启动即可；一旦切换并产生新写入，**绝不要用旧快照覆盖后续数据**，应保留两份状态，改用经过评审的前向修复或在新目录单独演练恢复。详见 [docs/upgrading.md](docs/upgrading.md)。
+
+### 从改名前的 Docker 版升级
+
+不要卸载，也不要运行 `docker compose down -v`，两者都可能删掉数据。若 `detect --json` 报告 `legacy_install: true`，请先暂停安装。它只检查本地文件和服务，只有旧数据卷时，安装阶段仍可能发出提示。
+
+1. 记下原 Compose 项目名和数据库实际挂载的卷名，暂停写入并停用旧中继。备份 PostgreSQL、旧源码目录、私有的 `.env` 和整个助手配置目录（含令牌及安装清单）。用临时卷验证备份能恢复。
+2. 保留旧目录和旧卷，在隔离机器上用相同大版本的 PostgreSQL 和恢复出的副本演练。沿用原凭据，明确设置 `COMPOSE_PROJECT_NAME` 和 `BOARD_DB_VOLUME`，让 `BOARD_HOME` 指向助手配置副本。不要让两个服务同时使用正在运行的数据库卷。
+3. 用 `docker compose config --volumes` 查看声明的卷，再检查实际挂载、原有卡片、`board agent list` 和各助手的 `whoami`。有缺失就停止切换。在恢复写入前需要回退时，停止新服务并保留卷，用原目录、原配置、旧数据和中继重新启动。
+
+## 文档与 Fork 导航
+
+如果你用的是本地打包版本，请到 [GitHub 仓库](https://github.com/JasonHMY/OpenBoard) 查看完整指南和截图。
+
+| 文档 | 适用对象与内容 |
+|---|---|
+| [docs/README.md](docs/README.md) | 完整文档目录与按角色阅读路径 |
+| [AGENT_INSTALL.md](AGENT_INSTALL.md) 与 [SKILL.md](SKILL.md) | Agent 首次安装、续用与日常使用说明 |
+| [docs/customization.md](docs/customization.md) | `custom/settings.json` 全部字段、自定义预设与 Fork 样式/文案改法 |
+| [docs/upgrading.md](docs/upgrading.md) | 备份优先的本机升级、`--status`、故障恢复与适用边界 |
+| [docs/architecture.md](docs/architecture.md) | 系统接口、模块地图、信任边界与 Fork 同步上游指南 |
+| [ROADMAP.md](ROADMAP.md) | 已发布能力、当前重点与明确不做的事项 |
+| [docs/api.md](docs/api.md) 与 [docs/channels.md](docs/channels.md) | HTTP API、MCP 桥接与可选宿主机推送中继 |
 
 ## 系统架构
 
@@ -181,6 +254,8 @@ docker compose up -d --build --wait --wait-timeout 600                          
 
 T3 Code 用 `--preset t3` 写入 `./AGENTS.md`，OpenBot 用 `--preset openbot` 生成独立说明文件。两者默认都主动拉取回复。使用 `push-t3` 或 `push-openbot` 前需自行提供投递脚本。
 
+你也可以在 `custom/settings.json` 里定义自己的可复用预设（见 [docs/customization.md](docs/customization.md)）。
+
 如果你用 T3 Code，`board project sync-icons` 会把同名项目在那边的图标、颜色或小图片（最大 16 KB）带到看板。在 T3 Code 里换了图标后再跑一次即可。
 
 </details>
@@ -214,7 +289,7 @@ T3 Code 用 `--preset t3` 写入 `./AGENTS.md`，OpenBot 用 `--preset openbot` 
 每台电脑用它自己的一个智能体运行一次，再用你自己的定时方式每小时运行，例如 cron：
 
 ```sh
-./bin/board speed --as my-agent          # npm 安装：openboard speed --as my-agent
+./bin/board speed --as my-agent
 
 # crontab -e（cron 的 PATH 很短，要加上装有 Node 24 的目录）
 17 * * * * PATH="/path/to/node/bin:$PATH" /path/to/OpenBoard/bin/board speed --as my-agent >/dev/null 2>&1
@@ -224,9 +299,9 @@ T3 Code 用 `--preset t3` 写入 `./AGENTS.md`，OpenBot 用 `--preset openbot` 
 
 ## 常见问题 (FAQ)
 
-**只想看看效果，会留下样例卡吗？** 打开本机 `/demo` 即可。只有显式使用 `up --seed` 才会把样例写入本机数据库。
+**只想看看效果，会留下样例卡吗？** 打开运行中看板的实际地址加 `/demo` 即可。只有显式使用 `up --seed` 才会把样例写入本机数据库。
 
-**登录链接失效了怎么办？** 在运行看板的电脑上执行 `./bin/board login-link`，用新链接登录。
+**登录链接失效了怎么办？** 在运行看板的电脑上由你本人在私密终端恢复，切勿让 Agent 代你打印或打开链接。独立工作区请先在原源码目录执行 `./bin/board --workspace "$HOME/OpenBoard-local" open`：它会重启已停止的看板，并在浏览器里打开已登录的页面。打不开浏览器时，再执行 `./bin/board --workspace "$HOME/OpenBoard-local" login-link` 获取一次性新链接。`--workspace` 必须紧跟在 `./bin/board` 后面。每次使用同一个工作区路径。手动本机模式或 Docker 执行 `./bin/board login-link`。
 
 **接入后能自动收到我的回复吗？** 默认由 Agent 主动拉取。需要即时通知时，按[推送配置指南](docs/channels.md)设置 Webhook 或自定义命令。
 
@@ -235,15 +310,17 @@ T3 Code 用 `--preset t3` 写入 `./AGENTS.md`，OpenBot 用 `--preset openbot` 
 <details>
 <summary><strong>配置项与环境变量</strong></summary>
 
-- **本地模式**：`./bin/board up` 写入 `${BOARD_HOME:-~/.config/openboard}/local.env`（权限 `0600`），数据存在 `board.db`（权限 `0600`，WAL + `synchronous=FULL`）。
+- **独立工作区（`--workspace DIR`）**：将 `HOME` 隔离在 `DIR/home`、`BOARD_HOME` 隔离在 `DIR/data`，自动分配空闲本机端口并保存在 `DIR/data/local.env`。
+- **手动本地模式**：`./bin/board up` 写入 `${BOARD_HOME:-~/.config/openboard}/local.env`（权限 `0600`），数据存在 `board.db`（权限 `0600`，WAL + `synchronous=FULL`）。
 - **Docker 模式**：`./bin/board setup` 写入 `.env`，由 Docker Compose 读取。
-- 不要同时启用本地模式与 Docker 模式；`./bin/board status` 会自动检测冲突，可通过 `./bin/board uninstall --local` 或 `--docker` 干净解决。
+- 如果 `./bin/board status` 提示本地模式与 Docker 冲突，先保留数据，确认原来用的是哪一套。卸载任一模式都可能删除数据。
 
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
-| `BOARD_PORT` | `8080` | 仅绑定 `127.0.0.1` 的监听端口 |
-| `BOARD_PUBLIC_URL` | `http://127.0.0.1:<port>` | 登录链接与 Agent 接入说明中使用的访问地址 |
+| `BOARD_PORT` | `8080` | 手动本地或 Docker 模式绑定 `127.0.0.1` 的端口（`--workspace ... first-run` 会自动分配空闲端口） |
+| `BOARD_PUBLIC_URL` | `http://127.0.0.1:<port>` | 登录链接与 Agent 接入说明中使用的实际访问地址 |
 | `BOARD_TZ` | `UTC` | 页面时间展示时区（IANA 名称） |
+| `BOARD_CUSTOM_DIR` | `<data>/custom` | 存放 `settings.json` 的自定义目录绝对路径 |
 | `BOARD_ADMIN_KEY` | 随机生成 | 供 CLI 使用的管理员密钥 |
 | `POSTGRES_PASSWORD` | 随机生成 | PostgreSQL 数据库密码 |
 | `BOARD_DB_VOLUME` | `openboard_db-data` | PostgreSQL 数据卷名称（必填，避免升级时静默切换数据库） |
@@ -253,14 +330,14 @@ T3 Code 用 `--preset t3` 写入 `./AGENTS.md`，OpenBot 用 `--preset openbot` 
 | `BOARD_LOGIN_LINK_MINUTES` | `15` | 一次性登录链接有效分钟数 |
 | `BOARD_SESSION_DAYS` | `7` | 浏览器登录会话有效天数 |
 
-CLI 将 Agent 清单、钩子与中继配置存放在 `${XDG_CONFIG_HOME:-~/.config}/openboard`（可通过 `BOARD_HOME` 覆盖）。
+CLI 将 Agent 清单、钩子与中继配置存放在 `${XDG_CONFIG_HOME:-~/.config}/openboard`（可通过 `BOARD_HOME` 覆盖，或位于 `--workspace DIR` 下的 `DIR/data`）。
 
 </details>
 
 <details>
 <summary><strong>数据模型与本地 SQLite 说明</strong></summary>
 
-共 7 张表：`board_meta`、`projects`、`cards`、`agents`、`messages`、`owner_tokens`、`audit`。表结构见 [schema.sql](schema.sql)（PostgreSQL）与 [schema-sqlite.sql](schema-sqlite.sql)（本地 SQLite）。
+共 8 张表：`board_meta`、`projects`、`agents`、`cards`、`messages`、`todos`、`owner_tokens`、`audit`。表结构见 [schema.sql](schema.sql)（PostgreSQL）与 [schema-sqlite.sql](schema-sqlite.sql)（本地 SQLite）。宿主机上的私密文件并不都在一处，备份时请逐项核对。`local.env`、`custom/settings.json`（未用 `BOARD_CUSTOM_DIR` 另指目录时）、Agent 令牌与清单、中继配置位于 `BOARD_HOME`（独立工作区为 `DIR/data`）。`first-run.json` 位于工作区根目录 `DIR`，不在 `data/` 里。Docker 的 `.env` 位于源码根目录，不在 `BOARD_HOME` 里。
 
 - OpenBoard 在本地 SQLite 中注册了供 CHECK 约束与默认值使用的自定义函数（`regexp`、`now`、`greatest`）。请勿使用裸 `sqlite3` 命令行直接写入 `board.db` 或执行 `PRAGMA integrity_check`，健康检查请使用 `./bin/board doctor`。
 - 项目名排序在 SQLite 下按 UTF-8 字节序，在 Docker PostgreSQL 下按 `en_US` 区域排序。
