@@ -1,3 +1,5 @@
+> 请优先用当前的 OpenBoard 源码，没有就从 https://github.com/JasonHMY/OpenBoard 下载，按 AGENT_INSTALL.md 在独立目录安装或续用，隔离 HOME、BOARD_HOME 和端口，只写临时项目说明，保留数据，不改全局或现有项目配置、不装自启服务，在本机浏览器为我打开主人页，不显示凭据、不代答，发一张首问卡并只接收和确认我对它的回复。
+
 <div align="center">
 
 <img src="./public/icon.svg" alt="OpenBoard logo" width="76" height="76" />
@@ -29,8 +31,7 @@
 </p>
 
 <p>
-  启动本机看板后，打开 <a href="http://127.0.0.1:8080/demo"><strong>免登录演示</strong></a>。
-  体验操作不会改动真实卡片。
+  在看板地址后加 <code>/demo</code> 即可免登录体验，操作不会改动真实卡片。
 </p>
 
 在源码目录运行 `node scripts/build-static-demo.mjs` 可将静态演示导出到 `dist-demo`，也可用 `--out <目录>` 指定新目录或空目录。已有文件不会被覆盖。
@@ -73,37 +74,39 @@
 
 ## 平台支持
 
-本机模式需要 **Node 24+**。macOS 和 Linux 可直接运行。Windows 请在 **WSL2** 的 Linux 发行版内安装 Node、克隆项目并运行命令。建议将仓库和 SQLite 数据放在 Linux 主目录下。若未启用 systemd，可用 `./bin/board up` 手动启动。
+本机模式需要 **Node 24+**。macOS 和 Linux 可直接运行。Windows 请在 **WSL2** 的 Linux 发行版内安装 Node、克隆项目并运行命令。建议将仓库和 SQLite 数据放在 Linux 主目录下。若未启用 systemd，可按下文手动启动。
 
 ## 快速开始
 
-> **一句话让 Agent 自动装好：** 把本仓库（或 [SKILL.md](SKILL.md) / [AGENT_INSTALL.md](AGENT_INSTALL.md)）交给你的 AI 编程 Agent，然后说：*"我想使用 OpenBoard。"*
+把开头那句话发给 Claude Code、Codex 或 Gemini CLI 即可。按[安装指南](AGENT_INSTALL.md)操作的助手会在本机浏览器打开看板。在「等你定」的第一张卡上点选一项或输入回答，助手收到后会向你确认。也可以把 [SKILL.md](SKILL.md) 交给支持技能的助手。
 
-默认注册和邀请会开放所有助手操作，覆盖现有和今后新建的项目。说明文件放在哪个目录不影响权限。以下示例用 `--projects general` 把范围限定在 `general`，邀请时也可用 `./bin/board invite --projects general`。需要限制操作时再加 `--actions`。
+### 方案 A：在独立目录安装本机版
 
-公开项目请用 `--preset generic`，不加 `--entry`，让客户端读取安装时生成的独立说明。即使用全局命令，写进项目的说明也可能在提交时公开本机路径、看板地址和令牌文件位置。提交前请检查差异。
-
-克隆命令里的 `OWNER` 请换成仓库或分叉仓库所在的 GitHub 账号。注册助手前，请把示例项目路径改为自己的路径。
-
-### 方案 A：零服务器本地模式（推荐用于个人电脑）
-
-仅需 **Node 24+**（使用 Node 内置 `node:sqlite` —— 无需 Docker、无需 PostgreSQL、无需 `npm ci`）：
+需要 **Node 24+** 和内置 SQLite，无需 Docker 或 `npm ci`。下面是自己在终端安装的步骤。独立目录不会查找或导入旧看板。已有卡片请使用原安装路径，找不到就先核对路径。已有源码就留在当前仓库，只创建独立目录，跳过切换目录和克隆。新安装选一个未占用的目录，任一步失败就停下。
 
 ```sh
-git clone https://github.com/OWNER/OpenBoard.git && cd OpenBoard
-./bin/board detect                                                               # 只读环境检测（零写入）
-./bin/board up                                                                   # 启动本机 SQLite 看板（http://127.0.0.1:8080）并输出登录链接
-./bin/board agent add my-agent --projects general --preset claude-code --entry /path/to/your-project/CLAUDE.md
-./bin/board status                                                               # 查看运行模式、健康状态、地址、数据库路径与进程号
+mkdir -m 700 "$HOME/OpenBoard-local"
+cd "$HOME/OpenBoard-local"
+git clone https://github.com/JasonHMY/OpenBoard.git && cd OpenBoard
+./bin/board --workspace "$HOME/OpenBoard-local" detect --json
+./bin/board --workspace "$HOME/OpenBoard-local" first-run --preset codex --open --wait
 ```
 
-想在自己的看板上试用？把启动命令换成 `./bin/board up --seed`。只有整块看板没有卡片时，才会在 `general` 创建三张归你所有的样例卡。展开卡片看步骤、指标和前后对比，点「已看」完成验收。不会创建 Agent，也不会覆盖已有卡片。
+把 `codex` 换成当前助手对应的 `claude-code` 或 `gemini-cli` 即可。若检测到旧版、两种模式共存或已有其他安装，先按[安装指南](AGENT_INSTALL.md)核对。程序会挑选空闲的本机端口，隔离 `HOME` 和 `BOARD_HOME`，只把助手说明写进旁边的临时项目 `project/`。新助手只接入 `general`，按需拉取回复。请保留整个安装目录，别把它提交到 Git。
 
-如需免贴明文 Token 接入 MCP 客户端，可使用本地 stdio MCP 桥接：`./bin/board --as my-agent mcp`。
+在浏览器里回答即可，命令会等两分钟。若返回 `waiting`，在原目录运行 `first-run --wait` 继续等。去掉 `--wait` 可只查一次。如果运行环境关掉了看板进程，回到原仓库先用 `open` 恢复服务并打开主人页，它不会读取或确认回复。
 
-使用完后运行 `./bin/board down` 停止本机服务。
+```sh
+cd "$HOME/OpenBoard-local/OpenBoard"
+./bin/board --workspace "$HOME/OpenBoard-local" open
+./bin/board --workspace "$HOME/OpenBoard-local" first-run --wait
+./bin/board --workspace "$HOME/OpenBoard-local" status
+./bin/board --workspace "$HOME/OpenBoard-local" --as codex cards general
+```
 
-可选开机自启：`./bin/board service install`（macOS `launchd` / Linux `systemd --user`）与 `./bin/board service uninstall`。
+默认不安装服务。需要时告诉助手「给刚装好的 OpenBoard 开启登录自启」。确认没有其他同名服务后，在原目录运行 `./bin/board --workspace "$HOME/OpenBoard-local" service install`，关闭用 `./bin/board --workspace "$HOME/OpenBoard-local" service uninstall`。手动运行的看板可用 `./bin/board --workspace "$HOME/OpenBoard-local" down` 停止。
+
+已有看板需要单独加助手时，`agent add` 和邀请默认会开放所有项目和操作，请显式指定 `--projects general` 和 `--actions`。公开项目可用 `--preset generic` 生成独立说明。下方 Docker 示例里的项目路径需自行替换。独立目录的命令始终保留 `--workspace "$HOME/OpenBoard-local"`，例如 `./bin/board --workspace "$HOME/OpenBoard-local" --as codex mcp`。
 
 ### 从改名前的 Docker 版升级
 
@@ -118,14 +121,16 @@ git clone https://github.com/OWNER/OpenBoard.git && cd OpenBoard
 需要 Docker 与 Compose v2（纯拉取模式下宿主机 Node 24 可选）：
 
 ```sh
-git clone https://github.com/OWNER/OpenBoard.git && cd OpenBoard
+git clone https://github.com/JasonHMY/OpenBoard.git && cd OpenBoard
 ./bin/board detect                                                               # 只读环境检测（零写入）
 ./bin/board doctor                                                               # 检查 Docker 与 8080 端口
 ./bin/board setup                                                                # 生成含随机密钥的 .env
 docker compose up -d --build --wait --wait-timeout 600                           # 启动看板服务（http://127.0.0.1:8080）
 ./bin/board init                                                                 # 创建首个项目并生成一次性登录链接
-./bin/board agent add my-agent --projects general --preset claude-code --entry /path/to/your-project/CLAUDE.md
+./bin/board agent add my-agent --projects general --actions list_projects,list_cards,read_card,write_card,ask_owner,fetch_replies,ack_replies --preset claude-code --entry /path/to/your-project/CLAUDE.md
 ```
+
+宿主机有 Node 24+ 时，可用 `./bin/board --as my-agent mcp` 连接本地 stdio MCP 客户端，无需把令牌粘进配置。
 
 移除单个 Agent 使用 `./bin/board agent remove <id>`，彻底卸载使用 `./bin/board uninstall`（默认核验受控路径与常见客户端配置零残留 `Residue: 0`，如需全盘扫描 `$HOME` 可加 `--deep`；本地模式卸载前会先执行 SQLite WAL checkpoint，并将 `board.db` 移入 macOS `~/.Trash` 或 Linux XDG 废纸篓）。**没有废纸篓或移动失败时，数据库都会永久删除。** 如果日志无法合入主文件，卸载会停止。请关闭正在读取数据库的程序后重试。需要机器可读的结果时使用 `./bin/board uninstall --local --json`。
 

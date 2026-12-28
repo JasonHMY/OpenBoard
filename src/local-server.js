@@ -383,7 +383,7 @@ async function seedSampleCardsIfEmpty(pool) {
   });
 }
 
-export async function localUp({ root, home, env = process.env, port, publicUrl, tz, foreground = false, seed = false } = {}) {
+export async function localUp({ root, home, env = process.env, port, publicUrl, tz, foreground = false, seed = false, bootstrap = true } = {}) {
   const conflict = detectModeConflict(root, home);
   if (conflict.hasDocker) {
     throw new Error(
@@ -477,6 +477,8 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
   }
 
   async function finishStartup() {
+    // first-run verifies the instance before creating a project or requesting a link.
+    if (!bootstrap) return null;
     const url = await ensureGeneralAndLoginLink(`http://127.0.0.1:${cfgPort}`, cfg.BOARD_ADMIN_KEY);
     if (seed) await seedBoard();
     return url;
@@ -675,14 +677,22 @@ export async function localServiceInstall({ root, home, env = process.env, type 
   const homeDir = env.HOME || os.homedir();
   const serverScript = path.join(root, 'src', 'server.js');
   const logFile = serverLogPath(home);
-  let servicePath = null;
-  let loaded = false;
+  const launchd = svcType === 'launchd';
+  const dir = env.BOARD_SERVICE_DIR || (launchd
+    ? path.join(homeDir, 'Library', 'LaunchAgents')
+    : path.join(homeDir, '.config', 'systemd', 'user'));
+  const servicePath = path.join(dir, launchd ? SERVER_LAUNCHD_PLIST_NAME : SERVER_SYSTEMD_UNIT_NAME);
+  const previous = readServerService(home);
+  const existing = fs.lstatSync(servicePath, { throwIfNoEntry: false });
+  if ((previous && (previous.service_path !== servicePath || previous.service_type !== svcType)) ||
+      (existing && (!previous || !existing.isFile()))) {
+    throw new Error('Another service definition exists. Check the original installation before continuing.');
+  }
+  if (noLoad && previous?.loaded) throw new Error('Cannot replace a loaded service with --no-load.');
 
-  if (svcType === 'launchd') {
-    const dir = env.BOARD_SERVICE_DIR || path.join(homeDir, 'Library', 'LaunchAgents');
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    servicePath = path.join(dir, SERVER_LAUNCHD_PLIST_NAME);
-    const plist = `<?xml version="1.0" encoding="UTF-8"?>
+  let definition;
+  if (launchd) {
+    definition = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -707,19 +717,8 @@ export async function localServiceInstall({ root, home, env = process.env, type 
 </dict>
 </plist>
 `;
-    fs.writeFileSync(servicePath, plist, { mode: 0o600 });
-    if (!noLoad) {
-      await stopLocalServer({ home, env });
-      const uid = typeof process.getuid === 'function' ? process.getuid() : '';
-      const r = spawnSync('launchctl', ['bootstrap', `gui/${uid}`, servicePath], { encoding: 'utf8', env });
-      if (r.status !== 0) throw new Error(`launchctl bootstrap failed: ${(r.stderr || r.stdout || '').trim()}`);
-      loaded = true;
-    }
   } else {
-    const dir = env.BOARD_SERVICE_DIR || path.join(homeDir, '.config', 'systemd', 'user');
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    servicePath = path.join(dir, SERVER_SYSTEMD_UNIT_NAME);
-    const unit = `[Unit]
+    definition = `[Unit]
 Description=OpenBoard local server
 After=network.target
 
@@ -737,22 +736,41 @@ RestartSec=3
 [Install]
 WantedBy=default.target
 `;
-    fs.writeFileSync(servicePath, unit, { mode: 0o600 });
-    if (!noLoad) {
-      await stopLocalServer({ home, env });
-      spawnSync('systemctl', ['--user', 'daemon-reload'], { encoding: 'utf8', env });
-      const r = spawnSync('systemctl', ['--user', 'enable', '--now', SERVER_SYSTEMD_UNIT_NAME], { encoding: 'utf8', env });
-      if (r.status !== 0) throw new Error(`systemctl enable failed: ${(r.stderr || r.stdout || '').trim()}`);
-      loaded = true;
-    }
   }
 
-  saveServerService(home, {
-    service_type: svcType,
-    service_path: servicePath,
-    loaded,
-  });
-  return { service_type: svcType, service_path: servicePath, loaded };
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!noLoad) {
+    const stopped = await stopLocalServer({ home, env });
+    if (!stopped.ok) throw new Error(`Cannot install the service until the current server stops: ${stopped.note}`);
+  }
+
+  function run(command, args, action) {
+    const r = spawnSync(command, args, { encoding: 'utf8', env });
+    if (r.status !== 0) throw new Error(`${command} ${action} failed: ${r.error?.message || (r.stderr || r.stdout || '').trim() || r.signal || r.status}`);
+  }
+
+  // Keep the last definition until the service manager accepts its replacement.
+  const backup = servicePath + '.previous.' + crypto.randomUUID();
+  if (existing) fs.renameSync(servicePath, backup);
+  let written = false;
+  try {
+    fs.writeFileSync(servicePath, definition, { mode: 0o600, flag: 'wx' });
+    written = true;
+    if (!noLoad && launchd) {
+      run('launchctl', ['bootstrap', `gui/${process.getuid()}`, servicePath], 'bootstrap');
+    } else if (!noLoad) {
+      run('systemctl', ['--user', 'daemon-reload'], 'daemon-reload');
+      run('systemctl', ['--user', 'enable', '--now', SERVER_SYSTEMD_UNIT_NAME], 'enable');
+    }
+  } catch (error) {
+    if (existing) fs.renameSync(backup, servicePath);
+    else if (written) fs.unlinkSync(servicePath);
+    throw error;
+  }
+  if (existing) fs.unlinkSync(backup);
+  const service = { service_type: svcType, service_path: servicePath, loaded: !noLoad };
+  saveServerService(home, service);
+  return service;
 }
 
 export async function localServiceUninstall({ home, env = process.env } = {}) {

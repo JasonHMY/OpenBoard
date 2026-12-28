@@ -1,3 +1,5 @@
+> Use the current OpenBoard checkout or clone https://github.com/JasonHMY/OpenBoard if absent, then follow AGENT_INSTALL.md to install or resume in a private folder with its own HOME, BOARD_HOME, port and scratch project instructions, keep my data, leave global settings, existing projects and startup services alone, open the owner page in my local browser without showing credentials or answering for me, and post one welcome card and acknowledge only my reply to it.
+
 <div align="center">
 
 <img src="./public/icon.svg" alt="OpenBoard logo" width="76" height="76" />
@@ -29,8 +31,7 @@
 </p>
 
 <p>
-  Start the local board, then open the <a href="http://127.0.0.1:8080/demo"><strong>Live Demo</strong></a>.
-  Try it without signing in or changing your cards.
+  Add <code>/demo</code> to your local board address to try it without signing in or changing your cards.
 </p>
 
 From a source checkout, run `node scripts/build-static-demo.mjs` to export to `dist-demo`, or use `--out <dir>` to choose a new or empty directory. Existing files are never overwritten.
@@ -73,37 +74,39 @@ When multiple AI coding agents work across repositories in parallel, decisions a
 
 ## Platform Support
 
-Local mode requires **Node 24+**. Run directly on macOS or Linux. On **Windows via WSL2**, install Node and run the commands inside your Linux distribution. Keep the checkout and SQLite data in your Linux home directory. If systemd is unavailable, start manually with `./bin/board up`.
+Local mode requires **Node 24+**. Run directly on macOS or Linux. On **Windows via WSL2**, install Node and run the commands inside your Linux distribution. Keep the checkout and SQLite data in your Linux home directory. Without systemd, start manually using the commands below.
 
 ## Quick Start
 
-> **One-sentence agent setup:** give your coding agent this repository (or [SKILL.md](SKILL.md) / [AGENT_INSTALL.md](AGENT_INSTALL.md)) and say *"I want to use OpenBoard."*
+Give the sentence at the top to Claude Code, Codex or Gemini CLI. Following [the install guide](AGENT_INSTALL.md), your agent opens the board in your browser. Choose an option or type an answer on the first card under **Needs you** and the agent will confirm receipt. Clients that support skills can also use [SKILL.md](SKILL.md).
 
-By default, registration and invitations allow all agent actions in all current and future projects. The instruction file location does not limit access. Use `--projects general` to limit access to `general`, including with `./bin/board invite --projects general`. Add `--actions` to restrict actions.
+### Option A: Local board in a private folder
 
-For a public project, use `--preset generic` without `--entry` and point the client at the standalone instructions. A project file can expose local paths, the board URL and the token file location in Git, even with a global command. Review the diff before committing.
-
-In the clone command, replace `OWNER` with the GitHub account that hosts the repository or your fork. Replace the example project path with your own before registering the agent.
-
-### Option A: Local Zero-Server Mode (recommended for laptops and desktops)
-
-Requires only **Node 24+** (uses built-in `node:sqlite` -- no Docker, no PostgreSQL, no `npm ci`):
+Requires **Node 24+** with built-in SQLite. No Docker or `npm ci` needed. To install from a terminal, choose a new folder and stop on any error. A private workspace does not search or import previous boards. For existing cards, use the original installation path. If you already have the code, create the private folder and stay in that checkout. Otherwise clone into the new folder.
 
 ```sh
-git clone https://github.com/OWNER/OpenBoard.git && cd OpenBoard
-./bin/board detect                                                               # read-only check (zero writes)
-./bin/board up                                                                   # starts local SQLite board on http://127.0.0.1:8080 and prints login link
-./bin/board agent add my-agent --projects general --preset claude-code --entry /path/to/your-project/CLAUDE.md
-./bin/board status                                                               # check mode, health, URL, DB path, PID
+mkdir -m 700 "$HOME/OpenBoard-local"
+cd "$HOME/OpenBoard-local"
+git clone https://github.com/JasonHMY/OpenBoard.git && cd OpenBoard
+./bin/board --workspace "$HOME/OpenBoard-local" detect --json
+./bin/board --workspace "$HOME/OpenBoard-local" first-run --preset codex --open --wait
 ```
 
-To explore your own board, start with `./bin/board up --seed`. Only an empty board gets three owner-held cards in `general`. Expand them to see steps, metrics and a before/after comparison, then select **Got it** on the finished card. This creates no agents and never replaces existing cards.
+Replace `codex` with `claude-code` or `gemini-cli` for those clients. If detection finds a legacy, mixed or unrelated installation, check [the install guide](AGENT_INSTALL.md) first. Setup selects a free loopback port, isolates `HOME` and `BOARD_HOME`, and writes instructions only in the adjacent scratch project, `project/`. The new agent pulls replies in `general` only. Keep the entire installation folder private and outside version control.
 
-Connect MCP clients without pasting plaintext tokens into config files via the local stdio MCP bridge: `./bin/board --as my-agent mcp`.
+Answer in the browser while the command waits for up to two minutes. If it returns `waiting`, run `first-run --wait` again in the same folder. Omit `--wait` for a single check. If the host stops the server, return to the original checkout and run `open` first to restart it and reopen the page. This leaves your replies untouched.
 
-When finished, stop the local server with `./bin/board down`.
+```sh
+cd "$HOME/OpenBoard-local/OpenBoard"
+./bin/board --workspace "$HOME/OpenBoard-local" open
+./bin/board --workspace "$HOME/OpenBoard-local" first-run --wait
+./bin/board --workspace "$HOME/OpenBoard-local" status
+./bin/board --workspace "$HOME/OpenBoard-local" --as codex cards general
+```
 
-Optional auto-start on login: `./bin/board service install` (macOS `launchd` / Linux `systemd --user`) and `./bin/board service uninstall`.
+No service is installed automatically. To opt in, say "Start this OpenBoard installation when I log in." After checking for existing services, run `./bin/board --workspace "$HOME/OpenBoard-local" service install` in this checkout. Undo with `./bin/board --workspace "$HOME/OpenBoard-local" service uninstall`. Stop a manually started board with `./bin/board --workspace "$HOME/OpenBoard-local" down`.
+
+For separate registrations, `agent add` and invitations default to all projects and actions. Specify `--projects general` and `--actions`. For public projects, `--preset generic` creates standalone instructions. Replace the project path in the Docker example below. For a private installation keep `--workspace "$HOME/OpenBoard-local"` on every command, including `./bin/board --workspace "$HOME/OpenBoard-local" --as codex mcp`.
 
 ### Upgrading a pre-rename Docker installation
 
@@ -118,14 +121,16 @@ Do not uninstall or run `docker compose down -v`. Either can delete your data. I
 Requires Docker with Compose v2 (host Node 24 is optional for pull-only mode):
 
 ```sh
-git clone https://github.com/OWNER/OpenBoard.git && cd OpenBoard
+git clone https://github.com/JasonHMY/OpenBoard.git && cd OpenBoard
 ./bin/board detect                                                               # read-only check (zero writes)
 ./bin/board doctor                                                               # check Docker and port 8080
 ./bin/board setup                                                                # writes .env with random secrets
 docker compose up -d --build --wait --wait-timeout 600                           # starts board on http://127.0.0.1:8080
 ./bin/board init                                                                 # creates first project and login link
-./bin/board agent add my-agent --projects general --preset claude-code --entry /path/to/your-project/CLAUDE.md
+./bin/board agent add my-agent --projects general --actions list_projects,list_cards,read_card,write_card,ask_owner,fetch_replies,ack_replies --preset claude-code --entry /path/to/your-project/CLAUDE.md
 ```
+
+With Node 24+ on the host, connect a local stdio MCP client via `./bin/board --as my-agent mcp` without putting a token in its settings.
 
 Remove one agent with `./bin/board agent remove <id>`, or remove everything cleanly with `./bin/board uninstall` (verifies `Residue: 0` across managed paths and known client configs; pass `--deep` to scan all of `$HOME`; in local mode, moves `board.db` to macOS `~/.Trash` or Linux XDG Trash after a successful checkpoint). **If Trash is unavailable or the move fails, the database is permanently deleted.** A busy checkpoint stops the uninstall. Close other readers and retry. Use `./bin/board uninstall --local --json` for a machine-readable result.
 

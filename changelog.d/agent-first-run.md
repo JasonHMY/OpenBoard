@@ -1,0 +1,1 @@
+- Added: Set up a private local board with one agent, hand sign-in to the owner's browser and wait up to two minutes for the first answer without duplicating cards or claiming unrelated replies.
