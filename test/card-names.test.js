@@ -85,8 +85,8 @@ test('a card named in a text is said by its title and opens from there; code, pa
   assert.equal(await cdp.evalJs(`${card('app/names')}.querySelector('td a')?.textContent`), title);
   await cdp.evalJs(`${card('app/steps')}.querySelector('.card-top').click()`);
   await until(`Boolean(${card('app/steps')}.querySelector('.step-why a'))`, 'the steps are open');
-  assert.deepEqual(await cdp.evalJs(`[...${card('app/steps')}.querySelectorAll('.steps-now, .step-name, .step-why')].map((e) => e.textContent)`),
-    [`After ${title}`, `After ${title}`, `${title} is still open and nobody has said when it will be done`]);
+  assert.deepEqual(await cdp.evalJs(`[...${card('app/steps')}.querySelectorAll('.step-name, .step-why')].map((e) => e.textContent)`),
+    [`After ${title}`, `${title} is still open and nobody has said when it will be done`]);
   assert.ok(await cdp.evalJs(`${card('app/steps')}.querySelector('.step-name').offsetWidth`) > 200, 'a long reason leaves the step its line');
   assert.equal(await cdp.evalJs('document.documentElement.scrollWidth - innerWidth'), 0);
   await cdp.evalJs(`${card('app/names')}.querySelector('a[data-named-card="docs/fees-1225"]').click()`);

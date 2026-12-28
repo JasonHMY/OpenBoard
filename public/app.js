@@ -83,6 +83,36 @@ function loadSavedDrafts() {
   } catch { /* ignore */ }
 }
 
+// Replies to independent questions whose answer this tab has not heard yet: the question, and a random mark that went
+// with the press. Never the words. A card's own question needs none of this, since the card carries its Undo.
+const PRESS_KEY = 'wb-reply-presses';
+const PRESS_KEPT_MS = 60_000; // well past the longest undo hold
+const presses = new Map();
+function loadPresses() {
+  if (IS_DEMO) return;
+  try {
+    for (const [qKey, press] of JSON.parse(sessionStorage.getItem(PRESS_KEY) ?? '[]')) presses.set(qKey, press);
+  } catch { /* ignore */ }
+}
+
+function persistPresses() {
+  if (IS_DEMO) return;
+  try {
+    if (presses.size) sessionStorage.setItem(PRESS_KEY, JSON.stringify([...presses]));
+    else sessionStorage.removeItem(PRESS_KEY);
+  } catch { /* ignore */ }
+}
+
+function forgetPress(qKey) {
+  if (presses.delete(qKey)) persistPresses();
+}
+
+function dropDrafts() {
+  ui.drafts.clear();
+  presses.clear();
+  persistPresses();
+}
+
 function persistDrafts() {
   if (IS_DEMO) return;
   try {
@@ -95,6 +125,7 @@ function persistDrafts() {
 }
 
 loadSavedDrafts();
+loadPresses();
 
 const t = (key) => STRINGS[ui.lang]?.[key] ?? STRINGS.en[key] ?? key;
 const fill = (key, values) => t(key).replace(/\{(\w+)\}/g, (_, name) => values[name]);
@@ -815,7 +846,15 @@ function labelReplyUndo(entries) {
     return [question, projectLabel(q.project), title].filter(Boolean).join(' / ');
   }).filter(Boolean);
   if (!names.length) return;
-  const about = names.join(', ');
+  // Two messages can name the same titles and questions. Then what this one chose goes first, where it is not cut off.
+  const mine = new Set(entries.map((entry) => entry.qKey));
+  const said = (q) => JSON.stringify([q.project, q.key ? aboutCard(q) : '', q.body]);
+  const others = [...ui.data.questions, ...ui.data.answered, ...[...pendingReplies.values()].map((entry) => entry.questionSnapshot)]
+    .filter((q) => q && !mine.has(qIdStr(q)));
+  const twins = typeof entries[0].group === 'string'
+    && entries.some(({ questionSnapshot: q }) => others.some((other) => said(other) === said(q)));
+  const chose = twins ? [...new Set(entries.map((entry) => entry.answerPreview))].join(', ') + ' - ' : '';
+  const about = chose + names.join(', ');
   const message = item.querySelector('.ds-toast-stack__msg');
   const copy = h('span', { class: 'undo-copy' }, h('span', { class: 'undo-about', text: about }));
   message.replaceWith(copy);
@@ -877,10 +916,54 @@ function newReply({ questionSnapshot, payload, answerPreview, group = null, undo
     persistDrafts();
   }
   pendingReplies.set(qKey, entry);
+  if (payload.batch_id_str && questionSnapshot.source !== 'card_you') {
+    presses.set(qKey, { mark: payload.batch_id_str, version: questionSnapshot.question_version, at: Date.now() });
+    persistPresses();
+  }
   return entry;
 }
 
+const pressMark = () => crypto.getRandomValues(new Uint32Array(4)).join('-');
+
+// Whether the reply on the board is the one this press saved. The same words sent from another page never count.
+const ownReply = (audit, mark, answer) => Boolean(answer?.reply_id_str && audit.data?.entries?.some(e => e.action === 'reply.send'
+  && e.detail?.batch_id_str === mark && e.target === `reply:${answer.reply_id_str}`));
+
+// A press that heard nothing, on this page or before it was loaded again: once the board shows its question answered,
+// the audit says whether that press did it, and only then is Undo offered.
+let recovering = null;
+function recoverReplies() {
+  recovering ??= findSavedReplies().finally(() => { recovering = null; });
+  return recovering;
+}
+
+async function findSavedReplies() {
+  const reqEpoch = sessionEpoch;
+  for (const [qKey, press] of presses) {
+    if (!pendingReplies.has(qKey) && Date.now() - press.at > PRESS_KEPT_MS) forgetPress(qKey);
+  }
+  const answeredQ = (qKey) => ui.data?.answered.find(q => qIdStr(q) === qKey);
+  const free = (qKey) => !pendingReplies.has(qKey) && !optimisticUndos.has(qKey);
+  const found = [...presses].filter(([qKey]) => free(qKey) && answeredQ(qKey));
+  if (!found.length || loggingOut) return;
+  const audit = await api('/owner/audit?limit=500');
+  if (reqEpoch !== sessionEpoch || loggingOut || audit.status !== 200) return;
+  for (const [qKey, press] of found) {
+    const answer = answeredQ(qKey);
+    if (!answer || !free(qKey)) continue;
+    forgetPress(qKey);
+    if (!ownReply(audit, press.mark, answer) || answer.fetched_at || !(Date.parse(answer.hold_until) > Date.now())) continue;
+    const entry = newReply({ questionSnapshot: { ...answer, question_version: press.version }, payload: {}, answerPreview: answer.reply });
+    flushOldestUndoableIfAtCap();
+    replySaved(entry, answer);
+    pillApi?.dismiss(); // whatever said it did not go through
+    render({ animateFlip: true });
+    sayReplied([entry], answer.reply_kind === 'option' ? fill('repliedChoice', { choice: answer.reply }) : t('repliedText'), UNDO_WINDOW_MS);
+  }
+}
+
 function replySaved(entry, data) {
+  forgetPress(entry.qKey);
   for (const key of [entry.draftKey, ...entry.earlier]) ui.drafts.delete(key);
   dropReplyNote(entry.questionSnapshot);
   persistDrafts();
@@ -900,7 +983,7 @@ async function queueReplyWithUndo({ q, payload, answerPreview, buttonEl, cardEl 
     cardEl.querySelectorAll('.decision-box button, .decision-box textarea').forEach((el) => { el.disabled = true; });
   }
 
-  const entry = newReply({ questionSnapshot: q, payload, answerPreview });
+  const entry = newReply({ questionSnapshot: q, payload: { ...payload, batch_id_str: pressMark() }, answerPreview });
   const label = buttonEl ? [...buttonEl.childNodes] : [];
   if (buttonEl) {
     buttonEl.classList.add('is-confirmed');
@@ -932,6 +1015,7 @@ async function queueReplyWithUndo({ q, payload, answerPreview, buttonEl, cardEl 
       return false;
     }
     if (reqEpoch !== sessionEpoch) return false;
+    if (!unconfirmed(r)) forgetPress(qKey); // the board has answered: saved, or refused
     if (r.status === 401) {
       restoreDraftOnFailure();
       handleUnauthorized(reqEpoch);
@@ -949,10 +1033,13 @@ async function queueReplyWithUndo({ q, payload, answerPreview, buttonEl, cardEl 
         } else {
           render({ animateFlip: true });
           showStatusError(tKnown(r.data?.error) || r.data?.message || r.data?.error || t('replyFailed'));
-          if (!r.status) await load({ preservePages: true });
+          if (unconfirmed(r)) {
+            await load({ preservePages: true });
+            await recovering; // the read above starts the check when it finds the question answered
+          }
         }
       }
-      return false;
+      return pendingReplies.has(qKey);
     }
 
     // 2. Server durably saved the reply inside its 5s hold_until window -> clear draft and show Undo toast.
@@ -1112,7 +1199,7 @@ const unconfirmed = r => !r?.status || r.status >= 500;
 
 async function answerTogether(rows) {
   const reqEpoch = sessionEpoch;
-  const group = crypto.getRandomValues(new Uint32Array(4)).join('-');
+  const group = pressMark();
   const entries = rows.filter(({ q }) => !pendingReplies.has(qIdStr(q)) && !optimisticUndos.has(qIdStr(q)))
     .map(({ q, option }) => newReply({ questionSnapshot: q, payload: { option, batch_id_str: group }, answerPreview: option, group, undoMs: BATCH_UNDO_MS }));
   if (!entries.length || loggingOut) return;
@@ -1172,8 +1259,7 @@ async function answerTogether(rows) {
     for (const entry of uncertain.splice(0)) {
       if (pendingReplies.get(entry.qKey) !== entry) continue;
       const answer = board?.answered.find(q => qIdStr(q) === entry.qKey);
-      if (answer?.reply_id_str && audit.data?.entries?.some(e => e.action === 'reply.send'
-          && e.detail?.batch_id_str === group && e.target === `reply:${answer.reply_id_str}`)) {
+      if (ownReply(audit, group, answer)) {
         replySaved(entry, answer);
       } else {
         pendingReplies.delete(entry.qKey);
@@ -1370,7 +1456,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
     entry.suppressedDismiss = true;
     entry.state = 'aborted';
   }
-  if (!preserveUncommittedDrafts) ui.drafts.clear();
+  if (!preserveUncommittedDrafts) dropDrafts();
   persistDrafts();
   cardUiState.clear();
   keptCards.clear();
@@ -1424,6 +1510,7 @@ async function load(options) {
       for (const resolve of batchChecks.splice(0)) resolve(ui.data === previous ? null : ui.data);
     }
   }
+  if (presses.size) recoverReplies();
 }
 
 async function readBoard({ preservePages = true, forceRender = false, userTriggered = false, reportFailure = userTriggered } = {}) {
@@ -2163,15 +2250,13 @@ function renderStepsRing(steps) {
 function renderStepsBox(steps, project) {
   const doneCount = steps.filter((s) => s.status === 'done').length;
   const allDone = doneCount === steps.length;
-  const activeStep = steps.find((s) => s.status === 'stop') ?? steps.find((s) => s.status === 'doing') ?? null;
   const segBar = h('div', { class: 'steps-segs', 'aria-hidden': 'true' },
     ...steps.map((s) => h('span', { class: `steps-seg s-${s.status}` })));
   return h('div', { class: 'steps-box' },
     h('div', { class: 'steps-row' },
       segBar,
       h('span', { class: `num steps-frac${allDone ? ' is-done' : ''}`, text: `${doneCount}/${steps.length}` }),
-      h('span', { class: 'sr-only', text: ` ${t('stepsLabel')}` }),
-      activeStep ? h('span', { class: `steps-now${activeStep.status === 'stop' ? ' stop' : ''}`, text: nameCards(activeStep.name, project) }) : null),
+      h('span', { class: 'sr-only', text: ` ${t('stepsLabel')}` })),
     h('ul', { class: 'steps-list' }, ...steps.map((s) => {
       const iconId = s.status === 'done' ? 'i-step-done' : s.status === 'doing' ? 'i-step-doing' : s.status === 'stop' ? 'i-step-stop' : 'i-step-todo';
       const statusText = t(`step_${s.status}`) || s.status;
@@ -2891,6 +2976,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
         type: 'button',
         class: 'ghost-btn',
         'data-reply-retry': issue.reply_id_str,
+        'aria-label': `${t('replyRetry')} ${projectLabel(c.project)} / ${c.title}`,
         text: t('replyRetry'),
         onclick: (ev) => {
           ev.stopPropagation();
@@ -2901,6 +2987,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
         type: 'button',
         class: 'ghost-btn',
         'data-reply-reopen': issue.reply_id_str,
+        'aria-label': `${t('replyReopen')} ${projectLabel(c.project)} / ${c.title}`,
         text: t('replyReopen'),
         onclick: (ev) => {
           ev.stopPropagation();
@@ -3867,10 +3954,12 @@ function answeredRowActions(q) {
   }
   let retryBtn;
   let reopenBtn;
+  const about = `${projectLabel(q.project)} / ${q.key ? aboutCard(q) : q.body}`;
   retryBtn = h('button', {
     type: 'button',
     class: 'ghost-btn',
     'data-reply-retry': replyIdStr,
+    'aria-label': `${t('replyRetry')} ${about}`,
     text: t('replyRetry'),
     onclick: () => retryOrReopenReply({ replyIdStr, action: 'retry', btnEl: retryBtn, peerBtns: [reopenBtn], statusEl }),
   });
@@ -3878,6 +3967,7 @@ function answeredRowActions(q) {
     type: 'button',
     class: 'ghost-btn',
     'data-reply-reopen': replyIdStr,
+    'aria-label': `${t('replyReopen')} ${about}`,
     text: t('replyReopen'),
     onclick: () => retryOrReopenReply({ replyIdStr, action: 'reopen', btnEl: reopenBtn, peerBtns: [retryBtn], statusEl }),
   });
@@ -5139,7 +5229,7 @@ if (!IS_DEMO) {
       const signedOut = !peerExpired && !event.newValue;
       if (signedOut) {
         discardRecoveredTask();
-        ui.drafts.clear();
+        dropDrafts();
         persistDrafts();
       }
       if (!peerExpired && event.newValue !== '') discardRecoveredTodos();

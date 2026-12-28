@@ -1,0 +1,1 @@
+- Fixed: `board up` and `board doctor` no longer treat the board's own address as another one when only its letter case, default port or trailing slash differs.

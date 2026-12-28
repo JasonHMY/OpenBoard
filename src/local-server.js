@@ -8,6 +8,7 @@ import { audit, migrate, tx } from './db.js';
 import { checkpointSqliteDbForArchive, createSqlitePool, openSqliteDbForHealthCheck, parseSqliteUrl } from './db-sqlite.js';
 import { agentsDir, isPidAlive } from './install.js';
 import { probeLocalServerLock } from './local-lock.js';
+import { sameBoard } from './relay.js';
 import { newAdminKey } from './secrets.js';
 
 export const SERVER_LAUNCHD_PLIST_NAME = 'io.openboard.server.plist';
@@ -92,7 +93,7 @@ export function localHistoryMatcher({ mode, home, url, adminKey }) {
   try {
     const cfg = readLocalEnv(home);
     if (cfg?.MODE !== 'local-sqlite' || !adminKey || cfg.BOARD_ADMIN_KEY !== adminKey ||
-        !cfg.BOARD_PORT || cfg.BOARD_PUBLIC_URL?.replace(/\/+$/, '') !== url ||
+        !cfg.BOARD_PORT || !cfg.BOARD_PUBLIC_URL || !sameBoard(cfg.BOARD_PUBLIC_URL, url) ||
         !owned(fs.lstatSync(localEnvPath(home)))) return;
     const file = parseSqliteUrl(cfg.DATABASE_URL);
     if (file === ':memory:') return;
@@ -418,10 +419,10 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
     const desiredPort = portProvided ? effPort : existingPort;
     const desiredUrl = urlProvided
       ? effUrl
-      : (portProvided && existingUrl === `http://127.0.0.1:${existingPort}` ? `http://127.0.0.1:${desiredPort}` : existingUrl);
+      : (portProvided && sameBoard(existingUrl, `http://127.0.0.1:${existingPort}`) ? `http://127.0.0.1:${desiredPort}` : existingUrl);
     const desiredTz = tzProvided ? effTz : existingTz;
 
-    if (desiredPort !== existingPort || desiredUrl !== existingUrl || desiredTz !== existingTz) {
+    if (desiredPort !== existingPort || !sameBoard(desiredUrl, existingUrl) || desiredTz !== existingTz) {
       const lockState = probeLocalServerLock(localLockPath(home));
       if (lockState.held) {
         throw new Error(

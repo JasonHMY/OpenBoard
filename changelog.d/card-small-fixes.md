@@ -1,0 +1,3 @@
+- Fixed: Screen readers now hear which card a delivery retry or a reopen belongs to.
+- Fixed: The current step is named once on an open card, and the last answer lines up with the rest of the card.
+- Fixed: Two compared choices under a heading now use the whole width on a computer.

@@ -1,0 +1,1 @@
+- Fixed: A reply to a standalone question that was saved while its answer got lost can still be undone, on the same page or after a reload.

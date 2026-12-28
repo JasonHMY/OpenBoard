@@ -847,7 +847,10 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
       hasReopen: Boolean(document.querySelector('[data-card="backend/qview-sync"] [data-reply-reopen]')),
       barText: document.querySelector('[data-card="backend/qview-sync"] .reply-issue-msg')?.textContent || '',
       hasStaleBadge: Boolean(document.querySelector('[data-card="backend/queue-worker"] [data-agent-stale]')),
+      names: [...document.querySelectorAll('[data-card="backend/qview-sync"] :is([data-reply-retry], [data-reply-reopen])')].map((x) => x.getAttribute('aria-label')),
     })`);
+    // A screen reader hears which card each of the two belongs to.
+    assert.deepEqual(issueUi.names, ['Retry delivery backend / Questions view sync card v2', 'Reopen decision backend / Questions view sync card v2']);
     assert.equal(issueUi.hasRetry, true);
     assert.equal(issueUi.hasReopen, true);
     assert.match(issueUi.barText, /hook offline/);
@@ -864,12 +867,14 @@ describe('Batch 3C-2: Task Composer, Cmd+K palette, shortcuts sheet & responsive
         supIsWarn: Boolean(b?.classList.contains('warn')),
         failHasRetry: Boolean(failRow?.querySelector('[data-reply-retry]')),
         failHasReopen: Boolean(failRow?.querySelector('[data-reply-reopen]')),
+        failNames: [...failRow?.querySelectorAll(':is([data-reply-retry], [data-reply-reopen])') ?? []].map((x) => x.getAttribute('aria-label')),
       };
     })()`);
     assert.equal(qViewCheck.supText, 'Updated');
     assert.equal(qViewCheck.supIsWarn, false);
     assert.equal(qViewCheck.failHasRetry, true);
     assert.equal(qViewCheck.failHasReopen, true);
+    assert.deepEqual(qViewCheck.failNames, ['Retry delivery backend / Questions view sync card v2', 'Reopen decision backend / Questions view sync card v2']);
 
     // Click Reopen on the failed reply -> restores qview-sync to Needs you!
     await cdp.evalJs(`document.querySelector('[data-nav-key="proj:__all__"]').click()`);

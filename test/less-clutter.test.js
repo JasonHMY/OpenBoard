@@ -275,3 +275,44 @@ describe('Less on the page', () => {
     assert.match(at.words, /^web, overdue \S/);
   });
 });
+
+async function tidy(t, size) {
+  const b = await startBoard({ BOARD_TZ: 'UTC' });
+  t.after(() => b.close());
+  await b.project('web');
+  const token = await b.addAgent('bot', { label: 'Build Bot' });
+  const act = async (action, input) => {
+    const { status, data } = await b.act(token, action, input);
+    assert.equal(status, 200, JSON.stringify(data));
+    return data;
+  };
+  const card = (key, fields) => act('write_card', { project: 'web', key, base: null, title: `Card ${key}`, ...fields });
+  await card('steps', { state: 'doing', steps: [{ name: 'Read the logs', status: 'done' }, { name: 'Fix the parser', status: 'doing' }] });
+  await card('pair', { state: 'you', ask: 'How to ship?', options: ['Now', 'Later'],
+    body: 'Options: Rollout\n- Now | Live at once\n- Later | Watch it for a day' });
+  await card('answered', { state: 'you', ask: 'Which day?', options: ['Friday', 'Monday'] });
+  const owner = await b.owner();
+  const q = (await owner('GET', '/owner/state')).data.questions.find((x) => x.key === 'answered');
+  assert.equal((await owner('POST', '/owner/reply', { question_id: q.id_str, option: 'Monday' })).status, 200);
+  const page = await openBoardPage(t, b, size);
+  await page.evalJs(`for (const key of ['steps', 'pair', 'answered']) unfold('[data-card="web/' + key + '"]')`);
+  await page.until(`el('[data-card="web/steps"] .steps-box') && el('[data-card="web/pair"] .v-opts') && el('[data-card="web/answered"] .last-ans')`);
+  return page;
+}
+
+for (const [width, height] of [[1280, 900], [390, 844]]) {
+  test(`at ${width}px the current step is named once, the last answer is plain text and two choices fill the row`, { skip }, async (t) => {
+    const { evalJs, until, clean } = await tidy(t, { width, height, mobile: width < 960 });
+    await until(`!document.getAnimations().some((a) => a.playState === 'running' && a.effect.getComputedTiming().iterations !== Infinity)`);
+    assert.equal(await evalJs(`el('[data-card="web/steps"] .card-body-wrap').textContent.split('Fix the parser').length - 1`), 1);
+    assert.deepEqual(await evalJs(`(() => { const s = getComputedStyle(el('[data-card="web/answered"] .last-ans')); return [s.borderLeftWidth, s.paddingLeft]; })()`), ['0px', '0px']);
+    const { row, options } = await evalJs(`(() => { const box = (x) => x.getBoundingClientRect().toJSON(); const v = el('[data-card="web/pair"] .v-opts');
+      return { row: box(v), options: [...v.querySelectorAll('.v-opt')].map(box) }; })()`);
+    assert.equal(options.length, 2);
+    const near = (a, b) => Math.abs(a - b) < 1;
+    assert.ok(near(options[0].left, row.left) && near(options[1].right, row.right), JSON.stringify({ row, options }));
+    assert.equal(options[0].top === options[1].top, width >= 960, 'side by side on a computer, one under the other on a phone');
+    assert.equal(await evalJs('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0);
+    await clean();
+  });
+}

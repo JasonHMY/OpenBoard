@@ -776,3 +776,104 @@ for (const kind of ['card decision', 'independent question']) {
     assert.equal((await raw('GET', '/owner/state')).data.questions[0].id_str, q.id_str);
   });
 }
+
+// The board saves the first reply, or never gets it, and the page hears nothing back.
+const cutFirstReply = (arrives) => `
+  if (self === top) {
+    const real = window.fetch;
+    window.fetch = async (url, init) => {
+      if (url !== '/owner/reply' || sessionStorage.getItem('cut')) return real(url, init);
+      sessionStorage.setItem('cut', '1');
+      ${arrives ? 'await real(url, init);' : ''}
+      window.cut = true;
+      return new Promise((resolve) => { window.fail = () => resolve(new Response('', { status: 502 })); });
+    };
+  }`;
+
+async function loneQuestion(t, { arrives = true } = {}) {
+  const ctx = await board(t);
+  await ctx.act('write_card', { project: 'web', key: 'other', title: 'Other work', state: 'doing', base: null });
+  await ctx.act('ask_owner', { project: 'web', question: 'Move the date?', options: ['Yes', 'No'] });
+  const page = await openBoardPage(t, ctx.b, { before: cutFirstReply(arrives) });
+  const read = async () => (await ctx.owner('GET', '/owner/state')).data;
+  return { ...ctx, ...page, read };
+}
+
+const typeAndSend = `(() => { const box = el('[data-question] textarea'); box.value = 'Move it'; box.dispatchEvent(new Event('input'));
+  el('[data-question] .reply-form button').click(); })()`;
+const undoButton = `el('.ds-toast-stack__item:not([data-leaving]) .ds-toast-stack__action')`;
+
+for (const reload of [true, false]) {
+  test(`a reply saved without an answer ${reload ? 'and a reload ' : ''}can still be undone, and is not sent twice`, { skip }, async (t) => {
+    const { evalJs, until, send, read, clean } = await loneQuestion(t);
+    await evalJs(typeAndSend);
+    await until('window.cut');
+    if (reload) await send('Page.reload');
+    else await evalJs('window.fail()');
+    await until(`window.cut !== ${reload} && ${undoButton}`);
+    assert.deepEqual(await evalJs(toasts), [STRINGS.en.repliedText]);
+    assert.equal(await evalJs(`el('[data-question]')`), null, 'no box left to send the words from again');
+    assert.deepEqual((await read()).answered.map((q) => q.reply), ['Move it']);
+    assert.deepEqual(await evalJs(`[sessionStorage.getItem('wb-reply-drafts'), sessionStorage.getItem('wb-reply-presses')]`), [null, null]);
+    await evalJs(`${undoButton}.click()`);
+    await until(`el('#async-pill .ds-async-pill__text').textContent === '${STRINGS.en.undone}' && el('[data-question] textarea')`);
+    assert.equal((await read()).questions.length, 1);
+    await clean();
+  });
+}
+
+test('an answer from another page is never claimed by a reply that did not arrive', { skip }, async (t) => {
+  const { evalJs, until, send, owner, read, clean } = await loneQuestion(t, { arrives: false });
+  await evalJs(typeAndSend);
+  await until('window.cut');
+  const { id_str } = (await read()).questions[0];
+  assert.equal((await owner('POST', '/owner/reply', { question_id: id_str, text: 'Move it', undo_window_ms: 15000 })).status, 200);
+  await send('Page.reload');
+  await until(`!window.cut && el('.focus-col .sec') && sessionStorage.getItem('wb-reply-presses') === null`);
+  assert.deepEqual(await evalJs(toasts), []);
+  assert.equal((await read()).answered.length, 1);
+  await clean();
+});
+
+test('signing out forgets a reply still unheard of', { skip }, async (t) => {
+  const { evalJs, until, clean } = await loneQuestion(t, { arrives: false });
+  await evalJs(typeAndSend);
+  await until('window.cut');
+  await evalJs('window.fail()');
+  await until(`el('[data-question] textarea')?.disabled === false`);
+  assert.notEqual(await evalJs(`sessionStorage.getItem('wb-reply-presses')`), null);
+  await evalJs(`el('#logout-side').click()`);
+  await until("el('.sign-in-box')");
+  assert.equal(await evalJs(`sessionStorage.getItem('wb-reply-presses')`), null);
+  await clean();
+});
+
+test('two batches that share title and question are told apart by what each one chose', { skip }, async (t) => {
+  const { b, act } = await board(t);
+  for (const n of [1, 2, 3, 4]) {
+    await act('write_card', { project: 'web', key: `slot-${n}`, base: null, title: 'Booking', state: 'you',
+      ask: 'Which slot?', suggest: `Slot ${n}`, options: [`Slot ${n}`, 'None'] });
+  }
+  const { evalJs, until, resize, clean } = await openBoardPage(t, b);
+  const stack = '.ds-toast-stack__item:not([data-leaving])';
+  for (const [n, picked] of [[1, ['Slot 1', 'Slot 2']], [2, ['Slot 3', 'Slot 4']]]) {
+    await evalJs(`el('.batch-row').click();
+      for (const row of all('#batch-list label')) if (${JSON.stringify(picked)}.includes(row.querySelector('.batch-pick').textContent)) row.querySelector('input').click();
+      el('#batch-send').click()`);
+    await until(`all('${stack} button').length === ${n}`);
+  }
+  for (const width of [390, 1280]) {
+    await resize(width, 844);
+    await until("!el('.ds-toast-stack').getAnimations({ subtree: true }).length");
+    const rows = await evalJs(`all('${stack}').map((x) => ({ text: x.querySelector('.undo-about').textContent,
+      shown: x.querySelector('.undo-about').checkVisibility(), name: x.querySelector('button').getAttribute('aria-label'), box: x.getBoundingClientRect().toJSON(), overflow: x.scrollWidth - x.clientWidth }))`);
+    for (const picked of [['Slot 1', 'Slot 2'], ['Slot 3', 'Slot 4']]) {
+      const [row, ...more] = rows.filter((x) => picked.every((slot) => x.text.includes(slot)));
+      assert.equal(more.length, 0, JSON.stringify(rows));
+      assert.ok(row && /^Slot \d, Slot \d/.test(row.text), JSON.stringify(rows));
+      assert.ok(row.name.includes(row.text), row.name);
+    }
+    assert.ok(rows.every(({ shown, box, overflow }) => shown && box.left >= 0 && box.right <= width && overflow <= 0), JSON.stringify(rows));
+  }
+  await clean();
+});
