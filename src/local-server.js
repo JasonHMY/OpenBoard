@@ -387,7 +387,9 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
   const conflict = detectModeConflict(root, home);
   if (conflict.hasDocker) {
     throw new Error(
-      `Docker mode settings already exist (${conflict.hasDotenv ? path.join(root, '.env') : path.join(home, 'install.env')}). Run "./bin/board uninstall" first, or keep using Docker mode.`,
+      `Docker mode settings already exist (${conflict.hasDotenv ? path.join(root, '.env') : path.join(home, 'install.env')}). ${env.BOARD_WORKSPACE
+        ? 'Keep the existing settings and this directory. See AGENT_INSTALL.md.'
+        : 'Run "./bin/board uninstall" first, or keep using Docker mode.'}`,
     );
   }
   if (!foreground) {
@@ -431,7 +433,7 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
       }
       if (hasAgentManifests(home)) {
         throw new Error(
-          `Refusing to change local port/URL (${existingUrl} -> ${desiredUrl}) while agents are installed in ${agentsDir(home)}. Remove agents or uninstall first so existing manifests do not break.`,
+          `Refusing to change local port/URL (${existingUrl} -> ${desiredUrl}) while agents are installed in ${agentsDir(home)}. Remove agents ${env.BOARD_WORKSPACE ? '' : 'or uninstall '}first so existing manifests do not break.`,
         );
       }
       if (desiredPort !== existingPort && await isPortBusy(desiredPort)) {
@@ -796,7 +798,9 @@ export async function getBoardStatus({ root, home, env = process.env } = {}) {
       healthy: false,
       local_env: localEnvPath(home),
       docker_env: modes.hasDotenv ? path.join(root, '.env') : path.join(home, 'install.env'),
-      recovery: 'Run "./bin/board uninstall --local" or "./bin/board uninstall --docker" to resolve the conflict.',
+      recovery: env.BOARD_WORKSPACE
+        ? 'Keep both settings files and this directory. See AGENT_INSTALL.md.'
+        : 'Run "./bin/board uninstall --local" or "./bin/board uninstall --docker" to resolve the conflict.',
     };
   }
   if (modes.hasLocal) {
@@ -996,6 +1000,8 @@ export function moveDbToTrash(dbPath, { env = process.env, platform = process.pl
 }
 
 export function cleanupLocalFiles({ home, env = process.env, platform = process.platform, checkOnly = false } = {}) {
+  // A private home has no Trash, so this cleanup would lose the database for good.
+  if (env.BOARD_WORKSPACE && !checkOnly) return { ok: false, note: 'Local files are always kept with --workspace.' };
   const lockPath = localLockPath(home);
   if (probeLocalServerLock(lockPath).held) {
     return { ok: false, note: `local server lock (${lockPath}) is still held; refusing to delete local files` };

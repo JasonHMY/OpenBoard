@@ -130,7 +130,9 @@ export function settings(env = process.env, { allowConflict = false } = {}) {
   if (modes.conflict && !allowConflict) {
     throw new CliError(
       2,
-      `Mode conflict: both local SQLite settings (${localEnvPath(home)}) and Docker settings (${modes.hasDotenv ? path.join(root, '.env') : path.join(home, 'install.env')}) exist. Run "./bin/board uninstall --local" or "./bin/board uninstall --docker" to resolve.`,
+      `Mode conflict: both local SQLite settings (${localEnvPath(home)}) and Docker settings (${modes.hasDotenv ? path.join(root, '.env') : path.join(home, 'install.env')}) exist. ${env.BOARD_WORKSPACE
+        ? 'Keep both settings files and this directory. See AGENT_INSTALL.md.'
+        : 'Run "./bin/board uninstall --local" or "./bin/board uninstall --docker" to resolve.'}`,
     );
   }
   const useLocal = modes.hasLocal && !modes.hasDocker;
@@ -1350,6 +1352,7 @@ Owner and setup:
   board doctor <agent_id> [--deep]      zero-residue check for one agent (exit 0 only on zero hits)
   board uninstall [--check] [--force] [--deep] [--local|--docker] [--json (local uninstall only)]
                                         remove agents, server/containers, volumes, images and files
+                                        with --workspace only --check runs; AGENT_INSTALL.md covers retiring one
 
 Agents (--as <id>, or BOARD_AGENT):
   board join --code <invite> --id <id> (--kind <kind> | --preset NAME) [--url URL] [--entry FILE]
@@ -1376,9 +1379,20 @@ Agents (--as <id>, or BOARD_AGENT):
 
 Exit codes: 0 done; 1 refused, failed or residue found; 2 usage error or the board cannot be reached.`;
 
+// The position where each text command's free text starts. Only that text may say "--workspace" after "--".
+const TEXT_AT = new Map([['ask', 2], ['reply', 2], ['search', 1], ['todo add', 3]]);
+
 export async function main(argv, env = process.env) {
   const { pos, flags } = parseArgs(argv);
   const [cmd, sub, ...rest] = pos;
+  // bin/board takes a leading --workspace. One that arrives here would be ignored, and the command would act on the
+  // default board.
+  // `reply --option` sends the option and ignores any text, so nothing after it is free text.
+  const ignoresText = cmd === 'reply' && flags.option !== undefined;
+  const textAt = (!ignoresText && TEXT_AT.get(cmd === 'todo' ? `todo ${sub}` : cmd)) || Infinity;
+  if (flags.workspace !== undefined || pos.slice(0, textAt).some((a) => /^--workspace(=|$)/.test(a))) {
+    throw new CliError(2, 'Use --workspace DIR before the command: board --workspace DIR <command>. Nothing was changed.');
+  }
   const allowConflict = !cmd || flags.help || ['help', 'status', '_stop-local', '_clean-local-files', '_uninstall-agents', '_list-manifest-paths', '_stop-relay', '_clean-relay-files'].includes(cmd);
   const s = settings(env, { allowConflict });
   const as = flags.as ?? env.BOARD_AGENT ?? null;
