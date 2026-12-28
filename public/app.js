@@ -2250,15 +2250,13 @@ function renderStepsRing(steps) {
 function renderStepsBox(steps, project) {
   const doneCount = steps.filter((s) => s.status === 'done').length;
   const allDone = doneCount === steps.length;
-  const activeStep = steps.find((s) => s.status === 'stop') ?? steps.find((s) => s.status === 'doing') ?? null;
   const segBar = h('div', { class: 'steps-segs', 'aria-hidden': 'true' },
     ...steps.map((s) => h('span', { class: `steps-seg s-${s.status}` })));
   return h('div', { class: 'steps-box' },
     h('div', { class: 'steps-row' },
       segBar,
       h('span', { class: `num steps-frac${allDone ? ' is-done' : ''}`, text: `${doneCount}/${steps.length}` }),
-      h('span', { class: 'sr-only', text: ` ${t('stepsLabel')}` }),
-      activeStep ? h('span', { class: `steps-now${activeStep.status === 'stop' ? ' stop' : ''}`, text: nameCards(activeStep.name, project) }) : null),
+      h('span', { class: 'sr-only', text: ` ${t('stepsLabel')}` })),
     h('ul', { class: 'steps-list' }, ...steps.map((s) => {
       const iconId = s.status === 'done' ? 'i-step-done' : s.status === 'doing' ? 'i-step-doing' : s.status === 'stop' ? 'i-step-stop' : 'i-step-todo';
       const statusText = t(`step_${s.status}`) || s.status;
@@ -2978,6 +2976,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
         type: 'button',
         class: 'ghost-btn',
         'data-reply-retry': issue.reply_id_str,
+        'aria-label': `${t('replyRetry')} ${projectLabel(c.project)} / ${c.title}`,
         text: t('replyRetry'),
         onclick: (ev) => {
           ev.stopPropagation();
@@ -2988,6 +2987,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
         type: 'button',
         class: 'ghost-btn',
         'data-reply-reopen': issue.reply_id_str,
+        'aria-label': `${t('replyReopen')} ${projectLabel(c.project)} / ${c.title}`,
         text: t('replyReopen'),
         onclick: (ev) => {
           ev.stopPropagation();
@@ -3954,10 +3954,12 @@ function answeredRowActions(q) {
   }
   let retryBtn;
   let reopenBtn;
+  const about = `${projectLabel(q.project)} / ${q.key ? aboutCard(q) : q.body}`;
   retryBtn = h('button', {
     type: 'button',
     class: 'ghost-btn',
     'data-reply-retry': replyIdStr,
+    'aria-label': `${t('replyRetry')} ${about}`,
     text: t('replyRetry'),
     onclick: () => retryOrReopenReply({ replyIdStr, action: 'retry', btnEl: retryBtn, peerBtns: [reopenBtn], statusEl }),
   });
@@ -3965,6 +3967,7 @@ function answeredRowActions(q) {
     type: 'button',
     class: 'ghost-btn',
     'data-reply-reopen': replyIdStr,
+    'aria-label': `${t('replyReopen')} ${about}`,
     text: t('replyReopen'),
     onclick: () => retryOrReopenReply({ replyIdStr, action: 'reopen', btnEl: reopenBtn, peerBtns: [retryBtn], statusEl }),
   });

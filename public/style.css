@@ -784,8 +784,6 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
 .steps-seg.s-stop { background: var(--stop); }
 .steps-frac { font-size: 12px; line-height: 16px; color: var(--muted); }
 .steps-frac.is-done { color: var(--done); }
-.steps-now { font-size: 12.5px; line-height: 18px; color: var(--muted); min-width: 0; }
-.steps-now.stop { color: var(--stop); font-weight: var(--w-strong); }
 .steps-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .step-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 8px; font-size: 13.5px; line-height: 19px; }
 .step-ic { width: 16px; height: 16px; flex: none; margin-top: 1.5px; color: var(--muted); }
@@ -817,8 +815,6 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
 .last-ans {
   font-size: 13px;
   color: var(--muted);
-  border-left: 3px solid var(--fill);
-  padding-left: 8px;
 }
 .agent-away { margin: 0; font-size: 13px; color: var(--muted); }
 .reply-issue-bar {
@@ -1485,13 +1481,15 @@ dialog.ds-drawer.pv-drawer[data-dragging] .pv-frame {
   font-size: 14px;
 }
 
-.v-metrics, .v-opts {
+.v-metrics {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 96px), 1fr));
+  gap: 12px 16px;
 }
-.v-opts > strong { grid-column: 1 / -1; }
-.v-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 96px), 1fr)); gap: 12px 16px; }
+/* Flex, not an auto-fit grid: a title across every column would keep the empty ones, and two choices would get half. */
+.v-opts { display: flex; flex-wrap: wrap; gap: 8px; }
+.v-opts > strong { flex: 0 0 100%; }
+.v-opts > .v-opt { flex: 1 1 130px; }
 .v-metric, .v-opt, .v-tabs, .v-disc { min-width: 0; overflow-wrap: anywhere; }
 /* Choices side by side are compared, so each keeps one ground of its own. */
 .v-opt { padding: 10px; border-radius: 12px; background: color-mix(in srgb, var(--sunk) 55%, transparent); }
@@ -1555,5 +1553,5 @@ dialog.ds-drawer.pv-drawer[data-dragging] .pv-frame {
   .card-top-acts.has-btns { flex: 1 0 100%; padding-left: 18px; }
   .has-btns > .card-chev { position: absolute; top: 12px; right: 14px; }
   .calm-list .has-btns > .card-chev { right: 2px; }
-  .v-opts { grid-template-columns: minmax(0, 1fr); }
+  .v-opts > .v-opt { flex-basis: 100%; }
 }
