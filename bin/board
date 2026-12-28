@@ -818,7 +818,8 @@ case ${1:-} in
     if legacy_install_check --local >/dev/null; then die 'pre-rename installation found. Keep it intact and see README for migration.'; fi
     if has_docker_mode; then die 'Docker settings or mode conflict. Keep the existing installation and check board detect --json.'; fi
     have_node24_sqlite || die 'install Node 24+ with built-in node:sqlite on this machine, then repeat first-run. Docker is not required.'
-    run_cli_host "$@" ;;
+    # Deliver signals directly to the foreground waiter, without leaving a child polling.
+    BOARD_ROOT="$root" BOARD_HOME="$board_home" BOARD_HOST_NODE24=1 exec node "$root/src/cli.js" "$@" ;;
   up) shift; cmd_up "$@" ;;
   down) shift; have_node24_sqlite || die 'local mode requires Node 24+ with built-in node:sqlite'; run_cli_host down "$@" ;;
   service) shift; have_node24_sqlite || die 'local mode requires Node 24+ with built-in node:sqlite'; run_cli_host service "$@" ;;

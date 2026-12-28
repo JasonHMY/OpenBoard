@@ -94,7 +94,7 @@ export function parseArgs(argv) {
     const name = a.slice(2, eq > 0 ? eq : undefined);
     let value = true;
     if (eq > 0) value = a.slice(eq + 1);
-    else if (!['json', 'force', 'local', 'deep', 'help', 'look', 'clear-options', 'clear-steps', 'allow-local-http', 'no-load', 'with-hook', 'foreground', 'seed', 'allow-repo-entry', 'dry-run', 'open'].includes(name)) {
+    else if (!['json', 'force', 'local', 'deep', 'help', 'look', 'clear-options', 'clear-steps', 'allow-local-http', 'no-load', 'with-hook', 'foreground', 'seed', 'allow-repo-entry', 'dry-run', 'open', 'wait'].includes(name)) {
       if (i + 1 >= argv.length) throw new CliError(2, `--${name} needs a value`);
       value = argv[++i];
     }
@@ -174,7 +174,7 @@ async function call(s, method, pathname, { token, admin = false, body } = {}) {
   if (body !== undefined) headers['content-type'] = 'application/json';
   let res;
   try {
-    res = await fetch(s.url + pathname, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    res = await fetch(s.url + pathname, { method, headers, signal: s.signal, body: body === undefined ? undefined : JSON.stringify(body) });
   } catch (e) {
     throw new CliError(2, `Cannot reach the board at ${s.url} (${e.cause?.code ?? e.message}). Is it running? Check with: ./bin/board status`);
   }
@@ -483,7 +483,6 @@ async function installAgent(s, id, opts, register) {
       : `Undo what was done with: ${undo}`;
     throw new CliError(1, `Adding ${id} stopped: ${e.message}. ${recovery}`);
   }
-  if (opts.quiet) return 0;
   const entry = manifest.entries.find((e) => e.type === 'marker_block' || e.type === 'file_created');
   out(`Agent ${id} added.`);
   out(`Token ${fingerprint(token)} saved to ${tokenPath(s.home, id)} (0600); it is not shown anywhere else.`);
@@ -1299,8 +1298,9 @@ async function relayDaemonCmd(s, flags) {
 const HELP = `board: the OpenBoard command line
 
 Local mode (zero server, zero Docker — requires Node 24+):
-  board --workspace DIR first-run [--preset NAME] [--port N] [--open]
+  board --workspace DIR first-run [--preset NAME] [--port N] [--open] [--wait[=SECONDS]]
                                         install or resume, optionally open the owner's browser
+                                        --wait waits up to 120 seconds for just the welcome reply
   board --workspace DIR open             open the owner's browser without touching agent replies
   board --workspace DIR <command>       use the same private local board for later commands
   board up [--port 8080] [--public-url URL] [--tz UTC] [--foreground] [--seed]
@@ -1381,15 +1381,20 @@ export async function main(argv, env = process.env) {
   switch (cmd) {
     case 'open':
     case 'first-run': {
-      if (sub || !env.BOARD_WORKSPACE) throw new CliError(2, 'usage: board --workspace DIR first-run [--preset NAME] [--port N] [--open]');
+      if (sub || !env.BOARD_WORKSPACE) throw new CliError(2, 'usage: board --workspace DIR first-run [--preset NAME] [--port N] [--open] [--wait[=SECONDS]]');
       const result = await firstRun(s, flags, {
         openOnly: cmd === 'open',
         applyPreset,
-        connect() {
-          const local = settings(env);
+        notice: err,
+        waiting: (seconds) => err(`Waiting for your answer to "Your first task" in the browser (up to ${seconds}s). Ctrl+C to pause.`),
+        connect(signal) {
+          const local = { ...settings(env), signal };
           return {
             admin: async (method, route, body) => must(await admin(local, method, route, body), 'Checking the local board'),
-            register: (id, options) => agentAdd(local, id, { ...options, quiet: true }),
+            instructions: (id) => entryBlock(id, [
+              ...entryLines(local, id, local.publicUrl),
+              `During setup use \`${boardCommand(local)} first-run --wait\` for the welcome card. Leave general replies and ack commands for later work.`,
+            ]),
             agent: async (token, route, body) => must(await call(local, body ? 'POST' : 'GET', '/api/v1/' + route,
               { token, body }), route),
           };
@@ -1473,7 +1478,8 @@ export async function main(argv, env = process.env) {
             noLoad: Boolean(flags['no-load']),
           });
         } catch (e) {
-          throw new CliError(2, e.message);
+          const recovery = env.BOARD_WORKSPACE ? ' Check service status and run open in the original workspace to restart manually.' : '';
+          throw new CliError(2, e.message + recovery);
         }
         if (flags.json) json(info);
         else out(`Local server service installed (${info.service_type}: ${info.service_path}${info.loaded ? ', loaded' : ', not loaded'}).`);

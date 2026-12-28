@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { manifestPath, readManifest, readToken, tokenPath } from '../src/install.js';
-import { readLocalEnv } from '../src/local-server.js';
+import { beginEntry, manifestPath, newManifest, readManifest, readToken, tokenPath, writeToken } from '../src/install.js';
+import { localUp, readLocalEnv } from '../src/local-server.js';
 import { REPO, freePort, reservePort, run, tempDir } from './helpers.js';
 
 function fixture(t) {
@@ -37,12 +40,81 @@ test ! -e headless
     return r.out;
   };
   const json = async (...args) => JSON.parse(await ok(...args));
+  const untouched = () => {
+    const db = new DatabaseSync(path.join(home, 'board.db'), { readOnly: true });
+    try {
+      return db.prepare("select count(*) as n from messages where kind in ('reply','task') and fetched_at is null and acked_at is null").get().n;
+    } finally { db.close(); }
+  };
   t.after(async () => {
     if (fs.existsSync(path.join(home, 'server.pid'))) await ok('down');
     assert.deepEqual(fs.readdirSync(outside), []);
   });
-  return { cwd, home, env, cli, ok, json };
+  return { cwd, home, env, cli, ok, json, untouched };
 }
+
+async function waitingProcess(t, { cwd, env }) {
+  const child = spawn(path.join(REPO, 'bin/board'),
+    ['--workspace', '.', 'first-run', '--preset', 'gemini-cli', '--open', '--wait'], { cwd, env });
+  const closed = once(child, 'close');
+  t.after(async () => {
+    if (child.exitCode == null && child.signalCode == null) child.kill();
+    await closed;
+  });
+  let out = '';
+  let err = '';
+  child.stdout.on('data', (chunk) => { out += chunk; });
+  await new Promise((resolve, reject) => {
+    child.stderr.on('data', (chunk) => {
+      err += chunk;
+      if (/waiting for/i.test(err)) resolve();
+    });
+    child.once('close', () => reject(new Error('Installer exited before waiting for the owner')));
+  });
+  return {
+    child, closed,
+    async result() {
+      const [code] = await closed;
+      assert.ok(!/wb[alsim]_|login#|Bearer /.test(out + err));
+      assert.equal(code, 0, err);
+      return JSON.parse(out);
+    },
+  };
+}
+
+test('a single foreground install stays available for a late choice while quick checks still work', { timeout: 20000 }, async (t) => {
+  const f = fixture(t);
+  const pending = await waitingProcess(t, f);
+  assert.equal((await f.json('first-run')).status, 'waiting');
+  assert.equal((await f.json('status', '--json')).healthy, true);
+  const [q] = await f.json('questions', '--json');
+  const other = (await f.json('--as', 'gemini-cli', 'ask', 'general', q.body, '--card', q.key)).question;
+  await f.ok('reply', other.id_str, q.options[0]);
+  assert.equal(pending.child.exitCode, null);
+  await f.ok('reply', q.id_str, '--option', q.options[0]);
+  const result = await pending.result();
+  assert.equal(result.status, 'delivered');
+  assert.equal(result.answer, q.options[0]);
+  assert.equal(f.untouched(), 1);
+  assert.equal(fs.readFileSync(path.join(f.cwd, 'browser'), 'utf8'), 'opened\n');
+});
+
+test('wait times out without consuming anything and an interrupted wait can be resumed after shutdown', { timeout: 20000 }, async (t) => {
+  const f = fixture(t);
+  const start = performance.now();
+  assert.equal((await f.json('first-run', '--preset', 'gemini-cli', '--wait=1')).status, 'waiting');
+  assert.ok(performance.now() - start >= 950);
+  const [q] = await f.json('questions', '--json');
+  const pending = await waitingProcess(t, f);
+  pending.child.kill('SIGTERM');
+  assert.equal((await pending.closed)[1], 'SIGTERM');
+  await f.ok('down');
+  assert.equal((await f.json('open')).status, 'opened');
+  assert.deepEqual(await f.json('questions', '--json'), [q]);
+  await f.ok('reply', q.id_str, 'Review my notes');
+  assert.equal((await f.json('first-run', '--wait')).answer, 'Review my notes');
+  for (const value of ['0', '121', 'forever']) assert.equal((await f.cli('first-run', '--wait=' + value)).code, 2);
+});
 
 test('first run opens only the owner browser, resumes after restart and acknowledges only its question', async (t) => {
   const { cwd, home, env, cli, ok, json } = fixture(t);
@@ -164,6 +236,7 @@ test('concurrent setup creates one Gemini card, preserves edits and never replac
   fs.writeFileSync(target, 'another installation');
   const service = await cli('service', 'install', '--type', 'launchd', '--no-load');
   assert.notEqual(service.code, 0);
+  assert.match(service.err, /service status.*open/i);
   assert.equal(fs.readFileSync(target, 'utf8'), 'another installation');
   const explicit = await json('service', 'install', '--type', 'systemd', '--no-load', '--json');
   assert.equal(explicit.loaded, false);
@@ -172,7 +245,7 @@ test('concurrent setup creates one Gemini card, preserves edits and never replac
 });
 
 test('a real option answered before the question checkpoint survives interruption and a lost receipt', async (t) => {
-  const { cwd, home, json, ok } = fixture(t);
+  const { cwd, home, json, ok, untouched } = fixture(t);
   const { url } = await json('first-run', '--preset', 'codex');
   const [q] = await json('questions', '--json');
   assert.deepEqual(q.options, ['Show me around', 'Explain customization']);
@@ -198,6 +271,7 @@ test('a real option answered before the question checkpoint survives interruptio
   const response = await json('first-run');
   assert.equal(response.status, 'delivered');
   assert.equal(response.answer, q.options[1]);
+  assert.equal(untouched(), 20, 'first-run must leave other replies unclaimed');
   const remaining = await json('--as', 'codex', 'replies');
   assert.equal(remaining.replies.length, 20);
   assert.equal(remaining.has_more, false);
@@ -211,3 +285,105 @@ test('a real option answered before the question checkpoint survives interruptio
   assert.equal(audit.filter((e) => e.action === 'reply.ack').length, 1);
   assert.equal(audit.filter((e) => e.action === 'card.write').length, 1);
 });
+
+test('another session can acknowledge the exact welcome answer, even if the browser cannot reopen', async (t) => {
+  const f = fixture(t);
+  await f.ok('first-run', '--preset', 'codex');
+  const [q] = await f.json('questions', '--json');
+  await f.ok('reply', q.id_str, '--option', q.options[0]);
+  const [r] = (await f.json('--as', 'codex', 'replies')).replies;
+  await f.ok('--as', 'codex', 'ack', r.reply_id_str);
+  fs.writeFileSync(path.join(f.cwd, 'headless'), '');
+  const result = await f.json('first-run', '--open', '--wait=1');
+  assert.equal(result.status, 'delivered');
+  assert.equal(result.answer, q.options[0]);
+  assert.equal(result.browser, 'failed');
+  assert.equal((await f.json('audit', '--json')).filter((e) => e.action === 'reply.ack').length, 1);
+});
+
+test('a prior failed receipt is not reported as delivered', async (t) => {
+  const f = fixture(t);
+  await f.ok('first-run', '--preset', 'codex');
+  const [q] = await f.json('questions', '--json');
+  await f.ok('reply', q.id_str, 'Example answer');
+  const [r] = (await f.json('--as', 'codex', 'replies')).replies;
+  await f.ok('--as', 'codex', 'ack', r.reply_id_str, '--status', 'failed', '--refusal', 'Not received');
+  const checked = await f.cli('first-run');
+  assert.notEqual(checked.code, 0);
+  assert.match(checked.err, /open.*owner/i);
+  assert.doesNotMatch(checked.all, /Example answer/);
+});
+
+test('a new private workspace explicitly identifies its scope and leaves the default installation alone', async (t) => {
+  const f = fixture(t);
+  const other = tempDir('existing-config');
+  const old = path.join(other, '.config', 'workboard-core');
+  const existing = path.join(other, '.config', 'openboard');
+  fs.mkdirSync(old, { recursive: true });
+  fs.mkdirSync(existing, { recursive: true });
+  fs.writeFileSync(path.join(existing, 'local.env'), 'preserve');
+  f.env.HOME = other;
+  f.env.BOARD_HOME = existing;
+  const result = await f.cli('first-run', '--preset', 'codex');
+  assert.equal(result.code, 0, result.err);
+  assert.match(result.err, /new private board.*original/i);
+  assert.equal(fs.readFileSync(path.join(existing, 'local.env'), 'utf8'), 'preserve');
+  assert.deepEqual(fs.readdirSync(old), []);
+  assert.doesNotMatch((await f.cli('first-run')).err, /new private board/i);
+});
+
+for (const stage of ['before creation', 'after token write']) {
+  test('interrupted registration safely resumes ' + stage + ' but not with a lost token', async (t) => {
+    const f = fixture(t);
+    const dir = fs.realpathSync(f.cwd);
+    const home = path.join(dir, 'data');
+    const root = fs.realpathSync(REPO);
+    const port = await freePort();
+    const env = { ...f.env, BOARD_HOME: home };
+    await localUp({ home, root, env, port, bootstrap: false });
+    const url = 'http://127.0.0.1:' + port;
+    const info = await fetch(url + '/admin/info', { headers: { authorization: 'Bearer ' + readLocalEnv(home).BOARD_ADMIN_KEY } });
+    const instance = (await info.json()).board_instance_id;
+    const id = 'gemini-cli';
+    const record = path.join(dir, 'first-run.json');
+    const original = JSON.stringify({ preset: id, root, port, instance });
+    fs.writeFileSync(record, original, { mode: 0o600 });
+    const pending = { ...newManifest(id, env), board_url: url, board_instance_id: instance };
+    beginEntry(home, pending, { type: 'site_agent_row', target: 'agents/' + id });
+    if (stage === 'after token write') {
+      beginEntry(home, pending, { type: 'secret_ref', path: tokenPath(home, id), key: null });
+      const created = await fetch(url + '/admin/agents', {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + readLocalEnv(home).BOARD_ADMIN_KEY, 'content-type': 'application/json' },
+        body: JSON.stringify({ id, kind: id, channel: 'pull', permissions: { v: 1, projects: ['general'],
+          actions: ['list_projects', 'list_cards', 'read_card', 'write_card', 'ask_owner', 'fetch_replies', 'ack_replies'] } }),
+      });
+      assert.equal(created.status, 201);
+      writeToken(home, id, (await created.json()).token);
+    }
+    assert.equal((await f.json('first-run')).status, 'waiting');
+    const entry = path.join(dir, 'project', 'GEMINI.md');
+    const contents = fs.readFileSync(entry, 'utf8');
+    assert.match(contents, /first-run --wait/);
+    const manifest = readManifest(home, id);
+    const marker = manifest.entries.find((e) => e.type === 'marker_block');
+    marker.status = 'pending';
+    const checkpoint = JSON.parse(fs.readFileSync(record, 'utf8'));
+    delete checkpoint.registered;
+    fs.writeFileSync(record, JSON.stringify(checkpoint));
+    fs.writeFileSync(manifestPath(home, id), JSON.stringify(manifest));
+    assert.equal((await f.json('first-run')).status, 'waiting');
+    assert.equal(fs.readFileSync(entry, 'utf8'), contents);
+    assert.ok(readManifest(home, id).entries.every((e) => e.status === 'done'));
+    assert.equal((await f.json('audit', '--json')).filter((e) => e.action === 'agent.add').length, 1);
+
+    fs.writeFileSync(record, original);
+    fs.renameSync(tokenPath(home, id), tokenPath(home, id) + '.before');
+    const snapshot = fs.readFileSync(manifestPath(home, id), 'utf8');
+    const stopped = await f.cli('first-run');
+    assert.notEqual(stopped.code, 0);
+    assert.match(stopped.err, /do not remove.*open.*owner/i);
+    assert.equal(fs.readFileSync(manifestPath(home, id), 'utf8'), snapshot);
+    assert.equal(fs.readFileSync(entry, 'utf8'), contents);
+  });
+}

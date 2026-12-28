@@ -82,23 +82,24 @@
 
 ### 方案 A：在独立目录安装本机版
 
-需要 **Node 24+** 和内置 SQLite，无需 Docker 或 `npm ci`。下面是自己在终端安装的步骤。已有安装就回原目录继续。已有源码就留在当前仓库，只创建独立目录，跳过切换目录和克隆。新安装选一个未占用的目录，任一步失败就停下。
+需要 **Node 24+** 和内置 SQLite，无需 Docker 或 `npm ci`。下面是自己在终端安装的步骤。独立目录不会查找或导入旧看板。已有卡片请使用原安装路径，找不到就先核对路径。已有源码就留在当前仓库，只创建独立目录，跳过切换目录和克隆。新安装选一个未占用的目录，任一步失败就停下。
 
 ```sh
 mkdir -m 700 "$HOME/OpenBoard-local"
 cd "$HOME/OpenBoard-local"
 git clone https://github.com/JasonHMY/OpenBoard.git && cd OpenBoard
 ./bin/board --workspace "$HOME/OpenBoard-local" detect --json
-./bin/board --workspace "$HOME/OpenBoard-local" first-run --preset codex --open
+./bin/board --workspace "$HOME/OpenBoard-local" first-run --preset codex --open --wait
 ```
 
 把 `codex` 换成当前助手对应的 `claude-code` 或 `gemini-cli` 即可。若检测到旧版、两种模式共存或已有其他安装，先按[安装指南](AGENT_INSTALL.md)核对。程序会挑选空闲的本机端口，隔离 `HOME` 和 `BOARD_HOME`，只把助手说明写进旁边的临时项目 `project/`。新助手只接入 `general`，按需拉取回复。请保留整个安装目录，别把它提交到 Git。
 
-回答后再运行一次 `first-run`，就能接收并确认回复。新开终端后回到原仓库（下面以新克隆为例），继续用同一份数据。只想打开主人页时用 `./bin/board --workspace "$HOME/OpenBoard-local" open`，不会读取或确认回复。
+在浏览器里回答即可，命令会等两分钟。若返回 `waiting`，在原目录运行 `first-run --wait` 继续等。去掉 `--wait` 可只查一次。如果运行环境关掉了看板进程，回到原仓库先用 `open` 恢复服务并打开主人页，它不会读取或确认回复。
 
 ```sh
 cd "$HOME/OpenBoard-local/OpenBoard"
-./bin/board --workspace "$HOME/OpenBoard-local" first-run
+./bin/board --workspace "$HOME/OpenBoard-local" open
+./bin/board --workspace "$HOME/OpenBoard-local" first-run --wait
 ./bin/board --workspace "$HOME/OpenBoard-local" status
 ./bin/board --workspace "$HOME/OpenBoard-local" --as codex cards general
 ```
