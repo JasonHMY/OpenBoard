@@ -29,6 +29,9 @@ describe('npm packaging (openboard-ai), tarball allowlist, and symlinked bin exe
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8'));
     const lock = JSON.parse(fs.readFileSync(path.join(REPO, 'package-lock.json'), 'utf8'));
     assert.equal(pkg.name, 'openboard-ai');
+    assert.match(pkg.description, /^[\x20-\x7e]+$/, 'keep the package description in printable ASCII');
+    assert.equal(lock.version, pkg.version);
+    assert.equal(lock.packages[''].version, pkg.version);
     assert.equal(lock.name, 'openboard-ai');
     assert.equal(lock.packages[''].name, 'openboard-ai');
     assert.equal(pkg.private, true, 'keep private:true until explicit maintainer npm publish approval');
