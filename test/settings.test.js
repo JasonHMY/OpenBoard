@@ -46,6 +46,22 @@ describe('settings.json: what is accepted', () => {
     for (const key of [...Object.keys(example), 'presets']) assert.match(doc, new RegExp(`\\| \`${key}[.\`]`), key);
   });
 
+  test('docs/customization.md places the file for a private installation and sorts what custom/ holds', () => {
+    const doc = read('docs/customization.md');
+    assert.match(doc, /--workspace DIR[^\n]*`DIR\/data\/custom\/settings\.json`/);
+    // The install guide forbids `up` for a private installation: it prints a sign-in link.
+    assert.match(doc, /^ *\| Private installation \| `\.\/bin\/board --workspace DIR down`, then `\.\/bin\/board --workspace DIR first-run`/m);
+    // Only settings.json is loaded; the rest of the layout is kept and applied by hand.
+    for (const [entry, how] of [['settings\\.json', 'loaded'], ['fork/style\\.css', 'by hand'], ['fork/words\\.md', 'by hand'], ['scripts/', 'you start']]) {
+      assert.match(doc, new RegExp(`^  ${entry} .*${how}`, 'm'), entry);
+    }
+    // The style example aims at sections the page really has.
+    const css = /```css\n([\s\S]*?)```/.exec(doc)?.[1] ?? '';
+    const aimed = [...css.matchAll(/data-section="([\w-]+)"/g)].map((found) => found[1]);
+    assert.ok(aimed.length, 'a css example that picks a section');
+    for (const id of aimed) assert.ok(Object.hasOwn(SECTION_TITLES, id), id);
+  });
+
   test('a bad field is skipped and named; the good ones beside it still count', () => {
     const { settings, problems } = parseSettings({
       name: 'Kept', language: 'fr', timezone: 'Mars/Base', script: 'x.js', css: 'body{}',

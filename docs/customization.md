@@ -6,10 +6,17 @@ nothing changes.
 
 ## Where the file goes
 
+The file goes in the board's data folder, not in the code. Find the way you run the board:
+
 | How the board runs | The file |
 |---|---|
-| `./bin/board up` | `~/.config/openboard/custom/settings.json` (`$BOARD_HOME/custom/settings.json` when `BOARD_HOME` is set) |
+| On this computer, by hand or as a login service: `./bin/board up`, or `openboard-ai up` from an installed package | `~/.config/openboard/custom/settings.json` (`$XDG_CONFIG_HOME/openboard/custom/settings.json` when that is set, `$BOARD_HOME/custom/settings.json` when `BOARD_HOME` is set) |
+| On this computer, as a private installation whose commands start `./bin/board --workspace DIR` ([AGENT_INSTALL.md](../AGENT_INSTALL.md)) | `DIR/data/custom/settings.json` |
+| In a container, with `docker compose` | in a folder you mount (below) |
 | Any folder you name | `$BOARD_CUSTOM_DIR/settings.json`; the path must be absolute |
+
+A checkout holds code only. Nothing in it is read as your settings, including a checkout kept inside a private
+installation. `BOARD_CUSTOM_DIR`, when set, wins over the data folder in every row.
 
 For a local board, put `BOARD_CUSTOM_DIR=/absolute/path` in `local.env` so that `board up` and the background service
 use the same folder, then restart the board.
@@ -146,7 +153,7 @@ A preset's name is lowercase letters, digits and dashes (up to 40), starting wit
 
 A field that is wrong is skipped and named at the top of the page; the rest still applies. If the file cannot be read as
 JSON, the last good settings stay until it can or the board restarts. The server log gives the reason, and so does this
-check, run from the checkout (or `$(npm root -g)/openboard-ai`):
+check, run from the checkout (or `$(npm root -g)/openboard-ai`) with your file's path from the table above:
 
 ```sh
 node src/settings.js ~/.config/openboard/custom/settings.json
@@ -155,21 +162,78 @@ node src/settings.js ~/.config/openboard/custom/settings.json
 `board uninstall` never deletes your settings. It leaves the `custom` folder, reports the data folder as still present and
 exits with 1. Move `custom` elsewhere first for a clean report.
 
+## Keeping your changes together
+
+Put everything of your own in the `custom` folder beside the data, laid out like this:
+
+```text
+custom/
+  settings.json    loaded by the board and the command line: appearance, headings, status names, presets
+  fork/style.css   your extra styles; nothing loads it, you copy it into your fork by hand
+  fork/words.md    page wording you changed (key, en, zh); nothing loads it, you apply it by hand
+  scripts/         your own programs; you start them
+```
+
+- OpenBoard reads `settings.json` only. `fork/` and `scripts/` are a convention for you: nothing checks, runs or
+  upgrades what is in them.
+- Presets have no files of their own. They go under `presets` in `settings.json`.
+- Keep tokens and passwords out of this folder. With Docker, everything in the mounted folder can be read inside the
+  container.
+
 ## Connecting your own scripts
 
-The board never runs your code, so a script runs beside it and talks to it:
+The board server never runs your code, and `settings.json` cannot name a script. A script runs beside the board and
+talks to it. Give it an agent of its own with only the access it needs; `board` below is the command you already use
+(`./bin/board`, `openboard-ai` or `./bin/board --workspace DIR`):
 
-- **Read or write cards, ask questions, fetch replies:** give the script its own agent and use the [HTTP API](api.md) or MCP.
-  Its permissions limit what it can reach.
-- **Be called when the owner replies:** use the host relay in [channels.md](channels.md): a webhook, or a command you list.
+```sh
+board agent add my-script --preset generic --projects general --actions list_cards,read_card
+board --as my-script cards general
+```
+
+- **Read or write cards, ask questions, fetch replies:** use the `board` command, the [HTTP API](api.md) or MCP. The
+  agent's permissions limit what it can reach.
+- **Be called when the owner replies:** use the host relay in [channels.md](channels.md): a webhook, or a command you
+  allow yourself.
 
 ## Changing more in a fork
+
+For what `settings.json` cannot do, change the code in a checkout you keep. Do not edit an installed package: the next
+install replaces it.
 
 | To change | Edit |
 |---|---|
 | Spacing, shapes and other styles | the end of `public/style.css`; each section carries `data-section="<name>"` |
-| Any other wording | `public/i18n.js`, keeping the `en` and `zh` keys the same |
-| What `settings.json` accepts | `src/settings.js` |
+| Any other wording | `public/i18n.js` |
+| What `settings.json` accepts | `src/settings.js`; keep it data only |
+
+1. Work on a branch of your own: `git switch -c my-board`.
+2. **Styles.** Write them in `custom/fork/style.css` between the two marker comments below, then copy the whole file to
+   the end of `public/style.css`. When you change it, replace the old block; do not add a second one.
+
+   ```css
+   /* my-board: start */
+   .sec[data-section="waiting"] { opacity: 0.8; }
+   /* my-board: end */
+   ```
+
+   The page's Content-Security-Policy does not load fonts or images from other sites. Leave the policy as it is.
+3. **Wording.** Headings, status names and the board's name need no fork. For other text, change it in
+   `public/i18n.js` under both `en` and `zh`, keep the keys and every `{placeholder}`, and note it in
+   `custom/fork/words.md`.
+4. **Check** with `npm test` (Node 24; the SQLite tests need nothing installed).
+5. **Restart** from your checkout, the way you normally start the board, then reload the page:
+
+   | How the board runs | Restart with |
+   |---|---|
+   | By hand | `./bin/board down`, then `./bin/board up` |
+   | Login service | `./bin/board down`, then `./bin/board service install` |
+   | Private installation | `./bin/board --workspace DIR down`, then `./bin/board --workspace DIR first-run`, or `service install` in its place for a login service ([AGENT_INSTALL.md](../AGENT_INSTALL.md)) |
+   | Docker | `docker compose up -d --build --wait`; the image holds its own copy of the code, so a plain restart keeps the old files |
+
+6. **Upgrade.** Commit your change, then merge the new version into your branch. If `public/style.css` or
+   `public/i18n.js` conflicts, keep the new version of the file and apply yours again from `custom/fork/`. Check and
+   restart as above.
 
 Leave `public/design-system/` and the other files in `SYNC_MANIFEST.json` as they are: they are copied from upstream and
-checked byte for byte. Run `npm test` before you use the result.
+checked byte for byte.

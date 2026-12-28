@@ -31,7 +31,8 @@
     "AGENT_INSTALL.md",
     "SECURITY.md",
     "docs/api.md",
-    "docs/channels.md"
+    "docs/channels.md",
+    "docs/customization.md"
   ],
   "keywords": [
     "openboard",
