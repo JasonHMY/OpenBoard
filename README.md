@@ -171,7 +171,7 @@ Minimal example changing the board name, accent color, sections, and adding a cu
 }
 ```
 
-After the first installation, save the file and check it with `node src/settings.js /path/to/custom/settings.json`. Name, color and section changes appear in about ten seconds. Reload for language, theme mode or the tab icon. To try the preset with read access in one project, run `./bin/board --workspace "$HOME/OpenBoard-local" agent add night-review --preset reviewer --projects general --actions list_cards,read_card`.
+After the first installation, save the file and check it with `node src/settings.js /path/to/custom/settings.json`. Name, color and section changes appear in about ten seconds. Reload for language, theme mode or the tab icon. Without a manual choice in the UI or `language` in `custom/settings.json`, the page follows your browser's preferred language (Chinese for `zh*`, English otherwise). To try the preset with read access in one project, run `./bin/board --workspace "$HOME/OpenBoard-local" agent add night-review --preset reviewer --projects general --actions list_cards,read_card`.
 
 ## Upgrading and Rollback
 
@@ -319,7 +319,7 @@ The first run reads the last 31 days; later runs only recalculate the days since
 |---|---|---|
 | `BOARD_PORT` | `8080` | Port on `127.0.0.1` for manual/Docker mode (`--workspace ... first-run` allocates a free port automatically) |
 | `BOARD_PUBLIC_URL` | `http://127.0.0.1:<port>` | Actual address used in login links and agent instructions |
-| `BOARD_TZ` | `UTC` | Time zone for times on the page (IANA name) |
+| `BOARD_TZ` | Local time zone on a new local board, `UTC` on Docker and standalone servers | IANA name. On first setup, `board up --tz` takes priority. To override a saved zone (including `UTC`), set `timezone` in [custom/settings.json](docs/customization.md). |
 | `BOARD_CUSTOM_DIR` | `<data>/custom` | Absolute path to the directory holding `settings.json` |
 | `BOARD_ADMIN_KEY` | random | Admin key for the CLI |
 | `POSTGRES_PASSWORD` | random | Database password |

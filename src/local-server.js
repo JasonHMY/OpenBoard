@@ -4,6 +4,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { hostTimeZone, isTimeZone } from './config.js';
 import { audit, migrate, tx } from './db.js';
 import { checkpointSqliteDbForArchive, createSqlitePool, openSqliteDbForHealthCheck, parseSqliteUrl } from './db-sqlite.js';
 import { agentsDir, isPidAlive } from './install.js';
@@ -23,6 +24,8 @@ export const serverLogPath = (home) => path.join(home, 'server.log');
 export const serverServicePath = (home) => path.join(home, 'server-service.json');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// The character check keeps a value from adding lines to local.env.
+const isSavableTimeZone = (tz) => /^[A-Za-z0-9_+/-]+$/.test(tz) && isTimeZone(tz);
 
 export function systemdQuote(s) {
   const escaped = String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '');
@@ -219,7 +222,7 @@ function formatLocalEnv(cfg) {
     `BOARD_ADMIN_KEY=${cfg.BOARD_ADMIN_KEY}`,
     `BOARD_PORT=${cfg.BOARD_PORT}`,
     `BOARD_PUBLIC_URL=${cfg.BOARD_PUBLIC_URL}`,
-    `BOARD_TZ=${cfg.BOARD_TZ}`,
+    `BOARD_TZ=${cfg.BOARD_TZ || ''}`,
   ];
   for (const [k, v] of Object.entries(cfg)) {
     if (known.has(k) || v === undefined || v === null) continue;
@@ -404,8 +407,8 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
   if (!Number.isInteger(effPort) || effPort < 1024 || effPort > 65535) {
     throw new Error('--port must be a number from 1024 to 65535');
   }
-  const effTz = tzProvided ? String(tz) : 'UTC';
-  if (!/^[A-Za-z0-9_+/-]+$/.test(effTz)) {
+  const effTz = tzProvided ? String(tz) : null;
+  if (tzProvided && !isSavableTimeZone(effTz)) {
     throw new Error('--tz must be an IANA time zone such as UTC or Europe/Berlin');
   }
   const effUrl = (urlProvided ? String(publicUrl) : `http://127.0.0.1:${effPort}`).replace(/\/+$/, '');
@@ -417,7 +420,8 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
   if (cfg) {
     const existingPort = Number(cfg.BOARD_PORT || 8080);
     const existingUrl = String(cfg.BOARD_PUBLIC_URL || `http://127.0.0.1:${existingPort}`).replace(/\/+$/, '');
-    const existingTz = String(cfg.BOARD_TZ || 'UTC');
+    // A missing value stays missing: the server then follows this computer.
+    const existingTz = String(cfg.BOARD_TZ || '');
     const desiredPort = portProvided ? effPort : existingPort;
     const desiredUrl = urlProvided
       ? effUrl
@@ -449,6 +453,10 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
       overwriteLocalEnvAtomic(home, cfg);
     }
   } else {
+    const freshTz = effTz ?? (env.BOARD_TZ?.trim() || hostTimeZone());
+    if (!isSavableTimeZone(freshTz)) {
+      throw new Error('BOARD_TZ must be an IANA time zone such as UTC or Europe/Berlin');
+    }
     if (await isPortBusy(effPort)) {
       throw new Error(`port ${effPort} on 127.0.0.1 is in use. Pick a free one: ./bin/board up --port 18080`);
     }
@@ -457,7 +465,7 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
       BOARD_ADMIN_KEY: newAdminKey(),
       BOARD_PORT: String(effPort),
       BOARD_PUBLIC_URL: effUrl,
-      BOARD_TZ: effTz,
+      BOARD_TZ: freshTz,
     };
     const res = createLocalEnvAtomic(home, freshCfg);
     cfg = res.env;

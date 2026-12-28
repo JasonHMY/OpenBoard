@@ -23,12 +23,9 @@ export function loadConfig(env = process.env) {
   } else if (!/^postgres(?:ql)?:\/\//i.test(databaseUrl)) {
     throw new Error('DATABASE_URL must start with postgres://, postgresql://, or sqlite:');
   }
-  const tz = envOr(env, 'BOARD_TZ', 'UTC');
-  try {
-    new Intl.DateTimeFormat('en', { timeZone: tz });
-  } catch {
-    throw new Error(`BOARD_TZ is not a valid IANA time zone: ${tz}`);
-  }
+  // Only a local installation (it has BOARD_LOCAL_ENV) follows the computer; servers and Docker stay on UTC.
+  const tz = envOr(env, 'BOARD_TZ', env.BOARD_LOCAL_ENV ? hostTimeZone() : 'UTC');
+  if (!isTimeZone(tz)) throw new Error(`BOARD_TZ is not a valid IANA time zone: ${tz}`);
   const previewOrigins = parsePreviewOrigins(env.BOARD_PREVIEW_ORIGINS ?? '', parsed.origin);
   const localLockPath = env.BOARD_LOCAL_LOCK ? String(env.BOARD_LOCAL_LOCK).trim() : null;
   const sqliteSyncRaw = env.BOARD_SQLITE_SYNC ? String(env.BOARD_SQLITE_SYNC).trim().toLowerCase() : null;
@@ -57,6 +54,21 @@ export function loadConfig(env = process.env) {
     loginLinkMinutes: intIn(envOr(env, 'BOARD_LOGIN_LINK_MINUTES', '15'), 1, 1440, 'BOARD_LOGIN_LINK_MINUTES'),
     sessionDays: intIn(envOr(env, 'BOARD_SESSION_DAYS', '7'), 1, 365, 'BOARD_SESSION_DAYS'),
   });
+}
+
+export function isTimeZone(tz) {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// An unusable host setting (for example an empty TZ) reads as undefined or Etc/Unknown: use UTC then.
+export function hostTimeZone() {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return tz && isTimeZone(tz) ? tz : 'UTC';
 }
 
 function parsePreviewOrigins(raw, publicOrigin) {

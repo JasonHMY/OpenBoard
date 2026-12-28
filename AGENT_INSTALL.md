@@ -50,6 +50,8 @@ Choose the AI client running this task. In T3 Code, follow the underlying client
 
 Tell the owner to answer **Your first task** under **Needs you** when the browser opens. They can choose **Show me around**, **Explain customization** or enter their own reply. Run the installer in the foreground. Give it time to start and wait for up to 120 seconds (allow at least 150 seconds for the command). If the tool returns a running process, stay with that process until it finishes.
 
+The welcome card follows the page language. The agent receives the original English option value even when the owner clicks a Chinese button. Free text is sent as written.
+
 ```sh
 ./bin/board --workspace "$HOME/OpenBoard-local" first-run --preset codex --open --wait
 ./bin/board --workspace "$HOME/OpenBoard-local" doctor
@@ -57,6 +59,8 @@ Tell the owner to answer **Your first task** under **Needs you** when the browse
 ```
 
 The installer selects a free loopback port and saves it, verifies local health and the board instance, and registers one pull agent. It requests only `--projects general --actions list_projects,list_cards,read_card,write_card,ask_owner,fetch_replies,ack_replies`. OpenBoard's existing permission rules include search and to-do actions with the corresponding card actions. Check `whoami` for the expected id, kind, channel, project and effective actions. If `write_card`, `read_card` or another required action is missing, skip the write and report the restriction. Never turn access on, change routes or register a second identity to get past a refusal.
+
+A new local board saves the computer's time zone unless you set `BOARD_TZ` first. Only `board up` accepts `--tz`. Keep any existing `local.env`, including a saved `UTC`. See [customization](docs/customization.md) to change the display time zone.
 
 Use the returned `entry` for daily work after the welcome exchange. During setup use only `first-run` to handle the answer. Do not run `replies` or `ack` separately. The CLI reads the private token itself. Never print, copy or commit secrets, a login URL, a token file, local settings or an owner session. The `--open` flag hands a single-use link directly to the desktop browser. Do not visit it with an agent browser, script the page, sign in, read browser storage or answer for the owner. Never use `up`, `init` or `login-link` to print a link for this flow.
 

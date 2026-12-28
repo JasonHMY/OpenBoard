@@ -1313,8 +1313,9 @@ Local mode (zero server, zero Docker — requires Node 24+):
                                         --wait waits up to 120 seconds for just the welcome reply
   board --workspace DIR open             open the owner's browser without touching agent replies
   board --workspace DIR <command>       use the same private local board for later commands
-  board up [--port 8080] [--public-url URL] [--tz UTC] [--foreground] [--seed]
+  board up [--port 8080] [--public-url URL] [--tz ZONE] [--foreground] [--seed]
                                         start local SQLite OpenBoard and print a one-time login link
+                                        new local boards use --tz, BOARD_TZ or the computer time zone, in that order
                                         --seed adds three sample cards only to an empty board
   board down [--force]                  stop the local OpenBoard server (and unload its service)
   board status [--json]                 show current mode, health, URL, database path and PID

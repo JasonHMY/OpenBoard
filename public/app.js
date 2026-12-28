@@ -28,11 +28,12 @@ const sectionOpen = (section) => ui.folds[section] ?? !['done-today', 'done-befo
 
 // The owner's own settings (docs/customization.md). The page carries what may be seen before sign-in; the rest comes with
 // the board and is gone after signing out. What this browser remembers wins over their language and appearance.
+// With neither, the page speaks Chinese to a Chinese browser and English to any other.
 const LOOK = JSON.parse((!IS_DEMO && document.querySelector('meta[name="ob-look"]')?.content) || '{}');
 const own = () => ui.data?.settings ?? LOOK;
 
 const ui = {
-  lang: LOOK.language ?? 'en',
+  lang: LOOK.language ?? (/^zh/i.test(navigator.language) ? 'zh' : 'en'),
   theme: LOOK.mode ?? 'auto',
   view: 'board', // 'board' | 'questions' | 'agents' | 'activity' | 'speed'
   project: ALL_PROJECT,
@@ -139,6 +140,16 @@ const t = (key) => own().words?.[ui.lang]?.[key] ?? STRINGS[ui.lang]?.[key] ?? S
 const fill = (key, values) => t(key).replace(/\{(\w+)\}/g, (_, name) => values[name]);
 const tKnown = (key) => (key ? (STRINGS[ui.lang]?.[key] ?? STRINGS.en[key] ?? '') : '');
 const $ = (id) => document.getElementById(id);
+// The card first-run makes (src/first-run.js) is stored in English. The page shows its title, and its own question and
+// options, in the page's language only while they are exactly as written. Nothing stored or sent changes.
+const WELCOME = new Map(['welcomeTitle', 'welcomeAsk', 'welcomeTour', 'welcomeCustomize'].map((key) => [STRINGS.en[key], key]));
+const welcomeWord = (text) => (WELCOME.has(text) ? t(WELCOME.get(text)) : text);
+const welcomeOptions = (options) => JSON.stringify(options) === JSON.stringify([STRINGS.en.welcomeTour, STRINGS.en.welcomeCustomize]);
+const isWelcomeCard = (c) => c?.project === 'general' && c.key === `welcome-${c.holder}`
+  && c.title === STRINGS.en.welcomeTitle && c.ask === STRINGS.en.welcomeAsk && welcomeOptions(c.options);
+const isWelcomeQuestion = (q) => q?.source === 'card_you' && q.body === STRINGS.en.welcomeAsk && welcomeOptions(q.options)
+  && isWelcomeCard(ui.data?.cards.find((c) => c.project === q.project && c.key === q.key));
+
 const currentLocale = () => (ui.lang === 'zh' ? 'zh-CN' : 'en-US');
 const prefersReducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -1005,7 +1016,7 @@ async function queueReplyWithUndo({ q, payload, answerPreview, buttonEl, cardEl 
   const label = buttonEl ? [...buttonEl.childNodes] : [];
   if (buttonEl) {
     buttonEl.classList.add('is-confirmed');
-    if (payload.option) buttonEl.textContent = `\u2713 ${payload.option}`;
+    if (payload.option) buttonEl.textContent = `\u2713 ${isWelcomeQuestion(q) ? welcomeWord(payload.option) : payload.option}`;
   }
   const restoreDraftOnFailure = () => {
     pendingReplies.delete(qKey);
@@ -2320,7 +2331,9 @@ function renderDecisionBox(c, q, cardEl, compared = []) {
   const qKey = qIdStr(q);
 
   const box = h('div', { class: 'decision-box', 'data-qkey': qKey || '' });
-  if (askText) box.append(h('div', { class: 'ask-text' }, saidText(askText, c.project)));
+  const welcome = isWelcomeQuestion(q);
+  const shown = (text) => (welcome ? welcomeWord(text) : text);
+  if (askText) box.append(h('div', { class: 'ask-text' }, saidText(shown(askText), c.project)));
   // A suggestion that is one of the options is said by that option's own button.
   const suggested = qKey ? suggestedOption({ suggest: suggestText, options }) : null;
   if (suggestText && !suggested) {
@@ -2368,7 +2381,7 @@ function renderDecisionBox(c, q, cardEl, compared = []) {
       const btn = h('button', {
         type: 'button',
         class: opt === suggested ? 'opt-btn opt-suggested' : 'opt-btn',
-        title: name === opt ? null : opt,
+        title: name === opt ? null : shown(opt),
         onclick: (ev) => {
           ev.stopPropagation();
           queueReplyWithUndo({
@@ -2379,7 +2392,7 @@ function renderDecisionBox(c, q, cardEl, compared = []) {
             cardEl,
           });
         },
-      }, name, opt === suggested && h('span', { class: 'sr-only', text: t('suggestedChoice') }));
+      }, shown(name), opt === suggested && h('span', { class: 'sr-only', text: t('suggestedChoice') }));
       return btn;
     })));
   }
@@ -2932,7 +2945,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
   entry.dotEl.className = `dot ${dotClass}`;
   entry.topEl.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
 
-  entry.titleRowEl.replaceChildren(h('span', { class: 'card-title', text: c.title }));
+  entry.titleRowEl.replaceChildren(h('span', { class: 'card-title', text: isWelcomeCard(c) ? welcomeWord(c.title) : c.title }));
 
   const subNodes = [];
   if (c.steps?.length) {
