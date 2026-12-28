@@ -312,7 +312,7 @@ for (const [width, height] of [[1280, 900], [390, 844]]) {
     const near = (a, b) => Math.abs(a - b) < 1;
     assert.ok(near(options[0].left, row.left) && near(options[1].right, row.right), JSON.stringify({ row, options }));
     assert.equal(options[0].top === options[1].top, width >= 960, 'side by side on a computer, one under the other on a phone');
-    assert.equal(await evalJs('document.documentElement.scrollWidth - innerWidth'), 0);
+    assert.equal(await evalJs('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0);
     await clean();
   });
 }
