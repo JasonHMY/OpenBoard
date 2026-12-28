@@ -14,54 +14,93 @@ export function findChrome() {
   return CHROME_PATHS.find((p) => fs.existsSync(p)) ?? null;
 }
 
-export async function openCdp(chromeBin, userDataDir, extra = []) {
+// Keep a test browser off the system keychain and background network services, and turn off Chrome's own crash
+// reporter. The operating system can still write a report if the browser crashes.
+const ISOLATION = ['--use-mock-keychain', '--password-store=basic', '--disable-breakpad', '--disable-background-networking'];
+
+// A browser that failed once is not launched again by this process: one fault must not become a pile of crashes.
+const broken = new Map();
+
+// How long a browser asked to quit has before it is killed.
+const QUIT_MS = 3000;
+
+export async function openCdp(chromeBin, userDataDir, extra = [], { startMs = 20000 } = {}) {
+  if (broken.has(chromeBin)) throw new Error(`Not launching Chrome again after: ${broken.get(chromeBin)}`);
   // Chrome picks the debugging port itself and writes it here, so nothing else can take it first.
   const portFile = path.join(userDataDir, 'DevToolsActivePort');
   fs.rmSync(portFile, { force: true });
   const proc = spawn(chromeBin, [
     '--headless=new',
-    ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
+    // The Linux CI runner cannot use the sandbox. CI is also set by task runners elsewhere, where it stays on.
+    ...(process.env.CI && process.platform === 'linux' ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-gpu',
     ...extra,
+    ...ISOLATION,
     '--remote-debugging-port=0',
     '--remote-debugging-pipe',
     `--user-data-dir=${userDataDir}`,
     'about:blank',
-  // Nothing is said over the pipe. Chrome quits when it closes, so a test run killed halfway leaves no browser behind.
+  // Only close() speaks over the pipe. Chrome quits when it closes, so a test run killed halfway leaves no browser behind.
   ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   for (const pipe of proc.stdio.slice(3)) {
     pipe.on('error', () => {});
     pipe.unref();
   }
 
+  // The first thing that goes wrong fails every waiting and later call. The message says what happened and where;
+  // the browser's own output can carry secrets and is never read.
+  let failure = null;
+  let closing = false;
+  let forced = false;
+  const pending = new Map();
+  const fail = (what) => {
+    if (failure) return;
+    failure = new Error(`Chrome ${what} (binary: ${chromeBin}, profile: ${userDataDir})`);
+    broken.set(chromeBin, failure.message);
+    for (const p of pending.values()) p.reject(failure);
+    pending.clear();
+  };
+  const gone = new Promise((resolve) => {
+    proc.once('error', (error) => {
+      fail(`could not start: ${error.code}`);
+      resolve();
+    });
+    proc.once('exit', (code, signal) => {
+      // close() expects a clean exit, or its own kill; any other end is a failure.
+      if (!(closing && (code === 0 || (forced && signal === 'SIGKILL')))) fail(`exited unexpectedly with ${signal ?? `code ${code}`}`);
+      resolve();
+    });
+  });
+
+  // One deadline covers the whole start, so a browser that stops answering part way does not hold the run.
+  const late = setTimeout(() => fail(`did not become ready within ${startMs / 1000} seconds`), startMs);
   let wsUrl = null;
-  for (let i = 0; i < 200; i += 1) {
+  while (!failure && !wsUrl) {
     try {
       const [port] = fs.readFileSync(portFile, 'utf8').split('\n');
-      const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-      const page = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
-      if (page) {
-        wsUrl = page.webSocketDebuggerUrl;
-        break;
-      }
+      const list = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1000) })).json();
+      wsUrl = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl)?.webSocketDebuggerUrl ?? null;
     } catch { /* wait */ }
-    await new Promise((r) => setTimeout(r, 100));
+    await Promise.race([gone, new Promise((r) => setTimeout(r, 100))]);
   }
-  if (!wsUrl) {
+  if (failure) {
+    clearTimeout(late);
     proc.kill('SIGKILL');
-    throw new Error('Chrome CDP did not start');
+    throw failure;
   }
 
   const ws = new WebSocket(wsUrl);
-  await new Promise((resolve, reject) => {
-    ws.addEventListener('open', resolve, { once: true });
-    ws.addEventListener('error', reject, { once: true });
+  // Whether a lost connection was our doing is settled as it happens: close() may begin before it is reported.
+  // A dying browser drops the connection first; give its exit a moment, as that says more.
+  let lost = null;
+  ws.addEventListener('close', () => {
+    if (closing) return;
+    lost = Promise.race([gone, new Promise((r) => setTimeout(r, 500))]).then(() => fail('closed its debugging connection'));
   });
 
   let nextId = 1;
-  const pending = new Map();
   const listeners = new Map();
   ws.addEventListener('message', (ev) => {
     const msg = JSON.parse(String(ev.data));
@@ -77,7 +116,9 @@ export async function openCdp(chromeBin, userDataDir, extra = []) {
     }
   });
 
+  const refused = () => failure ?? new Error('Chrome was closed before it answered');
   const send = (method, params = {}) => new Promise((resolve, reject) => {
+    if (failure || closing) return reject(refused());
     const id = nextId++;
     pending.set(id, { resolve, reject });
     ws.send(JSON.stringify({ id, method, params }));
@@ -93,11 +134,43 @@ export async function openCdp(chromeBin, userDataDir, extra = []) {
     }
     return res.result?.value;
   };
+  // Throws what went wrong, so a browser lost after the last call still fails the test.
   const close = async () => {
+    // Let a loss that has already happened show itself before our own closing begins.
+    await new Promise((r) => setTimeout(r, 50));
+    closing = true;
     try { ws.close(); } catch { /* ignore */ }
-    proc.kill('SIGKILL');
-    await new Promise((r) => proc.once('exit', r));
+    // Ask it to quit, so that it can take its child processes down itself. Killing it outright can orphan them.
+    proc.stdio[3].end(`${JSON.stringify({ id: 1, method: 'Browser.close' })}\0`);
+    const force = setTimeout(() => {
+      forced = true;
+      proc.kill('SIGKILL');
+    }, QUIT_MS);
+    await gone;
+    clearTimeout(force);
+    await lost;
+    for (const p of pending.values()) p.reject(refused());
+    pending.clear();
+    if (failure) throw failure;
   };
+  // A crashed tab leaves the browser running and its calls unanswered.
+  on('Inspector.targetCrashed', () => fail('tab crashed'));
+  try {
+    await new Promise((resolve, reject) => {
+      pending.set(0, { reject });
+      if (failure) reject(failure);
+      ws.addEventListener('open', () => {
+        pending.delete(0);
+        resolve();
+      }, { once: true });
+    });
+    await send('Inspector.enable');
+  } catch (error) {
+    proc.kill('SIGKILL');
+    throw error;
+  } finally {
+    clearTimeout(late);
+  }
   return { send, on, evalJs, close, pid: proc.pid };
 }
 

@@ -1897,13 +1897,25 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
   });
   server.requestTimeout = 30_000;
   server.headersTimeout = 15_000;
+  // A browser connects ahead of need and may never send a byte; server.close() would wait for that for ever.
+  const connections = new Set();
+  server.on('connection', (socket) => {
+    connections.add(socket);
+    socket.once('close', () => connections.delete(socket));
+  });
 
   return {
     server,
     pool,
     async close() {
       try {
-        await new Promise((resolve) => server.close(resolve));
+        const closed = new Promise((resolve) => server.close(resolve));
+        // A request already on its way gets a second to arrive. One that has begun is never cut off here.
+        const drop = setTimeout(() => {
+          for (const socket of connections) if (socket.bytesRead === 0) socket.destroy();
+        }, 1000);
+        await closed;
+        clearTimeout(drop);
         server.closeAllConnections?.();
         await pool.end();
       } finally {
