@@ -9,6 +9,13 @@ Contributors add fragment files under `changelog.d/` instead of editing this fil
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-29
+
+### Fixed
+
+- New local boards use the computer's time zone unless you set `BOARD_TZ` or pass `--tz` to `board up`. Existing boards keep their saved zone. Docker and standalone servers still default to UTC.
+- The page and built-in welcome card now follow the browser's preferred language (Chinese for `zh`, English otherwise). A manual choice still takes priority over the board's language setting and the browser default.
+
 ## [0.2.0] - 2026-12-29
 
 OpenBoard now takes an agent from a clean checkout to a first conversation on your own computer.
