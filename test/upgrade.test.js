@@ -305,7 +305,8 @@ for (const workspace of [false, true]) {
     const target = tempDir('up-release');
     checkout(old, false, revision);
     const sha = checkout(target, false)('create table if not exists upgraded (id integer);');
-    const dir = tempDir('private board');
+    // Match the launcher's physical workspace path even when TMPDIR is an alias, as on macOS.
+    const dir = fs.realpathSync(tempDir('private board'));
     const home = path.join(dir, 'data');
     const env = { PATH: dir + ':' + process.env.PATH, HOME: tempDir('up-user'), BOARD_HOME: home, BOARD_SERVICE_DIR: tempDir('up-services') };
     const opener = path.join(dir, process.platform === 'darwin' ? 'open' : 'xdg-open');
