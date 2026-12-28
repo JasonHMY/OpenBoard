@@ -95,6 +95,14 @@ function icon(value) {
   if (picture) {
     const body = Buffer.from(picture[2], 'base64');
     if (body.length > MAX_PICTURE_BYTES) refuse('is a picture over 64 KB');
+    const matches = {
+      'image/png': () => body.length >= 33 && body.toString('hex', 0, 16) === '89504e470d0a1a0a0000000d49484452'
+        && body.readUInt32BE(16) && body.readUInt32BE(20) && body.subarray(-8, -4).toString('ascii') === 'IEND',
+      'image/jpeg': () => body.toString('hex', 0, 3) === 'ffd8ff' && body.subarray(-2).toString('hex') === 'ffd9',
+      'image/webp': () => body.toString('ascii', 0, 4) === 'RIFF' && body.toString('ascii', 8, 15) === 'WEBPVP8',
+      'image/svg+xml': () => /^\s*(?:<\?xml[^>]*>\s*)?<svg[\s/>]/.test(body.toString('utf8')),
+    };
+    if (!matches[picture[1]]()) refuse('must match its image type');
     return { type: picture[1], body };
   }
   if (typeof value !== 'string' || !/^[a-z0-9-]+$/.test(value) || !validProjectIcon(value)) {
@@ -163,7 +171,7 @@ export function parseSettings(raw) {
   };
   const setList = (key, allowed) => (value, at) => {
     const kept = list(allowed)(value, at);
-    if (kept) settings[key] = kept;
+    if (kept && (kept.length || value.length === 0)) settings[key] = kept;
   };
   each(raw, '', {
     name(value, at) {

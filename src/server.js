@@ -306,7 +306,8 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       return res.end(body);
     }
     if (req.method === 'GET' && files[p]) {
-      const f = p === MANIFEST_ROUTE ? brand().manifest : files[p];
+      // The demo always links to the original manifest by its content hash.
+      const f = p === MANIFEST_ROUTE && url.searchParams.get('v') !== files[p].hash ? brand().manifest : files[p];
       if (p === '/demo-preview.html') {
         res.writeHead(200, {
           ...SECURITY_HEADERS,

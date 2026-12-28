@@ -3902,17 +3902,17 @@ function syncBoardView(d, main) {
   const hidden = order.filter((id) => own().hidden?.includes(id));
   for (const id of order) if (!hidden.includes(id)) mounts[id]();
 
-  // A to-do section holding only its add line does not make a page with something on it.
-  if (nextSections.every((sec) => sec === todos?.sec && todos.empty)) {
-    const gettingStarted = isAll && !d.cards.length && !d.questions.length && !ui.openTasks.length;
-    nextSections.unshift(gettingStarted ? firstSteps(visible) : h('div', { class: 'empty-box', text: t('noCards') }));
-  }
   // What the owner's settings hide is one press away at the end, and says when something in there waits for the owner.
   const away = Object.fromEntries(hidden.map((id) => [id, inSection.get(id)?.length ?? 0]));
   if ('you' in away) away.you += standaloneQs.length;
   if ('todos' in away) away.todos = todos?.waiting ?? 0;
   if ('tasks' in away) away.tasks = projTasks.length;
   const total = Object.values(away).reduce((sum, n) => sum + n, 0);
+  // A to-do section holding only its add line does not make a page with something on it.
+  if (!total && !d.has_more_open_tasks && nextSections.every((sec) => sec === todos?.sec && todos.empty)) {
+    const gettingStarted = isAll && !d.cards.length && !d.questions.length && !ui.openTasks.length;
+    nextSections.unshift(gettingStarted ? firstSteps(visible) : h('div', { class: 'empty-box', text: t('noCards') }));
+  }
   if (total || (todos && hidden.includes('todos')) || (d.has_more_open_tasks && hidden.includes('tasks'))) {
     nextSections.push(hiddenHead(total, attentionBadge({ you: away.you ?? 0, stop: away.stopped ?? 0, look: away.look ?? 0 })));
     if (ui.hiddenOpen) for (const id of hidden) mounts[id]();

@@ -76,10 +76,18 @@ describe('settings.json: what is accepted', () => {
     assert.ok(parseSettings(Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`k${i}`, 1]))).problems.length <= 20);
   });
 
+  test('only an explicit empty event list turns alerts off', () => {
+    const events = (events) => parseSettings({ notifications: { events } }).settings.notify;
+    assert.equal(events(['stop']), undefined);
+    assert.deepEqual(events([]), []);
+    assert.deepEqual(events(['you', 'stop']), ['you']);
+  });
+
   test('icons: a Lucide name or a small picture, never a path or an address', () => {
     for (const icon of ['rocket', PNG, 'data:image/svg+xml;base64,PHN2Zy8+']) assert.deepEqual(skipped({ icon }), [], icon.slice(0, 30));
     for (const icon of ['../../secret.png', '/etc/passwd', 'https://example.com/a.png', 'data:text/html;base64,AAAA', 'rocket:blue',
-      'constructor', '', `data:image/png;base64,${'A'.repeat(90_000)}`]) assert.deepEqual(skipped({ icon }), ['icon'], icon.slice(0, 30));
+      'constructor', '', 'data:image/png;base64,AAAA', PNG.replace('image/png', 'image/jpeg'),
+      `data:image/png;base64,${'A'.repeat(90_000)}`]) assert.deepEqual(skipped({ icon }), ['icon'], icon.slice(0, 30));
   });
 
   test('any accent is shaded until text and buttons can be read, in light and dark', () => {
@@ -182,7 +190,10 @@ describe('settings.json: what the server sends', () => {
     assert.equal(icon.headers.get('content-security-policy'), "default-src 'none'; sandbox");
     assert.equal((await fetch(`${b.base}/owner/state`)).status, 401);
     // The demo is not this board.
-    assert.doesNotMatch(await (await fetch(`${b.base}/demo`)).text(), /alert\(1\)|ob-look/);
+    const demo = await (await fetch(`${b.base}/demo`)).text();
+    assert.doesNotMatch(demo, /alert\(1\)|ob-look/);
+    const demoManifest = await (await fetch(b.base + /rel="manifest" href="([^"]+)"/.exec(demo)[1])).json();
+    assert.equal(demoManifest.name, 'OpenBoard');
 
     const owner = await b.owner();
     const { data } = await owner('GET', '/owner/state');
@@ -276,6 +287,25 @@ describe('settings.json: what the page does', { skip: !findChrome() && 'Chrome n
     c.save({});
     await page.evalJs('window.poll()');
     await page.until(`el('#settings-note').hidden && el('#brand-name').textContent === 'OpenBoard'`);
+    await page.clean();
+  });
+
+  test('hidden work is not an empty board, even before expanding it', async (t) => {
+    const { b } = await board(t, { sections: { hidden: ['doing', 'queued', 'stopped'] } });
+    const page = await openBoardPage(t, b);
+    assert.deepEqual(await page.evalJs(heads), ['hidden']);
+    assert.equal(await page.evalJs(`Boolean(el('.focus-col .empty-box'))`), false);
+    await page.evalJs(`el('[data-section="hidden"] button').click()`);
+    assert.equal(await page.evalJs(`Boolean(el('.focus-col .empty-box'))`), false);
+    await page.clean();
+  });
+
+  test('long board and section names fit a phone', async (t) => {
+    const word = 'W'.repeat(40);
+    const { b } = await board(t, { name: word, sections: { names: { doing: word, stopped: word } } });
+    const page = await openBoardPage(t, b, { width: 390, height: 844, mobile: true });
+    assert.equal(await page.evalJs('document.documentElement.scrollWidth'), 390);
+    assert.equal(await page.evalJs(`el('#top-more').getBoundingClientRect().right <= 390`), true);
     await page.clean();
   });
 
