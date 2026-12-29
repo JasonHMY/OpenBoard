@@ -299,8 +299,8 @@ button:disabled { opacity: var(--disabled-opacity); cursor: default; }
   min-height: 0;
   overflow: hidden auto;
   scrollbar-width: none;
-  margin-top: 10px;
-  padding-bottom: 10px;
+  margin: 10px -10px 0; /* to the panel's edge: a row in hand has room for its shadow */
+  padding: 0 10px 10px;
 }
 .side-glide { border-radius: 10px; background: var(--sunk); }
 .nav-list { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 1px; }
@@ -335,6 +335,12 @@ button:disabled { opacity: var(--disabled-opacity); cursor: default; }
   white-space: nowrap;
 }
 .pothers { position: relative; z-index: 1; margin-top: 1px; }
+/* Projects put in order by hand: the row in hand stands above the list and the others slide aside for it */
+#plist > .nav-row, #pothers-list > .nav-row, .proj-edit-row { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.sorting, .sorting * { cursor: grabbing !important; -webkit-user-select: none; user-select: none; }
+.sorting-row { position: relative; z-index: 2; }
+.sorting .sorting-row { background: var(--color-surface-raised) !important; box-shadow: var(--shadow-md), 0 0 0 1px var(--line); }
+.sorting :is(#plist, #pothers-list, #projects-list) > :not(.sorting-row) { transition: translate var(--dur-quick) var(--ease-std); }
 .pothers-btn { color: var(--muted); }
 .pothers-btn .nav-i { width: 14px; height: 14px; justify-self: center; transition: transform var(--dur-quick) var(--ease-std); }
 .pothers-btn[aria-expanded="true"] .nav-i { transform: rotate(90deg); }
@@ -844,6 +850,18 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
 .reply-issue-bar[hidden] { display: none; }
 .reply-issue-msg { color: var(--stop); font-weight: var(--w-med); min-width: 0; overflow-wrap: anywhere; }
 .reply-issue-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+/* Late, not failed: a line under the title in the colour of what is late, without a box of its own. */
+.reply-issue-bar.is-unclaimed { padding: 0 2px 12px 20px; border-top: 0; background: none; }
+.is-unclaimed .reply-issue-msg { color: var(--late); }
+#reassign-dialog form, .reassign-to { display: grid; gap: 6px; }
+#reassign-dialog form { gap: 14px; }
+#reassign-dialog .modal-head { margin: 0; }
+#reassign-dialog .task-select { color: var(--ink); width: 100%; min-width: 0; min-height: 44px; }
+#reassign-dialog p { margin: 0; overflow-wrap: anywhere; }
+#reassign-what { display: grid; gap: 4px; }
+#reassign-dialog dl { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 6px 14px; margin: 0; }
+#reassign-dialog dt, .reassign-to { color: var(--muted); font-size: 13px; }
+#reassign-dialog dd { margin: 0; max-height: 8lh; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* On the Questions page several stand open: the first one's answer is the solid one. */
 .panel .card ~ .card .opt-suggested {
   background: color-mix(in srgb, var(--card) 82%, transparent);
@@ -1041,6 +1059,8 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
 .q-body { font-size: 14px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .q-reply { border-left: 3px solid var(--fill); padding-left: 10px; font-size: 13.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .task-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; }
+.card-link { flex: 1 1 240px; min-width: 0; min-height: 32px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: 13px; scroll-margin-block: 80px; }
+.card-link:focus { outline: 2px solid var(--fill); outline-offset: -2px; }
 .task-select {
   border: 1px solid var(--line);
   border-radius: 8px;

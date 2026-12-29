@@ -568,7 +568,8 @@ async function api(pathname, body, { keepalive = false, unheard } = {}) {
   const epoch = sessionEpoch;
   const path = pathname.split('?')[0];
   // A network that drops without a word would otherwise hold these for good.
-  if (['/owner/state', '/owner/login', '/owner/reply', '/owner/reply/undo'].includes(path)) {
+  const reorder = body?.action === 'reorder';
+  if (['/owner/state', '/owner/login', '/owner/reply', '/owner/reply/undo'].includes(path) || reorder) {
     init.signal = AbortSignal.timeout(body ? 15_000 : 60_000);
   }
   let res, data;
@@ -595,8 +596,8 @@ async function api(pathname, body, { keepalive = false, unheard } = {}) {
   else if (valid && path === '/owner/audit') valid = Array.isArray(data.entries);
   if (valid) return { status: res.status, data };
 
-  // Replies and ticks reconcile their own group once, after settling their local state.
-  if (body && session && epoch === sessionEpoch && !loggingOut &&
+  // Replies, ticks and a new project order reconcile their own group once, after settling their local state.
+  if (body && !reorder && session && epoch === sessionEpoch && !loggingOut &&
       !['/owner/login', '/owner/logout', '/owner/reply', '/owner/reply/undo', '/owner/todo/state'].includes(path)) {
     await load({ preservePages: true });
   }
@@ -903,6 +904,150 @@ async function retryOrReopenReply({ replyIdStr, action, btnEl, peerBtns = [], st
   showStatusError(msg);
   await load({ preservePages: true, forceRender: true });
 }
+
+// ---- Give an answer its agent never picked up to another one. Only the owner's own press sends it: the list says first
+// who loses the answer and what the next one gets to see, and it never picks somebody else by itself.
+const reassignDialog = h('dialog', { id: 'reassign-dialog', class: 'modal', 'aria-labelledby': 'reassign-title' });
+document.body.append(reassignDialog);
+let reassign = null; // what the open list is about: { id: the card, replyIdStr, from: the agent's id, busy, over }
+
+// The server says who may take the card over; the page only adds their names.
+const reassignTargets = (c) => ui.data.agents.filter((a) => c.unclaimed_reply.eligible_agents.includes(a.id));
+const unclaimedCard = (id, replyIdStr) => ui.data?.cards.find((c) => cardId(c) === id && c.state === 'waiting'
+  && c.unclaimed_reply?.reply_id_str === replyIdStr);
+
+// Names need not be unique. Where two agents show the same one, and only there, the id says which is meant.
+function agentNamed(id) {
+  const name = agentName(id);
+  return ui.data?.agents.some((a) => a.id !== id && agentName(a.id) === name) ? `${name} (${id})` : name;
+}
+
+function openReassign(c) {
+  const replyIdStr = c.unclaimed_reply.reply_id_str;
+  if (loggingOut || reassignDialog.open || ownerWrites.has('reply:' + replyIdStr)) return;
+  const targets = reassignTargets(c);
+  reassign = { id: cardId(c), replyIdStr, from: c.unclaimed_reply.agent_id, busy: false, over: false };
+  const about = (label, text) => text && [h('dt', { text: t(label) }), h('dd', { text })];
+  reassignDialog.replaceChildren(h('form', { onsubmit: sendReassign },
+    h('div', { class: 'modal-head' },
+      h('h2', { id: 'reassign-title', text: t('replyReassignTitle') }),
+      h('button', { type: 'button', class: 'util-btn', 'data-ds-instant': true, text: t('close'), onclick: () => reassignDialog.close() })),
+    h('label', { class: 'reassign-to' }, h('span', { text: t('taskReassign') }),
+      h('select', { class: 'task-select', 'aria-describedby': 'reassign-what', onchange: () => { sayReassign(''); syncReassign(); } })),
+    h('div', { id: 'reassign-what', 'aria-live': 'polite' }, h('p'), h('p')),
+    h('dl', {}, about('replyReassignCard', `${projectLabel(c.project)} / ${cardTitle(c)}`), about('replyReassignQuestion', c.unclaimed_reply.question),
+      about('replyReassignAnswer', c.unclaimed_reply.text)),
+    h('p', { class: 'form-err', role: 'alert' }),
+    h('button', { type: 'submit', class: 'pri-btn' })));
+  reassignDialog.querySelector('[type="submit"]').style.overflowWrap = 'anywhere'; // an id may be one long word
+  fillReassign(targets, targets.length === 1 ? targets[0].id : '');
+  syncReassign();
+  reassignDialog.showModal();
+  reassignDialog.querySelector('select').focus();
+}
+
+function fillReassign(targets, chosen) {
+  const select = reassignDialog.querySelector('select');
+  select.replaceChildren(h('option', { value: '', text: t('newTaskPickAgent') }),
+    ...targets.map((a) => h('option', { value: a.id, text: agentNamed(a.id) })));
+  select.value = chosen;
+}
+
+const sayReassign = (text) => { reassignDialog.querySelector('[role="alert"]').textContent = text; };
+
+// Runs on every change of the choice and on every refresh. The options are only replaced when they differ, which
+// would otherwise close a list the owner is looking at.
+function syncReassign() {
+  const select = reassignDialog.querySelector('select');
+  const button = reassignDialog.querySelector('[type="submit"]');
+  const c = unclaimedCard(reassign.id, reassign.replyIdStr);
+  if (!reassign.busy && !reassign.over) {
+    if (!c) {
+      reassign.over = true;
+      sayReassign(t('replyReassignGone'));
+    } else {
+      const targets = reassignTargets(c);
+      const same = targets.length === select.options.length - 1
+        && targets.every((a, i) => a.id === select.options[i + 1].value && agentNamed(a.id) === select.options[i + 1].textContent);
+      if (!same) {
+        const was = select.value;
+        const still = targets.some((a) => a.id === was);
+        fillReassign(targets, still ? was : '');
+        if (!targets.length) sayReassign(t('replyReassignNobody'));
+        else if (was && !still) sayReassign(t('newTaskAgentGoneErr'));
+      }
+    }
+  }
+  const to = select.value ? select.selectedOptions[0].textContent : '';
+  const agent = ui.data?.agents.find((a) => a.id === select.value);
+  const sees = to && fill(allowsPerm(agent?.permissions?.actions, 'read_card') ? 'replyReassignSeesCard' : 'replyReassignSees', { to });
+  const lines = reassignDialog.querySelector('#reassign-what').children;
+  [fill('replyReassignLoses', { from: agentNamed(reassign.from) }), sees].forEach((text, i) => {
+    if (lines[i].textContent !== text) lines[i].textContent = text;
+  });
+  button.textContent = reassign.busy ? t('saving') : to ? fill('replyReassignTo', { to }) : t('replyReassign');
+  const focused = document.activeElement;
+  select.disabled = reassign.busy || reassign.over;
+  button.disabled = reassign.busy || reassign.over || !to;
+  // A control that is switched off lets go of the focus.
+  if (reassignDialog.open && focused?.disabled) reassignDialog.querySelector('.modal-head button').focus();
+}
+
+async function sendReassign(ev) {
+  ev.preventDefault();
+  const job = reassign;
+  const select = reassignDialog.querySelector('select');
+  const target = 'reply:' + job.replyIdStr;
+  if (loggingOut || job.busy || job.over || !select.value || ownerWrites.has(target)) return;
+  const to = select.selectedOptions[0].textContent;
+  const alike = to !== agentName(select.value);
+  const reqEpoch = sessionEpoch;
+  job.busy = true;
+  ownerWrites.add(target);
+  sayReassign('');
+  syncReassign();
+  const r = await api('/owner/reply/retry', { action: 'reassign', reply_id: job.replyIdStr, agent_id: select.value });
+  if (reqEpoch !== sessionEpoch) return;
+  if (r.status === 401) {
+    handleUnauthorized(reqEpoch);
+    return;
+  }
+  ownerWrites.delete(target);
+  job.busy = false;
+  // The owner may have closed the list, or opened one about another card, while this was on its way.
+  const shown = () => reassignDialog.open && reassign === job;
+  if (r.status === 200) {
+    // The pill cuts a long line short, and with it the id that tells two agents apart. A notice shows all of it.
+    if (alike) undoStack.push(fill('replyReassigned', { to }));
+    else showStatusDone(fill('replyReassigned', { to }));
+    job.over = true;
+    await load({ preservePages: true, forceRender: true });
+    if (reqEpoch === sessionEpoch && shown()) reassignDialog.close();
+    return;
+  }
+  await load({ preservePages: true, forceRender: true });
+  if (reqEpoch !== sessionEpoch) return;
+  const msg = unconfirmed(r) ? t('ownerWriteFailed')
+    : unclaimedCard(job.id, job.replyIdStr) ? tKnown(r.data?.error) || t('replyReassignFailed') : t('replyReassignGone');
+  if (!shown()) {
+    showStatusError(msg);
+    return;
+  }
+  syncReassign();
+  sayReassign(msg);
+  if (!job.over) reassignDialog.querySelector('[type="submit"]').focus();
+}
+
+wireModalDialog(reassignDialog);
+// The button that opened it may have been drawn again since, or be gone with what it offered.
+reassignDialog.addEventListener('close', () => {
+  if (reassignDialog.open) return; // opened again before this was told
+  reassignDialog.replaceChildren(); // the answer does not stay on the page, least of all after signing out
+  const card = reassign && cardRegistry.get(reassign.id);
+  const button = card?.issueBarEl.querySelector('[data-reply-reassign]');
+  if (button && ownerWrites.has('reply:' + reassign.replyIdStr)) button.disabled = true;
+  (button && !button.disabled ? button : card?.topEl)?.focus({ preventScroll: true });
+});
 
 // What a message's replies become once it can no longer take them back.
 function settleReplies(entries) {
@@ -1539,6 +1684,10 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
       }
     } catch { expired = false; }
   }
+  // Signing in again leads back to the card in the address. Signing out leaves no trace of it.
+  if (!preserveUncommittedDrafts) leaveCard();
+  else if (cardInAddress() !== null) wantCard(cardInAddress());
+  cardNote = '';
   recoveredTodos = expired ? todoDrafts() : [];
   const draft = $('compose-text').value;
   if (preserveUncommittedDrafts && draft.trim()) {
@@ -1547,6 +1696,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   sessionEpoch += 1;
   closeInvite();
   ownerWrites.clear();
+  orderWrite = null;
   loggingOut = false;
   loadSeq += 1;
   loadingMoreTasks = false;
@@ -1586,6 +1736,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   if ($('projects-dialog')?.open) $('projects-dialog').close();
   $('projects-sheet').close();
   $('batch-dialog').close();
+  reassignDialog.close();
   render();
 }
 
@@ -1695,6 +1846,7 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
   ui.openTasks = allTasks;
   keepOpenedCards(data, asked);
   notifyNewAttention(ui.data, data);
+  if (orderWrite) data.projects = inOrder(data.projects, orderWrite.want);
   ui.data = data;
   pruneSyncedReplies(data, seq);
   pruneTodoPresses(seq);
@@ -1702,12 +1854,14 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
     if (item.cid && todoAdds.get(item.cid)?.project === item.project) todoAdds.delete(item.cid);
   }
   if ($('batch-dialog').open) openBatch();
+  if (reassignDialog.open) syncReassign();
 
   const visibleProjects = data.projects.filter((p) => !p.hidden);
   if (ui.project !== ALL_PROJECT && !visibleProjects.some((p) => p.name === ui.project)) {
     ui.project = ALL_PROJECT;
   }
   if (userTriggered) showStatusDone(t('synced'));
+  if (wantedCard !== null && (asked.has(wantedCard) || !CARD_NAME.test(wantedCard)) && showWantedCard()) return;
 
   if (!forceRender && deferForSelection()) {
     renderChrome();
@@ -1890,6 +2044,7 @@ function projectIcon(value) {
 }
 
 function selectProject(proj) {
+  leaveCard();
   const changed = ui.view !== 'board' || ui.project !== proj;
   ui.view = 'board';
   ui.project = proj;
@@ -1907,6 +2062,7 @@ for (const row of [$('mobile-projects'), $('mobile-views')]) {
 }
 
 function selectView(view) {
+  leaveCard();
   ui.view = view;
   remember('wb-tab', view);
   if (view === 'activity') loadAudit();
@@ -1963,7 +2119,7 @@ function syncSideGlide() {
   const layerEl = $('side-glide');
   if (!scrollEl || !layerEl) return;
   const signedIn = Boolean(ui.data);
-  if (!signedIn || $('side').hidden) {
+  if (!signedIn || $('side').hidden || drag?.up || sliding) { // while rows move, the open one wears its own ground
     scrollEl.dataset.glideActive = 'false';
     sideGlideHandle = glide(layerEl, null);
     return;
@@ -1993,6 +2149,7 @@ function renderChrome() {
   syncNotificationControls();
   syncUndoStackLabel();
   syncLoadError();
+  syncCardNote();
   for (const img of document.querySelectorAll('.brand-icon')) if (img.getAttribute('src') !== iconSrc()) img.src = iconSrc();
   const skipped = own().problems ?? [];
   $('settings-note').textContent = fill('settingsSkipped', { list: skipped.join(', ') });
@@ -2073,6 +2230,7 @@ function renderChrome() {
   $('side-settings').title = ui.sideFolded ? t('settings') : '';
 
   if (!signedIn) {
+    letGo(false);
     if (!unreadBoard && $('side-menu').matches(':popover-open')) $('side-menu').hidePopover();
     $('view-title').textContent = t('title');
     syncSideGlide();
@@ -2145,6 +2303,7 @@ function renderChrome() {
     let list = pothers.querySelector(':scope > .nav-list');
     if (!list) {
       list = h('div', { class: 'nav-list', id: 'pothers-list' });
+      sortByHand(list, $('side-scroll'));
       pothers.replaceChildren(h('button', {
         type: 'button',
         class: 'nav-row pothers-btn',
@@ -2200,8 +2359,224 @@ function renderChrome() {
     tab('manage', 'mview', openProjectsDialog, null, t('manageProjects')),
   ]);
 
+  if ($('projects-dialog').open) syncProjectRows();
+  // The list changed under the row in hand: what is seen no longer says where it would land.
+  if (drag?.up && !sameList([...drag.list.children], drag.rows.map((r) => r.el))) letGo(false);
   syncSideGlide();
 }
+
+// ---- Projects in the owner's order: a row is dragged in the sidebar or in Manage projects, or moved there by Up and Down.
+// The new order shows at once and is saved against the one it came from, so it never overwrites an order set elsewhere. ----
+const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+const projectNames = () => ui.data.projects.map((p) => p.name);
+function inOrder(projects, names) {
+  const at = new Map(names.map((name, i) => [name, i]));
+  return [...projects].sort((a, b) => (at.get(a.name) ?? names.length) - (at.get(b.name) ?? names.length));
+}
+
+let orderWrite = null; // the save under way: { want, again }. A move made meanwhile is saved after it.
+let orderToast = 0;
+let sliding = 0;
+
+// Rows go from where they are seen to the places `change` gives them.
+function slideRows(change) {
+  sliding += 1;
+  flip(document.querySelectorAll('#plist > *, #pothers-list > *, #projects-list > *'), change, { scale: false }).finally(() => {
+    sliding -= 1;
+    if (sliding) return;
+    for (const row of document.querySelectorAll('.sorting-row')) if (row !== drag?.row) row.classList.remove('sorting-row');
+    syncSideGlide();
+  });
+}
+
+function showOrder(names, tidy) {
+  slideRows(() => {
+    tidy?.();
+    ui.data.projects = inOrder(ui.data.projects, names);
+    renderChrome();
+  });
+}
+
+// Said over an open dialog too. What its button does is only right for the order on show now.
+function sayOrder(message, label, run) {
+  undoStack.dismiss(orderToast, 'replaced');
+  const shown = projectNames();
+  orderToast = undoStack.push(message, label && { action: { label: t(label), run: () => {
+    if (!ui.data) return;
+    if (sameList(projectNames(), shown)) run();
+    else sayOrder(t('projectOrderChanged'));
+  } } });
+}
+
+function setOrder(names, message, { back = true, tidy } = {}) {
+  const from = projectNames();
+  showOrder(names, tidy);
+  if (back) sayOrder(message, 'undo', () => setOrder(from, t('undone'), { back: false }));
+  else sayOrder(message);
+  saveOrder(from, names, () => setOrder(names, message, { back }));
+}
+
+// Puts a project before or after another one. `place` is where that is in the list the owner moved it in.
+function moveProject(name, beside, after, place, tidy) {
+  const names = projectNames().filter((x) => x !== name);
+  names.splice(names.indexOf(beside) + (after ? 1 : 0), 0, name);
+  setOrder(names, fill('projectMoved', { name: projectLabel(name), n: place }), { tidy });
+}
+
+async function saveOrder(base, want, again) {
+  if (orderWrite) {
+    Object.assign(orderWrite, { want, again });
+    return;
+  }
+  const write = orderWrite = { want, again };
+  const epoch = sessionEpoch;
+  let status = 200;
+  let order;
+  while (status === 200 && !sameList(base, write.want)) {
+    order = write.want;
+    ({ status } = await api('/owner/projects', { action: 'reorder', order, base_order: base }));
+    if (epoch !== sessionEpoch) return;
+    if (status === 200) base = order;
+  }
+  orderWrite = null;
+  if (status === 401) {
+    handleUnauthorized(epoch);
+    return;
+  }
+  if (status !== 200) {
+    undoStack.dismiss(orderToast, 'replaced');
+    showOrder(base);
+  }
+  await load({ preservePages: true });
+  // Without an answer the board may still have saved it: what was just read tells.
+  if (status === 200 || epoch !== sessionEpoch || orderWrite || sameList(projectNames(), write.want)) return;
+  // Trying again starts from the order on show, so only from one the owner knows: where it began, or what was sent.
+  const known = sameList(projectNames(), base) || sameList(projectNames(), order);
+  if (status === 409 || !known) sayOrder(t('projectOrderChanged'));
+  else sayOrder(t('projectOrderFailed'), 'tryAgain', write.again);
+}
+
+// Press and move with a mouse; hold still first with a finger, so that a swipe still scrolls. The row stays under the
+// pointer and the others make room where it would land. Escape, or letting go well beside the list, puts it back.
+const HOLD_MS = 350;
+const DRAG_SLACK = 6;
+let drag = null;
+let dropped = false;
+
+function sortByHand(list, scroller, skip = null) {
+  list.addEventListener('pointerdown', (ev) => {
+    if (drag || !ev.isPrimary || ev.button !== 0 || (skip && ev.target.closest(skip))) return;
+    const row = [...list.children].find((el) => el.contains(ev.target));
+    if (!row) return;
+    drag = { list, scroller, row, id: ev.pointerId, touch: ev.pointerType !== 'mouse', x: ev.clientX, y: ev.clientY, x0: ev.clientX, y0: ev.clientY, up: false };
+    if (drag.touch) drag.timer = setTimeout(pickUp, HOLD_MS);
+  });
+  // A finger on a list that is still coasting cannot be kept from scrolling it, so it picks nothing up.
+  list.addEventListener('touchstart', (ev) => { if (!ev.cancelable && !drag?.up) letGo(false); }, { passive: true });
+  // In place before the finger lands: a listener added later could no longer keep the page from scrolling.
+  list.addEventListener('touchmove', (ev) => { if (drag?.up) ev.preventDefault(); }, { passive: false });
+  list.addEventListener('contextmenu', (ev) => { if (drag?.touch) ev.preventDefault(); });
+  list.addEventListener('dragstart', (ev) => ev.preventDefault());
+}
+
+function pickUp() {
+  const { list, scroller, row } = drag;
+  const rows = [...list.children].map((el) => ({ el, top: el.offsetTop, height: el.offsetHeight }));
+  const from = rows.findIndex((r) => r.el === row);
+  if (from < 0) {
+    letGo(false);
+    return;
+  }
+  Object.assign(drag, { up: true, rows, from, to: from, start: drag.y + scroller.scrollTop, gap: rows.length > 1 ? rows[1].top - rows[0].top - rows[0].height : 0 });
+  document.documentElement.classList.add('sorting');
+  row.classList.add('sorting-row');
+  try { list.setPointerCapture(drag.id); } catch { /* the pointer has just gone */ }
+  syncSideGlide();
+  drag.frame = requestAnimationFrame(scrollAtEdge);
+}
+
+function carry() {
+  const { rows, from, scroller, x, y, start, gap } = drag;
+  const own = rows[from], last = rows.at(-1), box = scroller.getBoundingClientRect();
+  const want = y + scroller.scrollTop - start;
+  const by = Math.max(rows[0].top - own.top, Math.min(last.top + last.height - own.top - own.height, want));
+  drag.past = Math.sign(want - by);
+  const passed = ({ top, height }, i) => (i < from ? own.top + by < top + height / 2 : own.top + own.height + by > top + height / 2);
+  let to = from;
+  if (x > box.left - 60 && x < box.right + 60) {
+    const above = rows.findIndex((r, i) => i < from && passed(r, i));
+    to = above >= 0 ? above : rows.findLastIndex((r, i) => i === from || (i > from && passed(r, i)));
+  }
+  drag.to = to;
+  own.el.style.translate = `0 ${by}px`;
+  for (const [i, { el }] of rows.entries()) {
+    if (i === from) continue;
+    const room = i >= to && i < from ? 1 : i > from && i <= to ? -1 : 0;
+    el.style.translate = `0 ${room * (own.height + gap)}px`;
+  }
+}
+
+// Near an edge of a long list it scrolls on, until the row stands at the end.
+function scrollAtEdge() {
+  if (!drag?.up) return;
+  const { scroller, y } = drag, box = scroller.getBoundingClientRect();
+  const near = (space) => Math.max(0, Math.min(1, 1 - space / 56));
+  const step = Math.round(14 * (near(box.bottom - y) - near(y - box.top)));
+  if (step && Math.sign(step) !== drag.past) {
+    scroller.scrollTop += step;
+    carry();
+  }
+  drag.frame = requestAnimationFrame(scrollAtEdge);
+}
+
+function letGo(keep) {
+  const d = drag;
+  if (!d) return;
+  drag = null;
+  clearTimeout(d.timer);
+  if (!d.up) return;
+  cancelAnimationFrame(d.frame);
+  dropped = true;
+  const tidy = () => {
+    document.documentElement.classList.remove('sorting');
+    for (const { el } of d.rows) el.style.translate = '';
+  };
+  const name = (i) => d.rows[i].el.dataset.project ?? d.rows[i].el.dataset.navKey.slice('proj:'.length);
+  if (keep && d.to !== d.from) moveProject(name(d.from), name(d.to), d.to > d.from, d.to + 1, tidy);
+  else slideRows(tidy);
+}
+
+document.addEventListener('pointermove', (ev) => {
+  if (ev.pointerId !== drag?.id) return;
+  drag.x = ev.clientX;
+  drag.y = ev.clientY;
+  if (!drag.touch && !ev.buttons) letGo(false); // it was let go where the page could not see it
+  else if (drag.up) carry();
+  else if (Math.hypot(drag.x - drag.x0, drag.y - drag.y0) >= DRAG_SLACK) {
+    if (drag.touch) letGo(false);
+    else pickUp();
+  }
+});
+document.addEventListener('pointerup', (ev) => { if (ev.pointerId === drag?.id) letGo(true); });
+document.addEventListener('pointercancel', (ev) => { if (ev.pointerId === drag?.id) letGo(false); });
+window.addEventListener('blur', () => letGo(false));
+// The click that ends a drag opens nothing.
+document.addEventListener('pointerdown', () => { dropped = false; }, true);
+document.addEventListener('click', (ev) => {
+  if (!dropped || !ev.detail) return;
+  dropped = false;
+  ev.preventDefault();
+  ev.stopImmediatePropagation();
+}, true);
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Escape' || !drag?.up) return;
+  ev.preventDefault();
+  ev.stopImmediatePropagation();
+  letGo(false);
+}, true);
+sortByHand($('plist'), $('side-scroll'));
+sortByHand($('projects-list'), $('projects-dialog'), 'button, input');
+
 
 // Phones: every project on one sheet, so the last of a long row of tabs is one press away.
 function openProjectsSheet() {
@@ -2787,8 +3162,27 @@ function cardActions(c) {
     add('snooze', 'cardSnooze', c.due_at ? 'replaceDue' : null);
     if (c.due_at) add('resume', 'clearDue');
   }
-  add('close', 'cardClose', 'confirmClose');
-  return h('div', { class: 'task-actions card-actions' }, ...controls);
+  if (c.state !== 'done' || c.look) add('close', 'cardClose', 'confirmClose');
+  const link = h('button', {
+    type: 'button', class: 'ghost-btn', 'data-action': 'link', text: t('copyLink'), onclick: () => copyCardLink(c, link),
+  });
+  return h('div', { class: 'task-actions card-actions' }, ...controls, link);
+}
+
+async function copyCardLink(c, button) {
+  const address = location.origin + cardAddress(cardId(c));
+  try {
+    await navigator.clipboard.writeText(address);
+    showStatusDone(t('linkCopied'));
+  } catch {
+    // A board opened over plain http has no clipboard. The page is not redrawn while the field has the focus.
+    const field = h('input', { class: 'card-link', type: 'text', readonly: true, value: address, 'aria-label': t('cardLink') });
+    button.replaceWith(field);
+    field.focus();
+    field.select();
+    requestAnimationFrame(() => field.scrollIntoView({ block: 'nearest' })); // the card has grown by its line
+    showStatusError(t('linkByHand'));
+  }
 }
 
 // A card keeps the words of its last answer, not how it was given: the reply just sent, or on a first card the question
@@ -2818,7 +3212,10 @@ function populateCardBody(entry, c, { isYou, q }) {
   const holder = holderOf(c);
   if (c.agent_stale && !holder?.revoked_at) {
     const why = t(holder?.channel?.startsWith('push-') ? 'awayRelay' : 'awaySession');
-    nodes.push(h('p', { class: 'agent-away', text: fill(c.state === 'waiting' ? 'awayReply' : 'awayWork', { agent: agentName(c.holder), why }) }));
+    // The bar above already says that the answer waits.
+    const text = c.state === 'waiting' && c.unclaimed_reply && !c.reply_issue ? why
+      : fill(c.state === 'waiting' ? 'awayReply' : 'awayWork', { agent: agentName(c.holder), why });
+    nodes.push(h('p', { class: 'agent-away', text }));
   }
   if (c.body) nodes.push(...cardBodyNodes(c, isYou, isYou && Boolean(q)));
   if (c.steps?.length) nodes.push(renderStepsBox(c.steps, c.project));
@@ -2836,7 +3233,7 @@ function populateCardBody(entry, c, { isYou, q }) {
   const focusedAction = bodyWrap.contains(active) ? active?.dataset.action : null;
   const choices = () => [...bodyWrap.querySelectorAll('.decision-box button')];
   const focusedChoice = entry.questionId === qIdStr(q) ? choices().indexOf(active) : -1;
-  if (c.state !== 'done' || c.look) nodes.push(cardActions(c));
+  nodes.push(cardActions(c));
   bodyWrap.replaceChildren(...nodes);
   if (focusedAction) {
     const next = [...bodyWrap.querySelectorAll('.card-actions button')].find(button => button.dataset.action === focusedAction);
@@ -3117,7 +3514,26 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
   entry.topActsEl.classList.toggle('has-btns', actNodes.length > 1);
   entry.topActsEl.replaceChildren(...actNodes);
 
-  if (c.state === 'waiting' && c.reply_issue) {
+  const unclaimed = c.state === 'waiting' && !c.reply_issue && c.unclaimed_reply;
+  entry.issueBarEl.classList.toggle('is-unclaimed', Boolean(unclaimed));
+  if (unclaimed) {
+    const focused = entry.issueBarEl.contains(document.activeElement);
+    const button = reassignTargets(c).length ? h('button', {
+      type: 'button',
+      class: 'ghost-btn',
+      'data-reply-reassign': unclaimed.reply_id_str,
+      'aria-haspopup': 'dialog',
+      'aria-label': `${t('replyReassign')} ${projectLabel(c.project)} / ${cardTitle(c)}`,
+      disabled: ownerWrites.has('reply:' + unclaimed.reply_id_str),
+      text: t('replyReassign'),
+      onclick: () => openReassign(c),
+    }) : null;
+    entry.issueBarEl.replaceChildren(
+      h('span', { class: 'reply-issue-msg', text: fill('replyUnclaimed', { agent: agentNamed(unclaimed.agent_id) }) }),
+      button ?? h('span', { class: 'reply-status', text: t('replyReassignNobody') }));
+    entry.issueBarEl.hidden = false;
+    if (focused) (button ?? entry.topEl).focus({ preventScroll: true });
+  } else if (c.state === 'waiting' && c.reply_issue) {
     const issue = c.reply_issue;
     const issueLabel = issue.status === 'checking'
       ? t('replyIssueChecking')
@@ -4340,7 +4756,7 @@ function detailValue(key, value) {
   if (typeof value === 'boolean') return t(value ? 'yes' : 'no');
   if (key === 'state' || key === 'prev_state') return named(CARD_WORDS.has(value) ? 'state_' : 'was_', value);
   if (key === 'status' || key === 'receipt') return named('receipt_', value);
-  if (key === 'agent') return agentName(value);
+  if (key === 'agent' || key === 'from_agent') return agentName(value);
   if (key.endsWith('_at') || key.endsWith('_until')) return when(value, true);
   if (typeof value === 'string') return value;
   if (typeof value.on === 'boolean') return accessState(value);
@@ -4572,9 +4988,16 @@ function renderProjectsDialog() {
   $('projects-add-btn').textContent = t('addProjectBtn');
   $('projects-err').textContent = '';
 
-  const projects = d.projects;
+  $('projects-list').replaceChildren();
+  syncProjectRows();
+}
+
+// The rows in the board's order. A row already there stays as it is, with what is typed in it.
+function syncProjectRows() {
   const list = $('projects-list');
-  list.replaceChildren(...projects.map((p, idx) => {
+  const made = new Map([...list.children].map((row) => [row.dataset.project, row]));
+  const rows = ui.data.projects.map((p) => {
+    if (made.has(p.name)) return made.get(p.name);
     const nameInput = h('input', { type: 'text', maxlength: 80, value: p.display_name ?? '', placeholder: p.name });
     const inOthersBox = h('input', { type: 'checkbox' });
     inOthersBox.checked = Boolean(p.in_others);
@@ -4626,24 +5049,13 @@ function renderProjectsDialog() {
       }
     };
 
-    const move = async (delta) => {
-      const target = idx + delta;
-      if (target < 0 || target >= projects.length) return;
-      const order = projects.map((x) => x.name);
-      [order[idx], order[target]] = [order[target], order[idx]];
-      const reqEpoch = sessionEpoch;
-      const r = await api('/owner/projects', { action: 'reorder', order });
-      if (reqEpoch !== sessionEpoch) return;
-      if (r.status === 401) { handleUnauthorized(reqEpoch); return; }
-      if (r.status === 200) {
-        await load({ forceRender: true });
-        renderProjectsDialog();
-      } else {
-        $('projects-err').textContent = r.data.message || r.data.error || String(r.status);
-      }
+    const move = (delta) => {
+      const names = projectNames();
+      const at = names.indexOf(p.name);
+      moveProject(p.name, names[at + delta], delta > 0, at + delta + 1);
     };
 
-    return h('div', { class: 'proj-edit-row' },
+    return h('div', { class: 'proj-edit-row', 'data-project': p.name },
       h('div', { class: 'proj-edit-top' },
         iconBtn,
         h('span', { class: 'proj-slug', text: p.name }),
@@ -4652,10 +5064,19 @@ function renderProjectsDialog() {
       h('div', { class: 'proj-edit-controls' },
         h('label', {}, inOthersBox, h('span', { text: t('inOthers') })),
         h('label', {}, hiddenBox, h('span', { text: t('hidden') })),
-        h('button', { type: 'button', class: 'ghost-btn', disabled: idx === 0, onclick: () => move(-1) }, t('moveUp')),
-        h('button', { type: 'button', class: 'ghost-btn', disabled: idx === projects.length - 1, onclick: () => move(1) }, t('moveDown')),
+        h('button', { type: 'button', class: 'ghost-btn', onclick: () => move(-1) }, t('moveUp')),
+        h('button', { type: 'button', class: 'ghost-btn', onclick: () => move(1) }, t('moveDown')),
         h('button', { type: 'button', class: 'soft-btn', onclick: saveRow }, t('save'))));
-  }));
+  });
+  syncChildList(list, rows);
+  for (const [i, row] of rows.entries()) {
+    const [up, down] = row.querySelectorAll('.ghost-btn');
+    const pressed = document.activeElement;
+    up.disabled = i === 0;
+    down.disabled = i === rows.length - 1;
+    if (pressed === up && up.disabled) down.focus();
+    else if (pressed === down && down.disabled) up.focus();
+  }
 }
 
 function openProjectsDialog() {
@@ -4751,9 +5172,11 @@ const toggleLang = () => {
 
 async function resetDemo() {
   if (!IS_DEMO) return;
+  leaveCard();
   sessionEpoch += 1;
   closeInvite();
   ownerWrites.clear();
+  orderWrite = null;
   loadSeq += 1;
   loadingMoreTasks = false;
   loggingOut = false;
@@ -5111,11 +5534,96 @@ let cmdkItems = [];
 let cmdkActive = 0;
 let cmdkTriggerEl = null;
 
+// ---- A card's own address: this page with "#card=project/key". What follows the # stays in the browser: no server or
+// log gets it, and it opens nothing without a sign-in. A page of the board that is not about that card drops it.
+const CARD_NAME = /^[A-Za-z0-9][\w.-]{0,62}\/[A-Za-z0-9][\w.-]{0,79}$/;
+const WANTED_KEY = 'wb-card-wanted';
+const cardAddress = (id) => `${IS_DEMO ? location.pathname : '/'}#card=${id}`;
+const cardInAddress = () => new URLSearchParams(location.hash.slice(1)).get('card');
+
+// The card an opened address names, until the board has shown it or does not have it. This tab remembers it past a sign-in.
+let wantedCard = null;
+let cardNote = ''; // why it is not shown: 'cardMissing' or 'cardHidden'
+if (!IS_DEMO) try { wantedCard = sessionStorage.getItem(WANTED_KEY); } catch { /* ignore */ }
+
+function wantCard(id) {
+  wantedCard = id;
+  if (IS_DEMO) return;
+  try {
+    if (id === null) sessionStorage.removeItem(WANTED_KEY);
+    else sessionStorage.setItem(WANTED_KEY, id);
+  } catch { /* ignore */ }
+}
+
+function leaveCard() {
+  wantCard(null);
+  cardNote = '';
+  syncCardNote();
+  if (cardInAddress() !== null) history.replaceState(null, '', location.pathname);
+}
+
+const cardNoteButton = h('button', { type: 'button', class: 'ghost-btn', onclick: () => (cardNote === 'cardHidden' ? openProjectsDialog() : leaveCard()) });
+const cardNoteEl = h('div', { id: 'card-note', class: 'top-note', role: 'status', hidden: true }, h('span'), cardNoteButton);
+$('load-error').after(cardNoteEl);
+function syncCardNote() {
+  cardNoteEl.hidden = !cardNote;
+  if (!cardNote) return;
+  cardNoteEl.firstChild.textContent = fill(cardNote, { project: projectLabel(wantedCard?.split('/')[0]) });
+  cardNoteButton.textContent = t(cardNote === 'cardHidden' ? 'manageProjects' : 'close');
+}
+
+// Says whether it drew the board. A card of a hidden project is shown as soon as that project is.
+function showWantedCard() {
+  const id = wantedCard;
+  const c = ui.data.cards.find((x) => cardId(x) === id);
+  const project = c && ui.data.projects.find((p) => p.name === c.project);
+  cardNote = !c ? 'cardMissing' : project.hidden ? 'cardHidden' : '';
+  if (!c) wantCard(null);
+  if (cardNote) {
+    const isNew = cardNoteEl.hidden;
+    syncCardNote();
+    if (isNew) cardNoteEl.scrollIntoView({ block: 'nearest' });
+    return false;
+  }
+  if (project.in_others) ui.othersOpen = true;
+  goToCard(c);
+  // Other cards may stand open too: the one asked for goes to the top, clear of the bar on a phone, and is tinted a moment.
+  const el = document.querySelector(`[data-card="${CSS.escape(id)}"]`), bar = $('top');
+  const under = getComputedStyle(bar).position === 'sticky' ? bar.offsetHeight : 0;
+  scrollBy({ top: el.getBoundingClientRect().top - under - 12, behavior: 'instant' });
+  const tint = 'color-mix(in srgb, var(--accent) 10%, var(--card))';
+  const edges = el.closest('.calm-list') && { boxShadow: `-12px 0 0 2px ${tint}, 12px 0 0 2px ${tint}` }; // a card in a list stands in from its sides
+  el.animate([{ backgroundColor: tint, ...edges }, {}], { id: 'card-asked', duration: 1600, easing: 'ease-in' });
+  history.replaceState(null, '', cardAddress(id));
+  return true;
+}
+
+function openCardAddress() {
+  if (cardInAddress() !== null) wantCard(cardInAddress());
+  if (wantedCard === null) return;
+  if (ui.data?.cards.some((c) => cardId(c) === wantedCard)) {
+    if (!showWantedCard()) render();
+    return;
+  }
+  if (CARD_NAME.test(wantedCard)) keepCard(wantedCard, null); // the next read asks for it by name
+  if (ui.data || boardRead) load({ forceRender: true });
+}
+window.addEventListener('hashchange', () => {
+  if (loggingOut) return;
+  if (cardInAddress() === null) leaveCard();
+  else openCardAddress();
+});
+
+function keepCard(id, c) {
+  keptCards.set(id, c);
+  if (keptCards.size > 50) keptCards.delete(keptCards.keys().next().value); // the server names at most 50
+}
+
 // Shows a card on the board, open, wherever it was named or found.
 function goToCard(c) {
+  leaveCard();
   if (ui.data && !ui.data.cards.some((x) => cardId(x) === cardId(c))) {
-    keptCards.set(cardId(c), c);
-    if (keptCards.size > 50) keptCards.delete(keptCards.keys().next().value); // the server names at most 50
+    keepCard(cardId(c), c);
     ui.data.cards.push(c);
   }
   ui.view = 'board';
@@ -5151,7 +5659,7 @@ function keepOpenedCards(data, asked) {
   for (const [id, card] of keptCards) {
     if (fresh.has(id)) keptCards.set(id, fresh.get(id));
     else if (asked.has(id)) keptCards.delete(id); // gone from the board
-    else data.cards.push(card); // opened while this refresh was on its way
+    else if (card) data.cards.push(card); // opened while this refresh was on its way
   }
 }
 
@@ -5462,6 +5970,7 @@ if (!IS_DEMO) {
   for (const type of ['online', 'offline']) window.addEventListener(type, () => refresh({ replace: true }));
   await signInFromLink();
 }
+openCardAddress();
 await load({ forceRender: true });
 if (ui.view === 'activity' && ui.data) loadAudit();
 if (ui.view === 'speed' && ui.data) loadSpeed();

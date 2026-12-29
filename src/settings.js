@@ -123,6 +123,11 @@ function timezone(value) {
   return refuse('must be an IANA time zone such as Europe/Berlin');
 }
 
+// How long an owner reply may stay unfetched before its card says so. The floor is above the longest undo window.
+function reminderSeconds(value) {
+  return Number.isInteger(value) && value >= 30 && value <= 86400 ? value : refuse('must be a whole number from 30 to 86400');
+}
+
 // Returns {settings, problems}: what may be used, and [{path, why}] for what was skipped. Never throws on content.
 export function parseSettings(raw) {
   const problems = [];
@@ -187,6 +192,7 @@ export function parseSettings(raw) {
     },
     icon: set('icon', icon),
     language: set('language', oneOf(LANGUAGES)),
+    replyReminderSeconds: set('replyReminderSeconds', reminderSeconds),
     timezone: set('timezone', timezone),
     theme: (value, at) => each(value, at, {
       mode: set('mode', oneOf(MODES)),

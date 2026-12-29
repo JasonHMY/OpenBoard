@@ -1,0 +1,1 @@
+- Added: Drag projects in the sidebar or in Manage projects. On touch screens, press and hold before dragging. Undo works for dragging and for the Up and Down buttons. A stale view cannot overwrite a newer order.

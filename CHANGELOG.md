@@ -9,6 +9,14 @@ Contributors add fragment files under `changelog.d/` instead of editing this fil
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
+### Added
+
+- Choose "Copy link" on an open card to return to it directly. Sign in first if prompted.
+- Drag projects in the sidebar or in Manage projects. On touch screens, press and hold before dragging. Undo works for dragging and for the Up and Down buttons. A stale view cannot overwrite a newer order.
+- If an agent has not picked up your reply, you can give the card, question and answer to another eligible agent. The reminder appears after two minutes by default. Set replyReminderSeconds in settings.json to change the delay.
+
 ## [0.2.2] - 2026-12-29
 
 ### Fixed
