@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { describe, test } from 'node:test';
 import { run as runProcess, startBoard } from './helpers.js';
 import { main as cli } from '../src/cli.js';
@@ -11,6 +11,12 @@ import { defaultEntryPath, manifestPath, relayLogPath, relayPidPath, relayServic
 import { relayLockPath, relayServes, relayStatePath, relayTargetsPath } from '../src/relay.js';
 
 const ROOT = path.resolve(new URL('..', import.meta.url).pathname);
+
+// Also bound open handles left behind after a failed assertion.
+setTimeout(() => {
+  fs.writeSync(2, 'relay-cli.test.js timed out after 120 seconds\n');
+  process.exit(1);
+}, 120_000).unref();
 
 function mkEnv(t, board, extra = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-relay-cli-home-'));
@@ -72,12 +78,13 @@ async function spawnStubbornLockHolder(t, home) {
 import { acquireRelayLock } from ${JSON.stringify(relayMod)};
 process.on('SIGTERM', () => {});
 process.on('SIGINT', () => {});
+process.stdin.resume().on('end', () => process.exit(1));
 const lock = acquireRelayLock(${JSON.stringify(home)});
 fs.writeFileSync(${JSON.stringify(relayPidPath(home))}, String(process.pid) + '\\n', { mode: 0o600 });
 process.stdout.write('STUBBORN_READY\\n');
-setInterval(() => {}, 60000);`,
+setInterval(() => lock.path, 60000);`,
     ],
-    { stdio: ['ignore', 'pipe', 'pipe'] },
+    { stdio: ['pipe', 'pipe', 'pipe'] },
   );
   t.after(() => { try { child.kill('SIGKILL'); } catch {} });
   await new Promise((resolve, reject) => {
@@ -262,7 +269,7 @@ describe('Batch 4B: Host relay CLI, shared service lifecycle & P1-3 fail-closed 
     const stubborn = await spawnStubbornLockHolder(t, ctx.home);
 
     // Run `bin/board uninstall --force` with fake-docker so it tests host uninstall path cleanly
-    const runUninstall = (extraArgs = []) => spawnSync(
+    const runUninstall = (extraArgs = []) => runProcess(
       path.join(ROOT, 'bin', 'board'),
       ['uninstall', ...extraArgs],
       {
@@ -271,12 +278,11 @@ describe('Batch 4B: Host relay CLI, shared service lifecycle & P1-3 fail-closed 
           BOARD_DOCKER: path.join(ROOT, 'test', 'fake-docker.js'),
           BOARD_SCAN_DIRS: ctx.work,
         },
-        encoding: 'utf8',
       },
     );
 
-    const failOut = runUninstall(['--force']);
-    assert.notEqual(failOut.status, 0, `expected uninstall --force to abort on stop failure:\n${failOut.stdout}\n${failOut.stderr}`);
+    const failOut = await runUninstall(['--force']);
+    assert.ok(failOut.code > 0, `expected uninstall --force to abort on stop failure:\n${failOut.all}`);
 
     // BOTH agents' manifests, tokens, entry files, service file, relay-service.json, relay-targets.json, relay-state.json MUST remain untouched!
     for (const id of ['uni-a', 'uni-b']) {
@@ -294,9 +300,9 @@ describe('Batch 4B: Host relay CLI, shared service lifecycle & P1-3 fail-closed 
     stubborn.kill('SIGKILL');
     await exited;
 
-    const okOut = runUninstall([]);
-    assert.equal(okOut.status, 0, `expected retry uninstall to succeed:\n${okOut.stdout}\n${okOut.stderr}`);
-    assert.match(okOut.stdout, /Residue: 0/);
+    const okOut = await runUninstall([]);
+    assert.equal(okOut.code, 0, `expected retry uninstall to succeed:\n${okOut.all}`);
+    assert.match(okOut.out, /Residue: 0/);
     assert.equal(fs.existsSync(svcMeta.service_path), false);
     assert.equal(fs.existsSync(ctx.home), false);
   });
@@ -425,16 +431,15 @@ describe('Batch 4B: Host relay CLI, shared service lifecycle & P1-3 fail-closed 
     assert.equal(fs.existsSync(tokenPath(ctx.home, 'sec-bot')), true);
 
     // P2-3: `bin/board agent remove` with BOARD_USE_DOCKER=1 still runs on host when relay artifacts exist and fails closed!
-    const hostRemoveFail = spawnSync(
+    const hostRemoveFail = await runProcess(
       path.join(ROOT, 'bin', 'board'),
       ['agent', 'remove', 'sec-bot', '--force'],
       {
         env: { ...ctx.env, BOARD_USE_DOCKER: '1', BOARD_DOCKER: 'nonexistent-docker-bin' },
-        encoding: 'utf8',
       },
     );
-    assert.notEqual(hostRemoveFail.status, 0);
-    assert.match(hostRemoveFail.stderr + hostRemoveFail.stdout, /Cannot stop shared relay/);
+    assert.ok(hostRemoveFail.code > 0, hostRemoveFail.all);
+    assert.match(hostRemoveFail.all, /Cannot stop shared relay/);
     assert.equal(fs.existsSync(tokenPath(ctx.home, 'sec-bot')), true);
 
     // Kill stubborn process so lock is free, then test P2-2: missing launchctl (ENOENT) on a loaded service MUST fail closed!
