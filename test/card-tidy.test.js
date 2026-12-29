@@ -691,9 +691,9 @@ describe('One layout for every card', () => {
       }
       await page.open('busy-12');
       await page.evalJs(`${itemsOf('busy-12')};
-        window.told = 0; window.moves = 0;
+        window.told = 0; window.finger = null;
         addEventListener('resize', () => { told += 1; });
-        addEventListener('touchmove', (ev) => { moves += ev.isTrusted; }, { passive: true });
+        addEventListener('touchmove', (ev) => { if (ev.isTrusted) finger = ev.touches[0].clientY; }, { passive: true });
         window.frames = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
         scrollBy({ top: menu().getBoundingClientRect().top - Math.min(350, innerHeight - 110), behavior: 'instant' });
         menu().querySelector('summary').click()`);
@@ -708,7 +708,9 @@ describe('One layout for every card', () => {
           await touch('touchMove', [{ x: x + 16, y: y + 18 - up }]);
           await page.evalJs('frames()');
         }
-        await page.until(`moves === 14 && scrollY > ${start} && menu().getBoundingClientRect().bottom < 165`);
+        // The browser may tell of several moves in one, so it is the place of the finger that counts, not their number.
+        await page.until(`Math.abs(finger - ${y + 18 - 350}) < 1 && scrollY > ${start} && menu().getBoundingClientRect().bottom < 165`);
+        await page.evalJs('(async () => { for (let was = null; was !== scrollY;) { was = scrollY; await frames(); await frames(); } })()');
       } else await page.evalJs(`scrollBy({ top: 450, behavior: 'instant' })`);
       await page.evalJs('frames()');
       const { bottom } = await page.evalJs('menu().getBoundingClientRect().toJSON()');
