@@ -1484,6 +1484,7 @@ function focusedReplyQuestionKey(newData) {
 }
 
 let loadSeq = 0;
+// A later page of tasks was asked for and is not here yet. A board read that takes its place brings that page too.
 let loadingMoreTasks = false;
 
 // What could not be read the last time it was asked for: the board, or the page that reads for itself. What was read
@@ -1548,6 +1549,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   ownerWrites.clear();
   loggingOut = false;
   loadSeq += 1;
+  loadingMoreTasks = false;
   for (const entry of pendingReplies.values()) {
     entry.suppressedDismiss = true;
     entry.state = 'aborted';
@@ -1643,6 +1645,7 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
   }
   if (status !== 200) {
     syncAsked = false;
+    loadingMoreTasks = false;
     markRead('board', false);
     if (reportFailure) showStatusError(t('loadFailed'));
     if (forceRender || !ui.data) render();
@@ -1652,7 +1655,7 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
   const seenTaskIds = new Set(allTasks.map((tk) => tk.id_str));
   let hasMore = Boolean(data.has_more_open_tasks);
   let nextAfter = data.open_tasks_next_after;
-  const targetPages = preservePages ? Math.max(1, ui.taskPagesLoaded) : 1;
+  const targetPages = preservePages ? Math.max(1, ui.taskPagesLoaded) + (loadingMoreTasks ? 1 : 0) : 1;
   let pagesFetched = 1;
   while (pagesFetched < targetPages && hasMore && nextAfter) {
     const nextRes = await api(`/owner/state?tasks_after=${encodeURIComponent(nextAfter)}`, undefined, { unheard })
@@ -1664,6 +1667,7 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
     }
     if (nextRes.status !== 200) {
       syncAsked = false;
+      loadingMoreTasks = false;
       markRead('board', false);
       if (reportFailure) showStatusError(t('loadFailed'));
       return;
@@ -1682,6 +1686,7 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
   }
   if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
   syncAsked = false;
+  loadingMoreTasks = false;
   markRead('board', true);
   ui.error = null;
   data.has_more_open_tasks = hasMore;
@@ -1727,8 +1732,17 @@ async function loadMoreTasks() {
   loadingMoreTasks = true;
   const seq = ++loadSeq;
   const reqEpoch = sessionEpoch;
+  // A page that hears nothing is handed to a read of the whole board, which has its own waits and asks again.
+  const unheard = () => {
+    if (seq === loadSeq && reqEpoch === sessionEpoch) {
+      markRead('board', false);
+      load();
+    }
+    return false;
+  };
   try {
-    const { status, data } = await api(`/owner/state?tasks_after=${encodeURIComponent(ui.data.open_tasks_next_after)}`);
+    const { status, data } = await api(`/owner/state?tasks_after=${encodeURIComponent(ui.data.open_tasks_next_after)}`,
+      undefined, { unheard });
     if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
     if (status === 401) {
       handleUnauthorized(reqEpoch);
@@ -1747,7 +1761,7 @@ async function loadMoreTasks() {
     ui.taskPagesLoaded += 1;
     render();
   } finally {
-    loadingMoreTasks = false;
+    if (seq === loadSeq) loadingMoreTasks = false; // else the read that took its place still owes the page
   }
 }
 
@@ -4741,6 +4755,7 @@ async function resetDemo() {
   closeInvite();
   ownerWrites.clear();
   loadSeq += 1;
+  loadingMoreTasks = false;
   loggingOut = false;
   for (const entry of pendingReplies.values()) {
     entry.suppressedDismiss = true;
@@ -5389,8 +5404,8 @@ document.addEventListener('keydown', (ev) => {
 // One read of what is on screen. The ten-second refresh leaves a read under way alone. Coming back to the page or the
 // network does not: that read may have gone out on a connection that will never answer, so a new one takes its place.
 function refresh({ replace = false } = {}) {
-  if (document.visibilityState !== 'visible' || !(ui.data || unread.has('board')) || (boardRead && !replace)
-      || loadingMoreTasks || loggingOut) return;
+  if (document.visibilityState !== 'visible' || !(ui.data || unread.has('board'))
+      || ((boardRead || loadingMoreTasks) && !replace) || loggingOut) return;
   const staleSpeed = ui.view === 'speed' && (ui.speedFailed || Date.now() - speedReadAt > 300_000);
   return Promise.all([load({ preservePages: true, userTriggered: replace && syncAsked }),
     ui.view === 'activity' && loadAudit(), staleSpeed && loadSpeed()]);

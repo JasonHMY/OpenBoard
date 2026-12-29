@@ -36,6 +36,8 @@ async function open(t, keys) {
       }
       return realFetch(url, init);
     };` });
+  // The fetch hook lets this helper return at the page shell. The first board read must finish before we interrupt it.
+  await page.until(`typeof window.poll === 'function' && ${keys.map(card).join(' && ')}`);
   await page.send('Network.enable');
   const network = (offline) => page.send('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   // Another tab in front, then this one again: what the browser does when the owner comes back.
@@ -109,17 +111,20 @@ test('coming back to the page reads at once, in place of a read that never answe
 
 // The stubbed read above never leaves the page. These go out for real, through a relay that can keep silent about a
 // board read (net.silent = how many), answer it late (net.lag) or answer it its own way (net.reply). The page's 8 s and
-// 10 s waits run ten times faster.
-async function behindRelay(t) {
-  const net = { silent: 0, lag: 0, asked: 0, reply: null };
+// 10 s waits run ten times faster unless a test asks for the real ones. net.pageSize cuts the tasks into pages.
+async function behindRelay(t, { real = false } = {}) {
+  const net = { silent: 0, lag: 0, asked: 0, reply: null, pageSize: 0, posts: [] };
   let board;
   const relay = http.createServer((req, res) => {
     const read = req.url.startsWith('/owner/state');
     if (read) net.asked += 1;
+    if (req.method === 'POST') net.posts.push(req.url);
+    const target = new URL(req.url, board.base);
+    if (read && net.pageSize) target.searchParams.set('tasks_limit', net.pageSize);
     if (read && net.silent > 0) { net.silent -= 1; return; }
     setTimeout(() => {
-      const up = http.request(new URL(req.url, board.base), { method: req.method, headers: req.headers }, async (answer) => {
-        if (read && net.reply) return net.reply(res, answer, await buffer(answer));
+      const up = http.request(target, { method: req.method, headers: req.headers }, async (answer) => {
+        if (read && net.reply) return net.reply(res, answer, await buffer(answer), req.url);
         res.writeHead(answer.statusCode, answer.headers);
         answer.pipe(res);
       });
@@ -139,7 +144,7 @@ async function behindRelay(t) {
   await write('one');
   const page = await openBoardPage(t, board, { before: `
     const later = window.setTimeout.bind(window);
-    window.setTimeout = (run, ms, ...more) => later(run, ms === 8000 ? 800 : ms === 10000 ? 1000 : ms, ...more);
+    if (${!real}) window.setTimeout = (run, ms, ...more) => later(run, ms === 8000 ? 800 : ms === 10000 ? 1000 : ms, ...more);
     window.said = false;
     new MutationObserver(() => { if (document.querySelector('#load-error')?.hidden === false) window.said = true; })
       .observe(document, { subtree: true, attributes: true, attributeFilter: ['hidden'] });` });
@@ -375,5 +380,120 @@ test('a Try again replaced while reading a later page does not leave the header 
   await s.until(`window.held && ${pill}.includes(${JSON.stringify(STRINGS.en.syncing)})`);
   await s.evalJs(`window.dispatchEvent(new Event('online'))`);
   await s.until(`${pill}.includes(${JSON.stringify(STRINGS.en.synced)})`);
+  await s.clean();
+});
+
+
+// Three open tasks, one to a page, on the page that lists them. stallNextPage() keeps the next later page unanswered,
+// or hands the test its answer to deliver when it likes.
+const TASKS = ['Pick up order', 'Water the plants', 'Sweep the yard'];
+const more = `all('#main button').find((x) => x.textContent === ${JSON.stringify(STRINGS.en.loadMore)})`;
+const listed = `((words) => ${JSON.stringify(TASKS)}.filter((x) => words.includes(x))
+  .sort((a, b) => words.indexOf(a) - words.indexOf(b)))(el('#main').textContent)`;
+const news = `el('#main').textContent.includes('newer?')`;
+async function pagedTasks(t, options) {
+  const s = await behindRelay(t, options);
+  for (const text of TASKS) {
+    assert.equal(await s.evalJs(`fetch('/owner/task', { method: 'POST', body: ${JSON.stringify(JSON.stringify({ project: 'app', text }))},
+      headers: { authorization: 'Bearer ' + localStorage.getItem('wb-session'), 'content-type': 'application/json' } }).then((r) => r.status)`), 200);
+  }
+  s.net.pageSize = 1;
+  await s.evalJs(`el('[data-nav-key="view:questions"]').click(); poll()`);
+  await s.until(more);
+  assert.deepEqual(await s.evalJs(listed), TASKS.slice(0, 1));
+  const held = [];
+  const stallNextPage = () => {
+    let left = 1;
+    s.net.reply = (res, answer, body, url) => {
+      const send = () => { res.writeHead(answer.statusCode, answer.headers); res.end(body); };
+      if (url.includes('tasks_after') && left-- > 0) held.push(send);
+      else send();
+    };
+  };
+  const press = async () => {
+    await s.evalJs(`${more}.click()`);
+    for (let i = 0; i < 100 && !held.length; i += 1) await pause(20);
+    assert.equal(held.length, 1, 'the later page is on its way');
+  };
+  const away = async () => {
+    const own = (await s.send('Target.getTargets')).targetInfos.find((x) => x.type === 'page').targetId;
+    const { targetId } = await s.send('Target.createTarget', { url: 'about:blank' });
+    await s.send('Target.activateTarget', { targetId });
+    await s.until(`document.visibilityState === 'hidden'`);
+    return () => s.send('Target.activateTarget', { targetId: own });
+  };
+  s.net.posts.length = 0;
+  s.net.asked = 0;
+  return { ...s, held, stallNextPage, pressMore: press, away };
+}
+
+test('coming back while a later page hangs shows the news and that page at once', { skip }, async (t) => {
+  const s = await pagedTasks(t, { real: true });
+  s.stallNextPage();
+  await s.pressMore();
+  const back = await s.away();
+  await s.write('newer');
+  await back();
+  await s.until(`${news} && ${listed}.length === 2`);
+  assert.deepEqual(await s.evalJs(listed), TASKS.slice(0, 2));
+  assert.equal(await s.evalJs(`el('#load-error').hidden`), true);
+  // The old page arrives after all: nothing changes, and the next page can still be asked for.
+  s.held[0]();
+  await pause(300);
+  assert.deepEqual(await s.evalJs(listed), TASKS.slice(0, 2));
+  await s.evalJs(`${more}.click()`);
+  await s.until(`${listed}.length === 3`);
+  assert.deepEqual(await s.evalJs(listed), TASKS);
+  assert.deepEqual(s.net.posts, []);
+  await s.clean();
+});
+
+test('the network coming back while a later page hangs shows the news, and the page can be asked for again', { skip }, async (t) => {
+  const s = await pagedTasks(t, { real: true });
+  await s.send('Network.enable');
+  const network = (offline) => s.send('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  s.stallNextPage();
+  await s.pressMore();
+  await network(true);
+  await s.until(noticed);
+  await s.write('newer');
+  await network(false);
+  await s.until(`${news} && el('#load-error').hidden`);
+  if (await s.evalJs(`${listed}.length === 1`)) await s.evalJs(`${more}.click()`);
+  await s.until(`${listed}.length === 2`);
+  assert.deepEqual(await s.evalJs(listed), TASKS.slice(0, 2));
+  assert.deepEqual(s.net.posts, []);
+  await s.clean();
+});
+
+test('a later page that hears nothing is said and recovered without any event, and typing goes on', { skip }, async (t) => {
+  const s = await pagedTasks(t);
+  await s.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  s.stallNextPage();
+  await s.pressMore();
+  await s.evalJs(`{ const box = el('#main textarea'); box.focus(); box.value = 'half an answer'; box.dispatchEvent(new Event('input')); }`);
+  await s.write('newer');
+  // The read that takes over is answered at once, so the line shows only for a moment here.
+  await s.until(`window.said && el('#load-error').hidden`);
+  await pause(200);
+  assert.deepEqual(await s.evalJs('[document.activeElement.tagName, document.activeElement.value]'), ['TEXTAREA', 'half an answer']);
+  const asked = s.net.asked;
+  await pause(2500);
+  assert.equal(s.net.asked, asked, 'nothing more once answered');
+  await s.evalJs('document.activeElement.blur()');
+  await s.until(`${news} && ${listed}.length === 2`);
+  assert.deepEqual(await s.evalJs(listed), TASKS.slice(0, 2));
+  assert.equal(await s.evalJs(`all('#main textarea').some((x) => x.value === 'half an answer')`), true);
+  assert.deepEqual(s.net.posts, []);
+  await s.clean();
+});
+
+test('a later page that is only slow is asked for once, with no read of the whole board', { skip }, async (t) => {
+  const s = await pagedTasks(t);
+  s.net.lag = 300;
+  await s.evalJs(`${more}.click(); poll(); true`);
+  await s.until(`${listed}.length === 2`);
+  await pause(1200);
+  assert.deepEqual([s.net.asked, await s.evalJs('window.said')], [1, false]);
   await s.clean();
 });

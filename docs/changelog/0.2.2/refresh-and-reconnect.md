@@ -2,3 +2,4 @@
 - Fixed: The board refreshes when you return to the tab or reconnect, even if an earlier request is still pending.
 - Fixed: If a reply or Undo gets no response for 15 seconds, the controls become available again and the page prompts you to check the result.
 - Fixed: If a board download stalls for 8 seconds, the page warns you and tries another read. A slow download can still finish.
+- Fixed: If loading more tasks stalls, returning to the tab or reconnecting refreshes the board and the requested page together.
