@@ -503,6 +503,8 @@ for (const action of ['answer', 'undo']) {
     await evalJs('reads[0](); new Promise(requestAnimationFrame)');
     await evalJs('reads[1](); new Promise(requestAnimationFrame)');
     if (action === 'answer') {
+      // One frame can pass before the winning read is parsed and the batch is confirmed.
+      await until(`${toasts}.includes('2 answered as suggested')`);
       assert.deepEqual(await evalJs(toasts), ['2 answered as suggested']);
       await evalJs(undo);
     }
