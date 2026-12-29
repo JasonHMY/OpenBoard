@@ -499,8 +499,9 @@ async function api(pathname, body, { keepalive = false } = {}) {
     return demoStore.handle(pathname, body);
   }
   const headers = session ? { authorization: `Bearer ${session}` } : {};
+  // no-store: a repeated read must not wait in the browser behind one that is never answered.
   const init = body === undefined
-    ? { headers, credentials: 'omit' }
+    ? { headers, credentials: 'omit', cache: 'no-store' }
     : {
       method: 'POST',
       credentials: 'omit',
@@ -510,7 +511,10 @@ async function api(pathname, body, { keepalive = false } = {}) {
     };
   const epoch = sessionEpoch;
   const path = pathname.split('?')[0];
-  if (path === '/owner/state' || path === '/owner/login') init.signal = AbortSignal.timeout(body ? 15_000 : 60_000);
+  // A network that drops without a word would otherwise hold these for good.
+  if (['/owner/state', '/owner/login', '/owner/reply', '/owner/reply/undo'].includes(path)) {
+    init.signal = AbortSignal.timeout(body ? 15_000 : 60_000);
+  }
   let res, data;
   try {
     res = await fetch(pathname, init);
@@ -893,6 +897,13 @@ function labelReplyUndo(entries) {
   item.querySelector('button').setAttribute('aria-label', `${t('undo')} ${about}`);
 }
 
+// Answers given one after another are checked against the board once, when none is on its way or can still be taken
+// back. A failed one is checked at once, and the ten-second refresh goes on meanwhile.
+function readAfterReplies() {
+  if (loggingOut || [...pendingReplies.values()].some((e) => e.state === 'sending' || e.state === 'undoable')) return;
+  load({ preservePages: true });
+}
+
 function sayReplied(entries, message, longest) {
   const left = Math.min(...entries.map((entry) => Date.parse(entry.holdUntil) - Date.now()));
   if (left <= 0) {
@@ -908,7 +919,7 @@ function sayReplied(entries, message, longest) {
       clearTimeout(deadline);
       if (reason === 'replaced' || reason === 'action' || !entries.some((entry) => entry.state === 'undoable' && !entry.suppressedDismiss)) return;
       settleReplies(entries);
-      if (!loggingOut) load({ preservePages: true, forceRender: false });
+      readAfterReplies();
     },
   });
   labelReplyUndo(entries);
@@ -1064,10 +1075,8 @@ async function queueReplyWithUndo({ q, payload, answerPreview, buttonEl, cardEl 
         } else {
           render({ animateFlip: true });
           showStatusError(tKnown(r.data?.error) || r.data?.message || r.data?.error || t('replyFailed'));
-          if (unconfirmed(r)) {
-            await load({ preservePages: true });
-            await recovering; // the read above starts the check when it finds the question answered
-          }
+          await load({ preservePages: true });
+          await recovering; // the read above starts the check when it finds the question answered
         }
       }
       return pendingReplies.has(qKey);
@@ -1091,7 +1100,6 @@ async function queueReplyWithUndo({ q, payload, answerPreview, buttonEl, cardEl 
     if (!loggingOut) {
       render({ animateFlip: true });
       sayReplied([entry], payload.option ? fill('repliedChoice', { choice: payload.option }) : t('repliedText'), UNDO_WINDOW_MS);
-      load({ preservePages: true, forceRender: false });
     }
     return true;
   })();
@@ -1531,6 +1539,7 @@ function readForBatch(options) {
 }
 
 let boardRead = null;
+let syncAsked = false; // the header says "Syncing" until the read asked for, or one that replaces it, answers
 async function load(options) {
   const previous = ui.data;
   const read = readBoard(options);
@@ -1552,7 +1561,10 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
     render();
     return;
   }
-  if (userTriggered) pillApi?.busy(t('syncing'));
+  if (userTriggered) {
+    syncAsked = true;
+    pillApi?.busy(t('syncing'));
+  }
   const asked = new Set(keptCards.keys());
   let res;
   try {
@@ -1561,6 +1573,7 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
     res = { status: 0 }; // told below, as an answer that is no use
   }
   if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
+  syncAsked = false;
   const { status, data } = res;
   if (status === 401) {
     handleUnauthorized(reqEpoch);
@@ -5299,6 +5312,16 @@ document.addEventListener('keydown', (ev) => {
   }
 });
 
+// One read of what is on screen. The ten-second refresh leaves a read under way alone. Coming back to the page or the
+// network does not: that read may have gone out on a connection that will never answer, so a new one takes its place.
+function refresh({ replace = false } = {}) {
+  if (document.visibilityState !== 'visible' || !(ui.data || unread.has('board')) || (boardRead && !replace)
+      || loadingMoreTasks || loggingOut) return;
+  const staleSpeed = ui.view === 'speed' && (ui.speedFailed || Date.now() - speedReadAt > 300_000);
+  return Promise.all([load({ preservePages: true, userTriggered: replace && syncAsked }),
+    ui.view === 'activity' && loadAudit(), staleSpeed && loadSpeed()]);
+}
+
 // Server-side hold_until makes replies durable immediately on submit; bfcache pageshow reconciles latest state.
 window.addEventListener('pageshow', (ev) => {
   if (IS_DEMO) return;
@@ -5344,17 +5367,15 @@ if (!IS_DEMO) {
   navigator.serviceWorker?.register('/sw.js').catch(() => {});
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && !$('update-banner').hidden && idleForUpdate()) location.reload();
+    else refresh({ replace: true });
   });
+  // A read says more than the event: a board on this computer still answers without a network.
+  for (const type of ['online', 'offline']) window.addEventListener(type, () => refresh({ replace: true }));
   await signInFromLink();
 }
 await load({ forceRender: true });
 if (ui.view === 'activity' && ui.data) loadAudit();
 if (ui.view === 'speed' && ui.data) loadSpeed();
 if (!IS_DEMO) {
-  setInterval(() => {
-    if (document.visibilityState === 'visible' && (ui.data || unread.has('board')) && !boardRead && !loadingMoreTasks && !loggingOut) {
-      const staleSpeed = ui.view === 'speed' && (ui.speedFailed || Date.now() - speedReadAt > 300_000);
-      return Promise.all([load({ preservePages: true }), ui.view === 'activity' && loadAudit(), staleSpeed && loadSpeed()]);
-    }
-  }, 10_000);
+  setInterval(() => refresh(), 10_000);
 }
