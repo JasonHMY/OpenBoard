@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { buffer } from 'node:stream/consumers';
 import { test } from 'node:test';
 import { findChrome, openBoardPage } from './chrome.js';
 import { reservePort, startBoard } from './helpers.js';
@@ -107,16 +108,18 @@ test('coming back to the page reads at once, in place of a read that never answe
 });
 
 // The stubbed read above never leaves the page. These go out for real, through a relay that can keep silent about a
-// board read (net.silent = how many) or answer it late (net.lag). The page's 8 s and 10 s waits run ten times faster.
+// board read (net.silent = how many), answer it late (net.lag) or answer it its own way (net.reply). The page's 8 s and
+// 10 s waits run ten times faster.
 async function behindRelay(t) {
-  const net = { silent: 0, lag: 0, asked: 0 };
+  const net = { silent: 0, lag: 0, asked: 0, reply: null };
   let board;
   const relay = http.createServer((req, res) => {
     const read = req.url.startsWith('/owner/state');
     if (read) net.asked += 1;
     if (read && net.silent > 0) { net.silent -= 1; return; }
     setTimeout(() => {
-      const up = http.request(new URL(req.url, board.base), { method: req.method, headers: req.headers }, (answer) => {
+      const up = http.request(new URL(req.url, board.base), { method: req.method, headers: req.headers }, async (answer) => {
+        if (read && net.reply) return net.reply(res, answer, await buffer(answer));
         res.writeHead(answer.statusCode, answer.headers);
         answer.pipe(res);
       });
@@ -205,6 +208,56 @@ test('a slow answer is taken, not cut off by the asking again, and a short wait 
   await s.evalJs('poll(); true');
   await s.until(noticed);
   await s.until(`${card('newer')} && el('#load-error').hidden`);
+  await s.clean();
+});
+
+test('a read that stops half way is said, and asked again until a whole one arrives', { skip }, async (t) => {
+  const s = await behindRelay(t);
+  let half = 2;
+  s.net.reply = (res, answer, body) => {
+    res.writeHead(answer.statusCode, answer.headers);
+    if (half-- > 0) res.write(body.subarray(0, body.length >> 1)); // and nothing more
+    else res.end(body);
+  };
+  await s.write('newer');
+  await s.evalJs('poll(); true');
+  await s.until(noticed);
+  await s.until(`${card('newer')} && el('#load-error').hidden`);
+  assert.equal(s.net.asked, 3, 'the one under way, and one more for each wait');
+  await pause(2500);
+  assert.equal(s.net.asked, 3, 'nothing more once answered');
+  await s.clean();
+});
+
+test('a download that is slow but still coming is neither said nor asked again', { skip }, async (t) => {
+  const s = await behindRelay(t);
+  s.net.reply = async (res, answer, body) => {
+    res.writeHead(answer.statusCode, answer.headers);
+    const size = Math.ceil(body.length / 10);
+    for (let at = 0; at < body.length; at += size) {
+      await pause(250);
+      res.write(body.subarray(at, at + size));
+    }
+    res.end();
+  };
+  await s.write('newer');
+  const from = Date.now();
+  await s.evalJs('poll(); true');
+  await s.until(card('newer'));
+  assert.ok(Date.now() - from > 1600, 'it took twice the wait');
+  assert.deepEqual([await s.evalJs('window.said'), s.net.asked], [false, 1]);
+  await s.clean();
+});
+
+test('a refusal whose words are cut off keeps its status', { skip }, async (t) => {
+  const s = await behindRelay(t);
+  s.net.reply = (res) => {
+    res.writeHead(401, { 'content-type': 'application/json', 'content-length': '100' });
+    res.write('{"error":');
+    setTimeout(() => res.destroy(), 100);
+  };
+  await s.evalJs('poll(); true');
+  await s.until(`el('.sign-in-box')`);
   await s.clean();
 });
 

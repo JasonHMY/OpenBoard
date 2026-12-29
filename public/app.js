@@ -509,11 +509,28 @@ function askBoard(pathname, init, unheard) {
     const first = new AbortController();
     let other = null;
     let timer = null;
-    const ask = (controller) => {
-      setTimeout(() => controller.abort(), 60_000); // for the answer and its body
-      return fetch(pathname, { ...init, signal: controller.signal });
-    };
     let done = false;
+    // Silence is counted from the last piece of an answer, so a slow one that is still coming is left alone.
+    const wait = (ms) => {
+      clearTimeout(timer);
+      if (!done) timer = setTimeout(again, ms);
+    };
+    const ask = async (controller) => {
+      const limit = setTimeout(() => controller.abort(), 60_000);
+      try {
+        const res = await fetch(pathname, { ...init, signal: controller.signal });
+        // An answer counts once all of it is here. A refusal keeps its status even when its words are lost.
+        try {
+          const pieces = res.clone().body.getReader();
+          do wait(UNHEARD_MS); while (!(await pieces.read()).done);
+        } catch (error) {
+          if (res.ok) throw error;
+        }
+        return res;
+      } finally {
+        clearTimeout(limit);
+      }
+    };
     const finish = (settle, value, loser) => {
       if (done) return;
       done = true;
@@ -526,9 +543,9 @@ function askBoard(pathname, init, unheard) {
       if (!unheard()) { first.abort(); return; } // a newer read has taken its place
       other = new AbortController();
       ask(other).then((res) => finish(resolve, res, first), () => {});
-      timer = setTimeout(again, ASK_AGAIN_MS);
+      wait(ASK_AGAIN_MS);
     };
-    timer = setTimeout(again, UNHEARD_MS);
+    wait(UNHEARD_MS);
     ask(first).then((res) => finish(resolve, res, other), (error) => finish(reject, error, other));
   });
 }
