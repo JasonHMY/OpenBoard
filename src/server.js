@@ -11,7 +11,7 @@ import {
   revokeAndReleaseAgent, setManifest, touchAgent, updateAgentRoute,
 } from './agents.js';
 import { loadConfig, parseEnvText } from './config.js';
-import { audit, createPool, getBoardInstanceId, migrate, tsParam, tx } from './db.js';
+import { audit, createPool, getBoardInstanceId, isSqlite, migrate, tsParam, tx } from './db.js';
 import { HttpError, SECURITY_HEADERS, bearer, clientIp, readJson, send as sendHttp } from './http.js';
 import { formatWireId, formatWireIdStr, parsePgBigInt } from './ids.js';
 import { acquireLocalServerLock } from './local-lock.js';
@@ -44,9 +44,21 @@ const STATE_CARD_COLS = `p.name as project, c.key, c.title, c.state, c.body, c.h
   c.ask, c.suggest, c.options, c.steps, c.due_at, c.look, c.seen_at, c.answered_at, c.last_answer, c.preview_url,
   c.updated_at, c.updated_by`;
 const STALE_AGENT_MS = 2 * 60 * 60 * 1000;
+// Unless settings.json says otherwise (replyReminderSeconds). The host relay asks every 5 seconds: 24 chances.
+const REPLY_REMINDER_SECONDS = 120;
+// What holding a card with an owner decision takes: move the card on, ask again, fetch and acknowledge.
+const HOLDER_ACTIONS = ['write_card', 'ask_owner', 'fetch_replies', 'ack_replies'];
+function canHoldCard(permissions, project) {
+  const live = effectivePermissions(permissions);
+  return allows(live?.projects, project) && HOLDER_ACTIONS.every((action) => allows(live.actions, action));
+}
+// An unfetched reply has waited since the agent could first fetch it: the end of its undo window, if it had one.
+const waitingSince = (reply, createdAt) => reply.hold_until ?? createdAt;
+const overdue = (since, seconds, nowMs) => nowMs - new Date(since).getTime() >= seconds * 1000;
 // The owner's replies to waiting cards, newest first; `only` narrows the cards.
 const cardReplySql = (only = '') => `select q.card_id, q.id as question_id, q.agent_id, a.revoked_at as agent_revoked_at,
-  r.id as reply_id, r.receipt, r.refusal, r.withdrawn_at, r.hold_until, r.fetched_at, r.acked_at
+  r.id as reply_id, r.receipt, r.refusal, r.withdrawn_at, r.hold_until, r.fetched_at, r.acked_at,
+  r.created_at as reply_created_at
   from messages q
   join cards c on c.id = q.card_id
   join messages r on r.question_id = q.id and r.cancelled_at is null and r.superseded_by is null
@@ -78,9 +90,10 @@ const OPEN_QUESTIONS_SQL = `select q.id, q.source, q.card_id, q.agent_id, a.labe
     on last_reply.question_id = q.id
   where q.kind = 'question' and q.answered_at is null and q.withdrawn_at is null order by q.id`;
 
-// Adds what a card shows beyond its own row: a holder gone quiet, what became of the owner's reply, and on a first card
-// the question it was made with and the one answered last. Each row is STATE_CARD_COLS plus _card_id.
-function withCardStatus(rows, agents, replies, firstCards) {
+// Adds what a card shows beyond its own row: a holder gone quiet, what became of the owner's reply, a reply nobody
+// fetched in time, and on a first card the question it was made with and the one answered last.
+// Each row is STATE_CARD_COLS plus _card_id.
+function withCardStatus(rows, agents, replies, firstCards, reminderSeconds) {
   const questions = new Map();
   for (const { card_id: cardId, answered_at: at, ...q } of firstCards) {
     const seen = questions.get(String(cardId)) ?? { first_asked: q };
@@ -131,8 +144,27 @@ function withCardStatus(rows, agents, replies, firstCards) {
         };
       }
     }
+    // Nobody fetched the reply in time. Showing this changes nothing; only the owner moves it (ownerReplyReassign).
+    let unclaimedReply = null;
+    if (c.state === 'waiting' && latestR && latestR.agent_id === c.holder
+        && !latestR.fetched_at && !latestR.acked_at && !latestR.receipt && !latestR.withdrawn_at) {
+      const since = waitingSince(latestR, latestR.reply_created_at);
+      if (overdue(since, reminderSeconds, nowMs)) {
+        unclaimedReply = {
+          reply_id: formatWireId(latestR.reply_id),
+          reply_id_str: formatWireIdStr(latestR.reply_id),
+          question_id: formatWireId(latestR.question_id),
+          question_id_str: formatWireIdStr(latestR.question_id),
+          agent_id: latestR.agent_id,
+          waiting_since: since,
+          eligible_agents: agents
+            .filter((a) => !a.revoked_at && a.id !== latestR.agent_id && canHoldCard(a.permissions, c.project))
+            .map((a) => a.id),
+        };
+      }
+    }
     const { at: _at, ...first } = questions.get(String(cardId)) ?? {};
-    return { ...c, ...first, agent_stale: agentStale, reply_issue: replyIssue, pending_undo: pendingUndo };
+    return { ...c, ...first, agent_stale: agentStale, reply_issue: replyIssue, pending_undo: pendingUndo, unclaimed_reply: unclaimedReply };
   });
 }
 
@@ -266,6 +298,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
   };
   brand(); // say what is wrong with the file at the start, not at the first visit
   const boardTz = () => ownSettings().settings.timezone ?? config.tz;
+  const reminderSeconds = () => ownSettings().settings.replyReminderSeconds ?? REPLY_REMINDER_SECONDS;
   const reqIp = (req) => clientIp(req, { trustProxy: config.trustProxy });
   const hstsHeaders = config.https ? Object.freeze({ 'strict-transport-security': 'max-age=31536000' }) : Object.freeze({});
   const send = (res, status, body, headers = {}) => sendHttp(res, status, body, { ...hstsHeaders, ...headers });
@@ -754,7 +787,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     const older = kept.rows.filter((c) => !newest.has(String(c._card_id)));
     // Bind answers to the title actually shown, even if the parallel reads straddled an edit.
     const versions = new Map([...cards.rows, ...older].map(c => [String(c._card_id), c.version]));
-    const mappedCards = withCardStatus([...cards.rows, ...older], agents, cardYouReplies.rows, firstCards.rows);
+    const mappedCards = withCardStatus([...cards.rows, ...older], agents, cardYouReplies.rows, firstCards.rows, reminderSeconds());
     const hasMoreOpenTasks = openTasksRes.rows.length > tasksLimit;
     const openTaskRows = hasMoreOpenTasks ? openTasksRes.rows.slice(0, tasksLimit) : openTasksRes.rows;
     const mapTask = (t) => ({
@@ -829,7 +862,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       listAgents(pool),
       pool.query(firstCardSql(`and ${picked}`), ids),
     ]);
-    return { cards: withCardStatus(cards.rows, agents, replies.rows, firstCards.rows) };
+    return { cards: withCardStatus(cards.rows, agents, replies.rows, firstCards.rows, reminderSeconds()) };
   }
 
   async function lockMessagesAsc(c, ids) {
@@ -1039,8 +1072,12 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     const replyId = parsePgBigInt(body?.reply_id);
     if (!replyId) throw new HttpError(400, { error: 'invalid_input', message: 'reply_id is required' });
     const action = body?.action === undefined ? 'retry' : body.action;
-    if (typeof action !== 'string' || (action !== 'retry' && action !== 'reopen')) {
-      throw new HttpError(400, { error: 'invalid_input', message: 'action must be retry or reopen' });
+    if (typeof action !== 'string' || !['retry', 'reopen', 'reassign'].includes(action)) {
+      throw new HttpError(400, { error: 'invalid_input', message: 'action must be retry, reopen or reassign' });
+    }
+    const target = body?.agent_id;
+    if (action === 'reassign' && (typeof target !== 'string' || !target.trim() || target.includes('\u0000'))) {
+      throw new HttpError(400, { error: 'invalid_input', message: 'agent_id is required' });
     }
     const pre = await pool.query(
       `select r.id as reply_id, r.question_id, r.agent_id, q.card_id, q.source
@@ -1051,6 +1088,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     );
     if (!pre.rows.length) throw new HttpError(404, { error: 'not_found' });
     const hint = pre.rows[0];
+    if (action === 'reassign') return ownerReplyReassign(replyId, hint, target);
 
     return tx(pool, async (c) => {
       // Strict global lock order: agents -> cards -> messages (PK ascending: q.id then r.id).
@@ -1159,6 +1197,111 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
         action: 'reopen',
         question_id: formatWireId(q.id),
         question_id_str: formatWireIdStr(q.id),
+      };
+    });
+  }
+
+  // Hands a reply nobody fetched to another agent, with the question and the card. Every condition is read under the
+  // locks a fetch, an acknowledgement, a revocation and an access change take, so whichever comes first decides.
+  async function ownerReplyReassign(replyId, hint, targetId) {
+    return tx(pool, async (c) => {
+      // Strict global lock order: agents (by id) -> cards -> messages.
+      const agents = new Map();
+      for (const id of [...new Set([hint.agent_id, targetId])].sort()) {
+        const { rows } = await c.query('select id, revoked_at, permissions from agents where id = $1 for share', [id]);
+        agents.set(id, rows[0]);
+      }
+      let card = null;
+      if (hint.card_id !== null && hint.card_id !== undefined) {
+        const cardRes = await c.query('select id, state, holder from cards where id = cast($1 as bigint) for update', [hint.card_id]);
+        card = cardRes.rows[0] ?? null;
+      }
+      const locked = await lockMessagesAsc(c, [hint.question_id, replyId]);
+      const q = locked.get(String(hint.question_id));
+      const r = locked.get(String(replyId));
+      if (!r || r.kind !== 'reply' || !q || q.kind !== 'question') throw new HttpError(404, { error: 'not_found' });
+
+      const refuse = (error, message) => { throw new HttpError(409, { error, message }); };
+      const nowMs = Date.now();
+      if (r.cancelled_at || r.superseded_by) refuse('already_handled', 'This reply was already handed over, retried or cancelled');
+      if (r.receipt === 'delivered') refuse('already_delivered', 'This reply was already delivered');
+      if (r.withdrawn_at || r.receipt) refuse('reply_returned', 'This reply came back to you; retry or reopen it instead');
+      if (r.fetched_at || r.acked_at) refuse('already_claimed', 'The agent has fetched this reply and may be acting on it');
+      if (r.hold_until && new Date(r.hold_until).getTime() > nowMs) refuse('reply_held', 'The reply is still inside its undo window');
+      if (q.source !== 'card_you') refuse('not_reassignable', 'Only the decision of a card can be handed over');
+      if (q.withdrawn_at) refuse('question_superseded', 'This question was replaced or closed');
+      const current = card ? await c.query(
+        `select cast(max(r.id) as text) as id from messages r join messages q on q.id = r.question_id
+         where q.card_id = cast($1 as bigint) and q.source = 'card_you' and q.withdrawn_at is null
+           and r.cancelled_at is null and r.superseded_by is null`,
+        [card.id],
+      ) : { rows: [] };
+      const asking = card ? await c.query(
+        `select 1 from messages where card_id = cast($1 as bigint) and source = 'card_you' and kind = 'question'
+           and answered_at is null and withdrawn_at is null`,
+        [card.id],
+      ) : { rows: [] };
+      if (!card || card.state !== 'waiting' || card.holder !== r.agent_id || asking.rows.length
+          || current.rows[0].id !== replyId) {
+        refuse('card_state_changed', 'The card has already moved on from this reply');
+      }
+      if (!overdue(waitingSince(r, r.created_at), reminderSeconds(), nowMs)) {
+        refuse('not_overdue', 'The agent still has time to fetch this reply');
+      }
+
+      if (targetId === r.agent_id) refuse('same_agent', 'The reply already waits for this agent');
+      const target = agents.get(targetId);
+      if (!target) throw new HttpError(404, { error: 'no_agent', message: `No agent ${targetId}` });
+      if (target.revoked_at) refuse('agent_revoked', `Agent ${targetId} is revoked; pick an active agent`);
+      const project = await c.query('select name from projects where id = $1', [q.project_id]);
+      const projectName = project.rows[0].name;
+      if (!canHoldCard(target.permissions, projectName)) {
+        throw new HttpError(403, { error: 'permission_denied', message: `Agent ${targetId} cannot take over cards of ${projectName}` });
+      }
+
+      const inserted = await c.query(
+        `insert into messages (kind, agent_id, project_id, card_key, question_id, body, reply_kind)
+         values ('reply', $1, $2, $3, cast($4 as bigint), $5, $6) returning id`,
+        [targetId, q.project_id, q.card_key, q.id, r.body, r.reply_kind],
+      );
+      const newId = inserted.rows[0].id;
+      // The old row is withdrawn as well as superseded, so removing its agent later does not count or return it.
+      await c.query(
+        'update messages set withdrawn_at = now(), superseded_by = cast($2 as bigint) where id = cast($1 as bigint)',
+        [replyId, newId],
+      );
+      // The question and the card go along: retry, reopen and undo all expect the three to name one agent.
+      await c.query('update messages set agent_id = $2 where id = cast($1 as bigint)', [q.id, targetId]);
+      await c.query(
+        `update cards set holder = $2, version = version + 1, updated_at = now(), updated_by = 'owner'
+         where id = cast($1 as bigint)`,
+        [card.id, targetId],
+      );
+      const ids = {
+        superseded_reply_id: formatWireId(replyId),
+        superseded_reply_id_str: formatWireIdStr(replyId),
+      };
+      await audit(c, {
+        actor: 'owner',
+        action: 'reply.reassign',
+        project: projectName,
+        target: `reply:${formatWireIdStr(newId)}`,
+        detail: {
+          ...ids,
+          question_id: formatWireId(q.id),
+          question_id_str: formatWireIdStr(q.id),
+          from_agent: r.agent_id,
+          agent: targetId,
+        },
+      });
+      return {
+        ok: true,
+        action: 'reassign',
+        reply_id: formatWireId(newId),
+        reply_id_str: formatWireIdStr(newId),
+        ...ids,
+        agent_id: targetId,
+        previous_agent_id: r.agent_id,
       };
     });
   }
@@ -1744,21 +1887,39 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
 
     if (action === 'reorder') {
       const order = body?.order;
-      if (!Array.isArray(order) || order.length === 0 || order.length > 500 ||
-          !order.every((n) => typeof n === 'string' && PROJECT_SLUG.test(n)) ||
-          new Set(order).size !== order.length) {
+      const isNameList = (v) => Array.isArray(v) && v.length > 0 && v.length <= 500 &&
+        v.every((n) => typeof n === 'string' && PROJECT_SLUG.test(n)) && new Set(v).size === v.length;
+      if (!isNameList(order)) {
         throw new HttpError(400, { error: 'invalid_input', message: 'order must be a non-empty array of unique project names' });
       }
+      const hasBase = Object.hasOwn(body, 'base_order');
+      const base = body.base_order;
+      if (hasBase) {
+        const names = new Set(isNameList(base) ? base : []);
+        if (names.size !== order.length || !order.every((n) => names.has(n))) {
+          throw new HttpError(400, { error: 'invalid_input', message: 'base_order and order must list the same unique project names' });
+        }
+      }
       return tx(pool, async (c) => {
-        const ph = order.map((_, i) => `$${i + 1}`).join(', ');
-        const locked = await c.query(
-          `select name from projects where name in (${ph}) order by name for update`,
-          order,
-        );
-        if (locked.rows.length !== order.length) {
-          const found = new Set(locked.rows.map((r) => r.name));
-          const missing = order.find((n) => !found.has(n));
-          throw new HttpError(404, { error: 'not_found', message: `No project ${missing}` });
+        if (hasBase) {
+          // Lock before reading, so the comparison also sees edits and additions that were in flight.
+          // SQLite write transactions are already serialized.
+          if (!isSqlite(c)) await c.query('lock table projects in exclusive mode');
+          const current = (await c.query('select name from projects order by sort_order, name')).rows;
+          if (current.length !== base.length || current.some((r, i) => r.name !== base[i])) {
+            throw new HttpError(409, { error: 'stale_order', message: 'Projects changed since you last loaded them' });
+          }
+        } else {
+          const ph = order.map((_, i) => `$${i + 1}`).join(', ');
+          const locked = await c.query(
+            `select name from projects where name in (${ph}) order by name for update`,
+            order,
+          );
+          if (locked.rows.length !== order.length) {
+            const found = new Set(locked.rows.map((r) => r.name));
+            const missing = order.find((n) => !found.has(n));
+            throw new HttpError(404, { error: 'not_found', message: `No project ${missing}` });
+          }
         }
         for (let i = 0; i < order.length; i += 1) {
           await c.query('update projects set sort_order = $2 where name = $1', [order[i], i * 10]);

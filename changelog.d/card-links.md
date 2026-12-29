@@ -1,0 +1,1 @@
+- Added: Every card has its own address. "Copy link" in an open card copies it, and opening it shows that card, after sign-in if needed.

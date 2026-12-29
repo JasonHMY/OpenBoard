@@ -280,7 +280,7 @@ The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`)
 - `GET /owner/state`: board snapshot including `projects`, `cards` (the newest 1000, and `has_older_cards` says there
   may be older ones; each with computed `reply_issue`, `pending_undo`, and `agent_stale`: the holder was removed, or
   has been silent for two hours while the card is `doing` or while it has not fetched an owner reply on a `waiting`
-  card), open `questions`, recent `answered` (with `superseded_by` and
+  card; and `unclaimed_reply`, below), open `questions`, recent `answered` (with `superseded_by` and
   `hold_until`), paginated `open_tasks` (`tasks_after` / `tasks_limit`), `recent_tasks`, `agents` (each with `access`)
   and `access_changes` (the latest 30 switch changes, each with what `undo` would restore, or `null`). Repeat
   `keep=project/key` (up to 50) to have `cards` carry those cards as well, however old they are.
@@ -306,7 +306,40 @@ The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`)
 - `POST /owner/reply/retry`: retry delivery (`action: "retry"`, supersedes the old reply with a fresh one) or reopen the
   decision (`action: "reopen"`, cancels the failed reply and returns a `waiting` card to `you`) for `failed`,
   `checking`, or returned replies (`409` guards: `already_handled`, `already_delivered`, `not_retryable`,
-  `agent_revoked`, `question_superseded`, `card_state_changed`).
+  `agent_revoked`, `question_superseded`, `card_state_changed`). The third action, `reassign`, is below.
+
+#### Replies nobody fetched
+
+A card carries `unclaimed_reply` (otherwise `null`), in `cards` of both `/owner/state` and `/owner/search`, when the
+owner answered its `you` question, the card is still `waiting` and held by the answering agent, and that agent has
+neither fetched nor acknowledged the reply for `replyReminderSeconds` (default 120, see
+[customization.md](customization.md)). The time starts when the reply could first be fetched: after its undo window.
+
+```json
+{
+  "reply_id": 42, "reply_id_str": "42", "question_id": 41, "question_id_str": "41",
+  "agent_id": "claude-code", "waiting_since": "...", "eligible_agents": ["codex"]
+}
+```
+
+Nothing moves on its own. The owner may hand the reply to another agent:
+`POST /owner/reply/retry` with `{"action": "reassign", "reply_id", "agent_id"}`. The agent must be live, allowed the
+project, and allowed `write_card`, `ask_owner`, `fetch_replies` and `ack_replies` (the write switch);
+`eligible_agents` lists those that are now. In one step the old reply is superseded by a new one, and the question and
+the card (`holder`, with a new version) go to that agent, which then gets the question and the answer from
+`fetch_replies`. The first agent no longer can: its `ack_replies` for the old reply returns `withdrawn`. Retry and
+reopen then concern the new agent, and the audit entry `reply.reassign` names both. An agent that reads cards can still
+see the answer on the card.
+
+Success: `{"ok": true, "action": "reassign", "reply_id", "reply_id_str", "superseded_reply_id",
+"superseded_reply_id_str", "agent_id", "previous_agent_id"}`. Refusals change nothing:
+
+- `409 already_claimed` (the agent fetched it first), `already_delivered`, `already_handled` (handed over, retried or
+  cancelled), `reply_returned` (failed, uncertain or returned: retry or reopen it), `reply_held` (undo window),
+  `not_overdue`, `card_state_changed`, `question_superseded`, `not_reassignable` (not the decision of a card);
+- `409 same_agent`, `409 agent_revoked`, `404 no_agent`, `403 permission_denied` for the chosen agent;
+- `400 invalid_input`, `404 not_found`.
+
 - `GET /owner/speed`: model speed, `{"at", "periods": {"day", "week", "month"}}`. Each period lists `{"name", "speed"}`
   (tokens per second, or `null` without a timed reply) for every model used in the last 30 days, fastest first.
   Agents' hours add up by tokens and time; removed agents are left out.
@@ -318,6 +351,13 @@ The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`)
 - `POST /owner/seen`: mark a completed `look: true` card as seen.
 - `POST /owner/task`, `POST /owner/task/retry`, `POST /owner/task/withdraw`: dispatch, retry/reassign, or cancel tasks.
 - `POST /owner/projects`: add, update display metadata, or atomically reorder projects.
+  - `{"action": "reorder", "order": [name, ...], "base_order"?: [name, ...]}`; returns `{"ok": true, "projects"}`.
+  - `base_order` is the order the change started from: every project name, hidden and "Other" ones included, as
+    `GET /owner/state` lists them. `order` must then be the same names rearranged (`400 invalid_input` otherwise).
+    If the projects or their order no longer match `base_order`, nothing changes and the answer is `409 stale_order`;
+    reload and try again. To undo, send the previous order as `order` and the order just written as `base_order`.
+  - Without `base_order`, the listed projects are renumbered with no staleness check (`404 not_found` for an unknown
+    name).
 
 The CLI uses `/admin/*` with `BOARD_ADMIN_KEY` (`wbm_...`). Neither `/owner/*` nor `/admin/*` accepts agent tokens.
 See `SECURITY.md`.

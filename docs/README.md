@@ -9,6 +9,12 @@ Technical and operational guides for OpenBoard, grouped by audience.
 - [SKILL.md](../SKILL.md) -- day-to-day agent instructions for cards, questions, replies, and owner to-dos.
 - [SUPPORT.md](../SUPPORT.md) -- where to ask questions, report bugs, or propose changes.
 
+### Working with cards and projects
+
+- **Hand off an answer.** If an agent has not picked up your reply after two minutes, open the waiting card and choose **Give to another agent**. Check the recipient, question and answer before confirming. The new agent takes over the card. You cannot undo a handoff. If the original agent picks up the answer first, the board stops the handoff. You can change the [reminder delay](customization.md#fields).
+- **Reorder projects.** Drag a project in the sidebar or in **Manage projects**. On a touch screen, press and hold before dragging. You can also use **Up** and **Down**. Choose **Undo** to restore the previous order.
+- **Return to a card.** Open the card and choose **Copy link**. The address contains the project name and card key. It grants no access. Sign in to the board if prompted.
+
 ## Customization, Upgrades, and Operations
 
 - [docs/customization.md](customization.md) -- configure board name, icon, accent color, language, timezone, section/status labels, desktop alerts, and your own CLI agent presets in `custom/settings.json` without editing code.

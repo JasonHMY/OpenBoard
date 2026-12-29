@@ -82,6 +82,14 @@ function agentCanReceiveTask(agent, projectName) {
   return allows(projects, projectName) && allows(actions, 'fetch_replies') && allows(actions, 'ack_replies');
 }
 
+// The server's rule for handing over an unfetched reply (src/server.js), with its default reminder time.
+const REPLY_REMINDER_MS = 120_000;
+
+function canHoldCard(agent, projectName) {
+  const { projects, actions } = agentView(agent).permissions;
+  return allows(projects, projectName) && ['write_card', 'ask_owner', 'fetch_replies', 'ack_replies'].every((a) => allows(actions, a));
+}
+
 function mapTask(t, agentsById) {
   const ag = agentsById.get(t.agent_id);
   return {
@@ -497,6 +505,10 @@ function buildInitialState() {
         body: 'The draft went out. Two of three have answered.', due_at: isoOffset(-7200),
       }),
       demoCard('docs-site', 'search-index', 'Rebuild the search index with the new headings', 'done', 'codex-worker', 80),
+      demoCard('api-server', 'log-retention', 'Choose how long to keep request logs', 'waiting', 'codex-worker', 9, {
+        body: 'The cleanup job is ready and takes the number of days from your answer.',
+        answered_at: isoOffset(9), last_answer: 'Keep 30 days',
+      }),
       demoCard('web-app', 'focus-order', 'Keep the keyboard order in the settings dialog', 'done', 'codex-worker', 100),
       demoCard('web-app', 'image-sizes', 'Serve pictures in three sizes', 'done', 'codex-worker', 1500),
       demoCard('web-app', 'form-errors', 'Say next to the field what is wrong with it', 'done', 'codex-worker', 1620),
@@ -573,6 +585,31 @@ function buildInitialState() {
         fetched_at: isoOffset(51),
         acked_at: isoOffset(50),
         receipt: 'delivered',
+        refusal: null,
+        reply_withdrawn_at: null,
+      },
+      // Answered but never fetched: the one card that shows an unclaimed reply.
+      {
+        id: 495,
+        id_str: '495',
+        source: 'card_you',
+        card_id: 9,
+        agent_id: 'codex-worker',
+        agent_label: 'Codex',
+        agent_revoked_at: null,
+        project: 'api-server',
+        key: 'log-retention',
+        body: 'How long should request logs be kept?',
+        created_at: isoOffset(30),
+        answered_at: isoOffset(9),
+        withdrawn_at: null,
+        reply_id: 496,
+        reply_id_str: '496',
+        reply: 'Keep 30 days',
+        reply_kind: 'option',
+        fetched_at: null,
+        acked_at: null,
+        receipt: null,
         refusal: null,
         reply_withdrawn_at: null,
       },
@@ -700,6 +737,53 @@ function checkDemoPermissions(p) {
 export function createDemoStore({ latencyMs = 60 } = {}) {
   const db = buildInitialState();
   const questionArchive = new Map();
+  // Handed-over replies: when each new one was queued, and which old ones are spent.
+  const queuedAt = new Map();
+  const handedOver = new Set();
+  const waitingSince = (a) => a.hold_until ?? queuedAt.get(a.reply_id) ?? a.answered_at;
+
+  function reassignReply(a, targetId) {
+    const refuse = (status, error, message) => ({ status, data: { error, message } });
+    const holdMs = a.hold_until ? Date.parse(a.hold_until) : NaN;
+    if (holdMs > Date.now()) return refuse(409, 'reply_held', 'The reply is still inside its undo window');
+    // The demo counts a reply as delivered once its undo window has passed.
+    if (a.receipt === 'delivered' || Number.isFinite(holdMs)) return refuse(409, 'already_delivered', 'This reply was already delivered');
+    if (a.reply_withdrawn_at || a.receipt) return refuse(409, 'reply_returned', 'This reply came back to you; retry or reopen it instead');
+    if (a.fetched_at || a.acked_at) return refuse(409, 'already_claimed', 'The agent has fetched this reply and may be acting on it');
+    if (a.source !== 'card_you') return refuse(409, 'not_reassignable', 'Only the decision of a card can be handed over');
+    if (a.withdrawn_at) return refuse(409, 'question_superseded', 'This question was replaced or closed');
+    const card = db.cards.find((c) => c.project === a.project && c.key === a.key);
+    if (!card || card.state !== 'waiting' || card.holder !== a.agent_id) {
+      return refuse(409, 'card_state_changed', 'The card has already moved on from this reply');
+    }
+    if (Date.now() - Date.parse(waitingSince(a)) < REPLY_REMINDER_MS) {
+      return refuse(409, 'not_overdue', 'The agent still has time to fetch this reply');
+    }
+    if (targetId === a.agent_id) return refuse(409, 'same_agent', 'The reply already waits for this agent');
+    const target = db.agents.find((x) => x.id === targetId);
+    if (!target) return refuse(404, 'no_agent', `No agent ${targetId}`);
+    if (target.revoked_at) return refuse(409, 'agent_revoked', `Agent ${targetId} is revoked; pick an active agent`);
+    if (!canHoldCard(target, a.project)) return refuse(403, 'permission_denied', `Agent ${targetId} cannot take over cards of ${a.project}`);
+
+    const oldId = a.reply_id;
+    const previous = a.agent_id;
+    const newId = ++db.nextId;
+    const nowIso = new Date().toISOString();
+    handedOver.add(oldId);
+    queuedAt.set(newId, nowIso);
+    Object.assign(a, { reply_id: newId, reply_id_str: String(newId), agent_id: target.id, agent_label: target.label, agent_revoked_at: null });
+    const question = questionArchive.get(a.id);
+    if (question) Object.assign(question, { agent_id: target.id, agent_label: target.label });
+    Object.assign(card, { holder: target.id, version: card.version + 1, updated_at: nowIso, updated_by: 'owner' });
+    const ids = { superseded_reply_id: oldId, superseded_reply_id_str: String(oldId) };
+    recordAudit('owner', 'reply.reassign', a.project, `reply:${newId}`, {
+      ...ids, question_id: a.id, question_id_str: a.id_str, from_agent: previous, agent: target.id,
+    });
+    return {
+      status: 200,
+      data: { ok: true, action: 'reassign', reply_id: newId, reply_id_str: String(newId), ...ids, agent_id: target.id, previous_agent_id: previous },
+    };
+  }
   let inviteSeq = 0;
 
   const wait = () => (latencyMs > 0 ? new Promise((r) => setTimeout(r, latencyMs)) : Promise.resolve());
@@ -920,7 +1004,23 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
             };
           }
         }
-        return { ...c, agent_stale: agentStale, reply_issue: replyIssue, pending_undo: pendingUndo };
+        let unclaimedReply = null;
+        if (c.state === 'waiting' && latestR && latestR.agent_id === c.holder
+            && !latestR.fetched_at && !latestR.acked_at && !latestR.receipt && !latestR.reply_withdrawn_at
+            && nowMs - Date.parse(waitingSince(latestR)) >= REPLY_REMINDER_MS) {
+          unclaimedReply = {
+            reply_id: latestR.reply_id,
+            reply_id_str: latestR.reply_id_str,
+            question_id: latestR.id,
+            question_id_str: latestR.id_str,
+            agent_id: latestR.agent_id,
+            waiting_since: waitingSince(latestR),
+            eligible_agents: db.agents
+              .filter((x) => !x.revoked_at && x.id !== latestR.agent_id && canHoldCard(x, c.project))
+              .map((x) => x.id),
+          };
+        }
+        return { ...c, agent_stale: agentStale, reply_issue: replyIssue, pending_undo: pendingUndo, unclaimed_reply: unclaimedReply };
       });
 
       return {
@@ -1128,12 +1228,20 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
         return { status: 400, data: { error: 'invalid_input', message: 'reply_id is required' } };
       }
       const action = body?.action === undefined ? 'retry' : String(body.action);
-      if (action !== 'retry' && action !== 'reopen') {
-        return { status: 400, data: { error: 'invalid_input', message: 'action must be retry or reopen' } };
+      if (action !== 'retry' && action !== 'reopen' && action !== 'reassign') {
+        return { status: 400, data: { error: 'invalid_input', message: 'action must be retry, reopen or reassign' } };
+      }
+      const targetId = body?.agent_id;
+      if (action === 'reassign' && (typeof targetId !== 'string' || !targetId.trim() || targetId.includes('\u0000'))) {
+        return { status: 400, data: { error: 'invalid_input', message: 'agent_id is required' } };
+      }
+      if (handedOver.has(replyId)) {
+        return { status: 409, data: { error: 'already_handled', message: 'This reply was already handed over, retried or cancelled' } };
       }
       const idx = db.answered.findIndex((a) => a.reply_id === replyId);
       if (idx < 0) return { status: 404, data: { error: 'not_found' } };
       const a = db.answered[idx];
+      if (action === 'reassign') return reassignReply(a, targetId);
       if (a.receipt === 'delivered') {
         return { status: 409, data: { error: 'already_delivered', message: 'This reply was already delivered' } };
       }
@@ -1789,14 +1897,19 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
 
       if (action === 'reorder') {
         const order = body?.order;
-        if (
-          !Array.isArray(order) ||
-          order.length === 0 ||
-          order.length > 500 ||
-          !order.every((n) => typeof n === 'string' && PROJECT_SLUG.test(n)) ||
-          new Set(order).size !== order.length
-        ) {
+        const base = body?.base_order;
+        const isNames = (list) => Array.isArray(list) && list.length > 0 && list.length <= 500
+          && list.every((n) => typeof n === 'string' && PROJECT_SLUG.test(n)) && new Set(list).size === list.length;
+        if (!isNames(order)) {
           return { status: 400, data: { error: 'invalid_input', message: 'order must be a non-empty array of unique project names' } };
+        }
+        if (base !== undefined) {
+          if (!isNames(base) || order.length !== base.length || !order.every((n) => base.includes(n))) {
+            return { status: 400, data: { error: 'invalid_input', message: 'base_order must be the same unique project names as order' } };
+          }
+          if (sortedProjects().map((x) => x.name).join() !== base.join()) {
+            return { status: 409, data: { error: 'stale_order', message: 'The project order has changed; reload it and try again' } };
+          }
         }
         const byName = new Map(db.projects.map((x) => [x.name, x]));
         const missing = order.find((n) => !byName.has(n));

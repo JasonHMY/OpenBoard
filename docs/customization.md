@@ -72,6 +72,7 @@ icon. No restart is needed.
 | `theme.accent` | One colour, `#rgb` or `#rrggbb`, for buttons, links and focus rings. Darker and lighter shades are worked out so text stays readable in light and dark. |
 | `theme.mode` | `auto`, `light` or `dark`. |
 | `language` | `en` or `zh`. If omitted, a browser whose preferred language starts with `zh` gets Chinese. Other browsers get English. A manual choice on the page takes priority. |
+| `replyReminderSeconds` | A whole number from 30 to 86400, default 120. When an agent has not fetched your answer to its card for this long, the card says so and you can hand the answer to another agent. It never moves by itself. |
 | `timezone` | An IANA name such as `Asia/Tokyo`. It wins over `BOARD_TZ`, so existing boards (including those with `UTC` in `local.env`) can change timezone without reinstalling. |
 | `sections.order` | Sections to put first, in this order. The others follow in their usual order. |
 | `sections.hidden` | Sections to put away. |

@@ -1,0 +1,1 @@
+- Added: Drag a project in the sidebar or in Manage projects to move it; on a touch screen, hold it first. Every move, Up and Down included, can be undone, keeps what is typed in other rows, and never overwrites an order changed somewhere else.
