@@ -3,6 +3,7 @@ import { describe, test } from 'node:test';
 import { STRINGS } from '../public/i18n.js';
 import { findChrome, openBoardPage } from './chrome.js';
 import { startBoard } from './helpers.js';
+import { tx } from '../src/db.js';
 
 const skip = findChrome() ? false : 'Chrome not found';
 const { en, zh } = STRINGS;
@@ -47,6 +48,32 @@ const toast = async (page) => {
   await page.until(`el('.ds-toast-stack__msg')`);
   return page.evalJs(`[el('.ds-toast-stack__msg').textContent, el('.undo-about').textContent,
     el('.ds-toast-stack__msg').closest('li, [data-visible], .ds-toast-stack > *').querySelector('button').getAttribute('aria-label')]`);
+};
+
+// A first card of one more agent's own, as first-run writes it unless told otherwise.
+async function newCard({ b }, id, fields = {}) {
+  const token = await b.addAgent(id, { permissions: { v: 1, projects: ['general'], actions: '*' } });
+  const written = await b.act(token, 'write_card', { ...WELCOME, key: `welcome-${id}`, ...fields });
+  assert.equal(written.data.status, 'adopted', JSON.stringify(written.data));
+  return token;
+}
+const close = async ({ owner }, key) => assert.equal((await owner('POST', '/owner/card/close', { project: 'general', key })).status, 200);
+
+// Enough later answers that the answered list, which holds the newest 50, no longer has any of the first cards'.
+async function pushOut({ b, state, reply }) {
+  const token = await b.addAgent('filler', { permissions: { v: 1, projects: ['general'], actions: '*' } });
+  for (let i = 0; i <= 50; i += 1) {
+    assert.equal((await b.act(token, 'ask_owner', { project: 'general', question: `Later question ${i}` })).status, 200);
+  }
+  for (let i = 0; i <= 50; i += 1) await reply((q) => q.body === `Later question ${i}`, { text: 'Fine' });
+  const { answered: list } = await state();
+  assert.deepEqual([list.length, list.filter((q) => q.key?.startsWith('welcome-')).length], [50, 0]);
+}
+
+const at = (key) => `[data-card="general/welcome-${key}"]`;
+const titleOf = async (page, key) => {
+  await page.until(`el('${at(key)} .card-title')`);
+  return page.evalJs(`el('${at(key)} .card-title').textContent`);
 };
 
 describe('The first card is echoed in the page language', { skip }, () => {
@@ -166,9 +193,91 @@ describe('The first card is echoed in the page language', { skip }, () => {
       await page.until(`el('[data-section="waiting"] ${sel}')`);
       assert.equal(await lastAnswer(page, sel), `${zh.lastAnswerLabel}: ${en.welcomeTour}`, key);
     }
+    // The pressed answer may join the list only once its undo window has passed.
+    await view(page, 1);
+    await page.until(`all('.q-item .q-reply').length === 4`);
     const rows = await answered(page);
     assert.deepEqual(rows.filter(([body]) => body === en.welcomeAsk), Array(3).fill([en.welcomeAsk, en.welcomeTour]));
     assert.deepEqual(rows.filter(([body]) => body !== en.welcomeAsk), [[zh.welcomeAsk, 'Later']]);
+    await page.clean();
+  });
+
+  test('a first card keeps its Chinese after its answer has left the answered list', async (t) => {
+    const first = await firstCard(t);
+    const { b, token, owner, reply } = first;
+    await reply((q) => q.key === WELCOME.key, { option: en.welcomeTour });
+    await newCard(first, 'closed');
+    await reply((q) => q.key === 'welcome-closed', { option: en.welcomeCustomize });
+    await close(first, 'welcome-closed');
+    await newCard(first, 'skipped');
+    await close(first, 'welcome-skipped');
+    await pushOut(first);
+
+    const page = await openBoardPage(t, b, { before: CHINESE });
+    assert.equal(await titleOf(page, 'bot'), zh.welcomeTitle);
+    assert.equal(await lastAnswer(page), `${zh.lastAnswerLabel}: ${zh.welcomeTour}`);
+    assert.equal(await titleOf(page, 'closed'), zh.welcomeTitle);
+    assert.equal(await lastAnswer(page, at('closed')), `${zh.lastAnswerLabel}: ${zh.welcomeCustomize}`);
+    assert.equal(await titleOf(page, 'skipped'), zh.welcomeTitle);
+    await page.evalJs(`el('#lang-side').click()`);
+    assert.equal(await lastAnswer(page), `${en.lastAnswerLabel}: ${en.welcomeTour}`);
+    assert.equal(await titleOf(page, 'closed'), en.welcomeTitle);
+
+    // What the agent reads is what it read before.
+    const { card } = (await b.act(token, 'read_card', { project: 'general', key: WELCOME.key })).data;
+    assert.deepEqual([card.state, card.title, card.last_answer], ['waiting', en.welcomeTitle, en.welcomeTour]);
+    assert.deepEqual([card.first_asked, card.last_answered], [undefined, undefined]);
+
+    // A closed first card older than the newest 1000 is found by search, still told apart.
+    await b.pool.query("update cards set updated_at = $1 where key = 'welcome-closed'", [new Date(Date.now() - 400 * 86_400_000).toISOString()]);
+    const { rows: [{ id }] } = await b.pool.query("select id from projects where name = 'general'");
+    await tx(b.pool, async (c) => {
+      for (let i = 0; i < 1000; i += 1) {
+        await c.query("insert into cards (project_id, key, title, state, version, updated_by, updated_at) values ($1, $2, 'Filler', 'done', 1, 'owner', $3)",
+          [id, `filler-${i}`, new Date(Date.now() - 3 * 86_400_000 - i * 1000).toISOString()]);
+      }
+    });
+    await page.evalJs(`el('#lang-side').click()`);
+    await page.send('Page.reload');
+    await page.until(`document.readyState === 'complete' && el('${at('bot')}')`);
+    assert.equal(await page.evalJs(`Boolean(el('${at('closed')}'))`), false);
+    const found = (await owner('GET', `/owner/search?query=${encodeURIComponent(en.welcomeTitle)}`)).data.cards;
+    assert.deepEqual(found.map((c) => [c.key, c.first_asked.body, c.last_answered.reply]), [['welcome-closed', en.welcomeAsk, en.welcomeCustomize]]);
+    await page.evalJs(`el('#cmdk-top').click(), el('#cmdk-input').value = ${JSON.stringify(zh.welcomeTitle)}, el('#cmdk-input').dispatchEvent(new Event('input'))`);
+    await page.evalJs(`el('#cmdk-input').value = ${JSON.stringify(en.welcomeTitle)}, el('#cmdk-input').dispatchEvent(new Event('input'))`);
+    // The two other first cards are on the page; the buried one joins them when the search answers.
+    await page.until(`all('.cmdk-item-title').filter((x) => x.textContent === '${zh.welcomeTitle}').length === 3`);
+    await page.clean();
+  });
+
+  test('other cards stay as written after the same answers have left the list', async (t) => {
+    const first = await firstCard(t);
+    const { b, reply } = first;
+    await reply((q) => q.key === WELCOME.key, { text: en.welcomeTour });
+    // Own options, the same title with no question at all, and a first card another agent went on to use.
+    await newCard(first, 'alt', { options: [en.welcomeTour, 'Start with the docs'] });
+    await reply((q) => q.key === 'welcome-alt', { option: en.welcomeTour });
+    await close(first, 'welcome-alt');
+    await newCard(first, 'bare', { state: 'done', ask: undefined, options: undefined });
+    const reused = await newCard(first, 'reused');
+    await reply((q) => q.key === 'welcome-reused', { option: en.welcomeTour });
+    const next = await b.addAgent('next', { permissions: { v: 1, projects: ['general'], actions: '*' } });
+    const { card } = (await b.act(reused, 'read_card', { project: 'general', key: 'welcome-reused' })).data;
+    const asked = await b.act(next, 'write_card', { project: 'general', key: card.key, base: card.write_base, state: 'you', ask: 'Which page?' });
+    assert.equal(asked.data.status, 'adopted', JSON.stringify(asked.data));
+    await reply((q) => q.key === card.key, { text: en.welcomeTour });
+    await pushOut(first);
+
+    const page = await openBoardPage(t, b, { before: CHINESE });
+    const literal = `${zh.lastAnswerLabel}: ${en.welcomeTour}`;
+    // Typed on the first card: the card is the first one, the words are the owner's own.
+    assert.equal(await titleOf(page, 'bot'), zh.welcomeTitle);
+    assert.equal(await lastAnswer(page), literal);
+    for (const key of ['alt', 'reused']) {
+      assert.equal(await titleOf(page, key), en.welcomeTitle, key);
+      assert.equal(await lastAnswer(page, at(key)), literal, key);
+    }
+    assert.equal(await titleOf(page, 'bare'), en.welcomeTitle);
     await page.clean();
   });
 });

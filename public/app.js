@@ -145,16 +145,17 @@ const $ = (id) => document.getElementById(id);
 const WELCOME = new Map(['welcomeAsk', 'welcomeTour', 'welcomeCustomize'].map((key) => [STRINGS.en[key], key]));
 const welcomeWord = (text) => (WELCOME.has(text) ? t(WELCOME.get(text)) : text);
 const welcomeOptions = (options) => JSON.stringify(options) === JSON.stringify([STRINGS.en.welcomeTour, STRINGS.en.welcomeCustomize]);
-// Closing a card clears its question and options; its title is still the first card's.
-const isWelcomeCard = (c) => c?.project === 'general' && c.key === `welcome-${c.holder}` && c.title === STRINGS.en.welcomeTitle
-  && ((c.ask === STRINGS.en.welcomeAsk && welcomeOptions(c.options)) || (c.state === 'done' && !c.ask && !c.options));
-const cardTitle = (c) => isWelcomeCard(c) ? t('welcomeTitle') : c.title;
 // An answered question is told by itself: its card may have moved on.
 const isWelcomeQuestion = (q) => q?.source === 'card_you' && q.project === 'general' && q.key === `welcome-${q.agent_id}`
   && q.body === STRINGS.en.welcomeAsk && welcomeOptions(q.options);
 const shownWord = (q, text) => (isWelcomeQuestion(q) ? welcomeWord(text) : text);
 // A reply is one of the first card's words only when its option was pressed; typed words stay as typed.
 const shownReply = (q) => (q.reply_kind === 'option' ? shownWord(q, q.reply) : q.reply);
+// Closing a card clears its question and options. The question it was made with still tells that it is the first card.
+const isWelcomeCard = (c) => c?.project === 'general' && c.key === `welcome-${c.holder}` && c.title === STRINGS.en.welcomeTitle
+  && ((c.ask === STRINGS.en.welcomeAsk && welcomeOptions(c.options))
+    || (c.state === 'done' && !c.ask && !c.options && isWelcomeQuestion(c.first_asked)));
+const cardTitle = (c) => isWelcomeCard(c) ? t('welcomeTitle') : c.title;
 
 const currentLocale = () => (ui.lang === 'zh' ? 'zh-CN' : 'en-US');
 const prefersReducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
@@ -2716,11 +2717,12 @@ function cardActions(c) {
   return h('div', { class: 'task-actions card-actions' }, ...controls);
 }
 
-// A card keeps the words of its last answer, not how it was given: the reply just sent or the answered list knows that.
+// A card keeps the words of its last answer, not how it was given: the reply just sent, or on a first card the question
+// last answered, knows that.
 function lastAnswer(c) {
   const sent = [...pendingReplies.values()].find((e) => e.cardId === cardId(c) && (e.payload.option ?? e.payload.text));
   if (sent) return sent.payload.option ? shownWord(sent.questionSnapshot, c.last_answer) : c.last_answer;
-  const q = ui.data.answered.find((a) => a.reply_id && a.source === 'card_you' && cardId(a) === cardId(c));
+  const q = c.last_answered;
   return q?.reply === c.last_answer ? shownReply(q) : c.last_answer;
 }
 
