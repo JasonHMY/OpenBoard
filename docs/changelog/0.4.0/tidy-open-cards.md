@@ -2,6 +2,6 @@
 - Changed: Snooze, resume, copy link and close moved into a menu at the end of the open card.
 - Changed: Only a card that waits for your answer keeps a light orange ground.
 - Changed: The option that a suggestion names word for word comes first. Any other suggestion keeps its own line under the buttons, and no option is marked.
-- Changed: On a card that no longer waits, an answer stays in sight, with its delivery, until it has reached its agent, however many answers came after it. `/owner/state` and `/owner/search` give each card this as `last_reply`.
+- Changed: An open card keeps your answer in view until it reaches its agent, unless it has asked you something new. `/owner/state` and `/owner/search` give each card its delivery as `last_reply`.
 - Changed: A long web address in a card is shortened to its site and last part. Pressed or copied, it is the whole address.
 - Fixed: A reply or task that its agent had fetched before it was removed is no longer said to be unread.

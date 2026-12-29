@@ -19,7 +19,7 @@ Contributors add fragment files under `changelog.d/` instead of editing this fil
 - Snooze, resume, copy link and close moved into a menu at the end of the open card.
 - Only a card that waits for your answer keeps a light orange ground.
 - The option that a suggestion names word for word comes first. Any other suggestion keeps its own line under the buttons, and no option is marked.
-- On a card that no longer waits, an answer stays in sight, with its delivery, until it has reached its agent, however many answers came after it. `/owner/state` and `/owner/search` give each card this as `last_reply`.
+- An open card keeps your answer in view until it reaches its agent, unless it has asked you something new. `/owner/state` and `/owner/search` give each card its delivery as `last_reply`.
 - A long web address in a card is shortened to its site and last part. Pressed or copied, it is the whole address.
 
 ### Fixed
