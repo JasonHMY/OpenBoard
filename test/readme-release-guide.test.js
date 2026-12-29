@@ -47,8 +47,8 @@ function headingAnchors(text) {
 describe('README release guide alignment', () => {
   test('both READMEs say what OpenBoard is, show it, then give the verbatim agent prompt to copy', () => {
     const squash = (s) => s.replace(/\s+/g, '');
-    for (const [file, prompt, heading] of [['README.md', EXPECTED_EN_PROMPT, 'Quick Start'],
-      ['README.zh-CN.md', EXPECTED_ZH_PROMPT, '\u5feb\u901f\u5f00\u59cb']]) {
+    for (const [file, prompt, heading, suffix] of [['README.md', EXPECTED_EN_PROMPT, 'Quick Start', '.png'],
+      ['README.zh-CN.md', EXPECTED_ZH_PROMPT, '\u5feb\u901f\u5f00\u59cb', '.zh-CN.png']]) {
       const text = read(file);
       const block = /```text\n([\s\S]*?)\n```/.exec(section(file, heading));
       assert.ok(block, `${file} needs a copyable prompt under ${heading}`);
@@ -61,9 +61,12 @@ describe('README release guide alignment', () => {
         const columns = [...line].reduce((sum, ch) => sum + (ch > '\u2e7f' ? 1.7 : 1), 0);
         assert.ok(columns <= 32.5, `${file} prompt line is too wide for a phone: ${line}`);
       }
-      const order = ['<h1>OpenBoard</h1>', '<p><strong>', 'docs/assets/hero-light.png', `\n## ${heading}\n`, block[1], 'mkdir -m 700']
+      const order = ['<h1>OpenBoard</h1>', '<p><strong>', `docs/assets/hero-light${suffix}`, `\n## ${heading}\n`, block[1], 'mkdir -m 700']
         .map((mark) => text.indexOf(mark));
       assert.ok(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1])), `${file} order: ${order}`);
+      // Each README shows the board in its own language, never the other set.
+      assert.deepEqual([...new Set(text.match(/docs\/assets\/[\w.-]+\.png/g))].sort(),
+        ['features-dark', 'features-light', 'hero-dark', 'hero-light'].map((n) => `docs/assets/${n}${suffix}`), `${file} pictures`);
     }
     const en = read('README.md');
 

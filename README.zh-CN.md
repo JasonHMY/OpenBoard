@@ -17,9 +17,9 @@ OpenBoard 适合同时用 Claude Code、Codex、Gemini CLI 等多个编程助手
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/hero-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/hero-light.png" />
-    <img src="./docs/assets/hero-light.png" alt="OpenBoard 桌面端与手机端焦点流界面" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/hero-dark.zh-CN.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/hero-light.zh-CN.png" />
+    <img src="./docs/assets/hero-light.zh-CN.png" alt="OpenBoard 桌面端与手机端焦点流界面" width="100%" />
   </picture>
 </p>
 
@@ -226,9 +226,9 @@ BOARD_HOME="$OLD_HOME" node "$NEXT/scripts/upgrade.mjs" --from "$OLD" --to "$COM
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/features-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/features-light.png" />
-    <img src="./docs/assets/features-light.png" alt="OpenBoard Cmd+K 快捷速跳与沙箱预览抽屉" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/features-dark.zh-CN.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/features-light.zh-CN.png" />
+    <img src="./docs/assets/features-light.zh-CN.png" alt="OpenBoard Cmd+K 快捷速跳与沙箱预览抽屉" width="100%" />
   </picture>
 </p>
 

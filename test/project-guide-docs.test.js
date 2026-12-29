@@ -16,6 +16,10 @@ const SHOWCASE_PNGS = [
   'docs/assets/hero-dark.png',
   'docs/assets/features-light.png',
   'docs/assets/features-dark.png',
+  'docs/assets/hero-light.zh-CN.png',
+  'docs/assets/hero-dark.zh-CN.png',
+  'docs/assets/features-light.zh-CN.png',
+  'docs/assets/features-dark.zh-CN.png',
 ];
 
 function collectRelativeRefs(text) {
@@ -67,7 +71,7 @@ describe('project guide docs and showcase PNGs', () => {
     assert.match(roadmap, /\[Out of scope\]/);
   });
 
-  test('all four hero and feature showcase PNGs are clean and match managed dimensions', () => {
+  test('the hero and feature showcase PNGs of both languages are clean and match managed dimensions', () => {
     for (const rel of SHOWCASE_PNGS) {
       const expected = ALLOW_PNG.get(rel);
       assert.ok(expected, `missing ALLOW_PNG entry for ${rel}`);

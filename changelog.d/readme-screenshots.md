@@ -1,0 +1,1 @@
+- Changed: The README screenshots show the new card layout, and the Chinese README now shows the board in Chinese.
