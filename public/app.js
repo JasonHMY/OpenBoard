@@ -2315,6 +2315,20 @@ for (const row of [$('mobile-projects'), $('mobile-views')]) {
   row.addEventListener('scroll', () => {
     row.style.setProperty('--fade-l', `${Math.min(22, Math.max(0, row.scrollLeft))}px`);
   }, { passive: true });
+  // A tab the Tab key lands on is brought clear of the fades. The browser leaves one that already shows in part where
+  // it is, and a swipe still coasting carries the row on after the key, so it is brought back once the row rests.
+  // A finger or a wheel takes the row over.
+  let keyed = null;
+  const reveal = () => {
+    if (keyed && keyed === document.activeElement) keyed.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  };
+  row.addEventListener('keyup', (ev) => {
+    if (ev.key !== 'Tab') return;
+    keyed = ev.target;
+    reveal();
+  });
+  row.addEventListener('scrollend', reveal);
+  for (const type of ['pointerdown', 'wheel']) row.addEventListener(type, () => { keyed = null; }, { passive: true });
 }
 
 function selectView(view) {
