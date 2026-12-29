@@ -1,0 +1,1 @@
+- Fixed: On the Chinese page, the welcome card, Undo notice and answer history now show the selected option in Chinese. Agents still receive the original value. Typed replies stay as written.

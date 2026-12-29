@@ -518,7 +518,7 @@ fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ payload: JSON.par
         `import { acquireRelayLock } from ${JSON.stringify(relayModuleUrl)};
 const lock = acquireRelayLock(${JSON.stringify(home)});
 process.stdout.write('LOCKED\\n');
-setInterval(() => {}, 60000);`,
+setInterval(() => lock.path, 60000);`,
       ],
       { stdio: ['ignore', 'pipe', 'pipe'] },
     );

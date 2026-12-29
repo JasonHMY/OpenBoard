@@ -141,15 +141,21 @@ const fill = (key, values) => t(key).replace(/\{(\w+)\}/g, (_, name) => values[n
 const tKnown = (key) => (key ? (STRINGS[ui.lang]?.[key] ?? STRINGS.en[key] ?? '') : '');
 const $ = (id) => document.getElementById(id);
 // The card first-run makes (src/first-run.js) is stored in English. The page shows its title, and its own question and
-// options, in the page's language only while they are exactly as written. Nothing stored or sent changes.
+// options, in the page's language only where they are exactly as written. Nothing stored or sent changes.
 const WELCOME = new Map(['welcomeAsk', 'welcomeTour', 'welcomeCustomize'].map((key) => [STRINGS.en[key], key]));
 const welcomeWord = (text) => (WELCOME.has(text) ? t(WELCOME.get(text)) : text);
 const welcomeOptions = (options) => JSON.stringify(options) === JSON.stringify([STRINGS.en.welcomeTour, STRINGS.en.welcomeCustomize]);
-const isWelcomeCard = (c) => c?.project === 'general' && c.key === `welcome-${c.holder}`
-  && c.title === STRINGS.en.welcomeTitle && c.ask === STRINGS.en.welcomeAsk && welcomeOptions(c.options);
+// An answered question is told by itself: its card may have moved on.
+const isWelcomeQuestion = (q) => q?.source === 'card_you' && q.project === 'general' && q.key === `welcome-${q.agent_id}`
+  && q.body === STRINGS.en.welcomeAsk && welcomeOptions(q.options);
+const shownWord = (q, text) => (isWelcomeQuestion(q) ? welcomeWord(text) : text);
+// A reply is one of the first card's words only when its option was pressed; typed words stay as typed.
+const shownReply = (q) => (q.reply_kind === 'option' ? shownWord(q, q.reply) : q.reply);
+// Closing a card clears its question and options. The question it was made with still tells that it is the first card.
+const isWelcomeCard = (c) => c?.project === 'general' && c.key === `welcome-${c.holder}` && c.title === STRINGS.en.welcomeTitle
+  && ((c.ask === STRINGS.en.welcomeAsk && welcomeOptions(c.options))
+    || (c.state === 'done' && !c.ask && !c.options && isWelcomeQuestion(c.first_asked)));
 const cardTitle = (c) => isWelcomeCard(c) ? t('welcomeTitle') : c.title;
-const isWelcomeQuestion = (q) => q?.source === 'card_you' && q.body === STRINGS.en.welcomeAsk && welcomeOptions(q.options)
-  && isWelcomeCard(ui.data?.cards.find((c) => c.project === q.project && c.key === q.key));
 
 const currentLocale = () => (ui.lang === 'zh' ? 'zh-CN' : 'en-US');
 const prefersReducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
@@ -494,13 +500,64 @@ function keepSession(value) {
   } catch { /* ignore */ }
 }
 
-async function api(pathname, body, { keepalive = false } = {}) {
+// A board read that hears nothing may be on a connection that died without a word. The page then says so and asks again
+// beside it, once for each wait. Whichever is answered first is taken, so a board that is only slow still loads.
+const UNHEARD_MS = 8_000;
+const ASK_AGAIN_MS = 10_000;
+function askBoard(pathname, init, unheard) {
+  return new Promise((resolve, reject) => {
+    const first = new AbortController();
+    let other = null;
+    let timer = null;
+    let done = false;
+    // Silence is counted from the last piece of an answer, so a slow one that is still coming is left alone.
+    const wait = (ms) => {
+      clearTimeout(timer);
+      if (!done) timer = setTimeout(again, ms);
+    };
+    const ask = async (controller) => {
+      const limit = setTimeout(() => controller.abort(), 60_000);
+      try {
+        const res = await fetch(pathname, { ...init, signal: controller.signal });
+        // An answer counts once all of it is here. A refusal keeps its status even when its words are lost.
+        try {
+          const pieces = res.clone().body.getReader();
+          do wait(UNHEARD_MS); while (!(await pieces.read()).done);
+        } catch (error) {
+          if (res.ok) throw error;
+        }
+        return res;
+      } finally {
+        clearTimeout(limit);
+      }
+    };
+    const finish = (settle, value, loser) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      loser?.abort();
+      settle(value);
+    };
+    const again = () => {
+      other?.abort();
+      if (!unheard()) { first.abort(); return; } // a newer read has taken its place
+      other = new AbortController();
+      ask(other).then((res) => finish(resolve, res, first), () => {});
+      wait(ASK_AGAIN_MS);
+    };
+    wait(UNHEARD_MS);
+    ask(first).then((res) => finish(resolve, res, other), (error) => finish(reject, error, other));
+  });
+}
+
+async function api(pathname, body, { keepalive = false, unheard } = {}) {
   if (IS_DEMO) {
     return demoStore.handle(pathname, body);
   }
   const headers = session ? { authorization: `Bearer ${session}` } : {};
+  // no-store: a repeated read must not wait in the browser behind one that is never answered.
   const init = body === undefined
-    ? { headers, credentials: 'omit' }
+    ? { headers, credentials: 'omit', cache: 'no-store' }
     : {
       method: 'POST',
       credentials: 'omit',
@@ -510,10 +567,13 @@ async function api(pathname, body, { keepalive = false } = {}) {
     };
   const epoch = sessionEpoch;
   const path = pathname.split('?')[0];
-  if (path === '/owner/state' || path === '/owner/login') init.signal = AbortSignal.timeout(body ? 15_000 : 60_000);
+  // A network that drops without a word would otherwise hold these for good.
+  if (['/owner/state', '/owner/login', '/owner/reply', '/owner/reply/undo'].includes(path)) {
+    init.signal = AbortSignal.timeout(body ? 15_000 : 60_000);
+  }
   let res, data;
   try {
-    res = await fetch(pathname, init);
+    res = await (unheard ? askBoard(pathname, init, unheard) : fetch(pathname, init));
     data = await res.json();
   } catch { /* Keep a refusal status even when its explanation was lost. */ }
   if (res && !res.ok) return { status: res.status, data: data ?? {} };
@@ -873,7 +933,7 @@ function labelReplyUndo(entries) {
     // Independent questions can share a card, and different cards can share a title.
     const title = q.key && aboutCard(q);
     const repeated = ui.data.cards.some(c => c.project === q.project && c.key !== q.key && cardTitle(c) === title);
-    const question = entries.length === 1 || !title || repeated ? q.body : '';
+    const question = entries.length === 1 || !title || repeated ? shownWord(q, q.body) : '';
     return [question, projectLabel(q.project), title].filter(Boolean).join(' / ');
   }).filter(Boolean);
   if (!names.length) return;
@@ -893,11 +953,19 @@ function labelReplyUndo(entries) {
   item.querySelector('button').setAttribute('aria-label', `${t('undo')} ${about}`);
 }
 
+// Answers given one after another are checked against the board once, when none is on its way or can still be taken
+// back. A failed one is checked at once, and the ten-second refresh goes on meanwhile.
+function readAfterReplies() {
+  if (loggingOut || [...pendingReplies.values()].some((e) => e.state === 'sending' || e.state === 'undoable')) return;
+  load({ preservePages: true });
+}
+
 function sayReplied(entries, message, longest) {
   const left = Math.min(...entries.map((entry) => Date.parse(entry.holdUntil) - Date.now()));
   if (left <= 0) {
     settleReplies(entries);
     showStatusError(t('undoExpired'));
+    readAfterReplies();
     return;
   }
   let deadline;
@@ -908,7 +976,7 @@ function sayReplied(entries, message, longest) {
       clearTimeout(deadline);
       if (reason === 'replaced' || reason === 'action' || !entries.some((entry) => entry.state === 'undoable' && !entry.suppressedDismiss)) return;
       settleReplies(entries);
-      if (!loggingOut) load({ preservePages: true, forceRender: false });
+      readAfterReplies();
     },
   });
   labelReplyUndo(entries);
@@ -1018,7 +1086,7 @@ async function queueReplyWithUndo({ q, payload, answerPreview, buttonEl, cardEl 
   const label = buttonEl ? [...buttonEl.childNodes] : [];
   if (buttonEl) {
     buttonEl.classList.add('is-confirmed');
-    if (payload.option) buttonEl.textContent = `\u2713 ${isWelcomeQuestion(q) ? welcomeWord(payload.option) : payload.option}`;
+    if (payload.option) buttonEl.textContent = `\u2713 ${shownWord(q, payload.option)}`;
   }
   const restoreDraftOnFailure = () => {
     pendingReplies.delete(qKey);
@@ -1064,10 +1132,8 @@ async function queueReplyWithUndo({ q, payload, answerPreview, buttonEl, cardEl 
         } else {
           render({ animateFlip: true });
           showStatusError(tKnown(r.data?.error) || r.data?.message || r.data?.error || t('replyFailed'));
-          if (unconfirmed(r)) {
-            await load({ preservePages: true });
-            await recovering; // the read above starts the check when it finds the question answered
-          }
+          await load({ preservePages: true });
+          await recovering; // the read above starts the check when it finds the question answered
         }
       }
       return pendingReplies.has(qKey);
@@ -1090,8 +1156,7 @@ async function queueReplyWithUndo({ q, payload, answerPreview, buttonEl, cardEl 
 
     if (!loggingOut) {
       render({ animateFlip: true });
-      sayReplied([entry], payload.option ? fill('repliedChoice', { choice: payload.option }) : t('repliedText'), UNDO_WINDOW_MS);
-      load({ preservePages: true, forceRender: false });
+      sayReplied([entry], payload.option ? fill('repliedChoice', { choice: shownWord(q, payload.option) }) : t('repliedText'), UNDO_WINDOW_MS);
     }
     return true;
   })();
@@ -1419,6 +1484,7 @@ function focusedReplyQuestionKey(newData) {
 }
 
 let loadSeq = 0;
+// A later page of tasks was asked for and is not here yet. A board read that takes its place brings that page too.
 let loadingMoreTasks = false;
 
 // What could not be read the last time it was asked for: the board, or the page that reads for itself. What was read
@@ -1483,6 +1549,7 @@ function handleUnauthorized(expectedEpoch = sessionEpoch, { preserveUncommittedD
   ownerWrites.clear();
   loggingOut = false;
   loadSeq += 1;
+  loadingMoreTasks = false;
   for (const entry of pendingReplies.values()) {
     entry.suppressedDismiss = true;
     entry.state = 'aborted';
@@ -1531,6 +1598,7 @@ function readForBatch(options) {
 }
 
 let boardRead = null;
+let syncAsked = false; // the header says "Syncing" until the read asked for, or one that replaces it, answers
 async function load(options) {
   const previous = ui.data;
   const read = readBoard(options);
@@ -1552,11 +1620,20 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
     render();
     return;
   }
-  if (userTriggered) pillApi?.busy(t('syncing'));
+  if (userTriggered) {
+    syncAsked = true;
+    pillApi?.busy(t('syncing'));
+  }
   const asked = new Set(keptCards.keys());
+  // Nothing heard yet: the line the page already has says so. False once a newer read has taken this one's place.
+  const unheard = () => {
+    if (seq !== loadSeq || reqEpoch !== sessionEpoch) return false;
+    markRead('board', false);
+    return true;
+  };
   let res;
   try {
-    res = await api(statePath());
+    res = await api(statePath(), undefined, { unheard });
   } catch {
     res = { status: 0 }; // told below, as an answer that is no use
   }
@@ -1567,6 +1644,8 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
     return;
   }
   if (status !== 200) {
+    syncAsked = false;
+    loadingMoreTasks = false;
     markRead('board', false);
     if (reportFailure) showStatusError(t('loadFailed'));
     if (forceRender || !ui.data) render();
@@ -1576,16 +1655,19 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
   const seenTaskIds = new Set(allTasks.map((tk) => tk.id_str));
   let hasMore = Boolean(data.has_more_open_tasks);
   let nextAfter = data.open_tasks_next_after;
-  const targetPages = preservePages ? Math.max(1, ui.taskPagesLoaded) : 1;
+  const targetPages = preservePages ? Math.max(1, ui.taskPagesLoaded) + (loadingMoreTasks ? 1 : 0) : 1;
   let pagesFetched = 1;
   while (pagesFetched < targetPages && hasMore && nextAfter) {
-    const nextRes = await api(`/owner/state?tasks_after=${encodeURIComponent(nextAfter)}`).catch(() => ({ status: 0 }));
+    const nextRes = await api(`/owner/state?tasks_after=${encodeURIComponent(nextAfter)}`, undefined, { unheard })
+      .catch(() => ({ status: 0 }));
     if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
     if (nextRes.status === 401) {
       handleUnauthorized(reqEpoch);
       return;
     }
     if (nextRes.status !== 200) {
+      syncAsked = false;
+      loadingMoreTasks = false;
       markRead('board', false);
       if (reportFailure) showStatusError(t('loadFailed'));
       return;
@@ -1603,6 +1685,8 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
     if (!chunk.length) break;
   }
   if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
+  syncAsked = false;
+  loadingMoreTasks = false;
   markRead('board', true);
   ui.error = null;
   data.has_more_open_tasks = hasMore;
@@ -1648,8 +1732,17 @@ async function loadMoreTasks() {
   loadingMoreTasks = true;
   const seq = ++loadSeq;
   const reqEpoch = sessionEpoch;
+  // A page that hears nothing is handed to a read of the whole board, which has its own waits and asks again.
+  const unheard = () => {
+    if (seq === loadSeq && reqEpoch === sessionEpoch) {
+      markRead('board', false);
+      load();
+    }
+    return false;
+  };
   try {
-    const { status, data } = await api(`/owner/state?tasks_after=${encodeURIComponent(ui.data.open_tasks_next_after)}`);
+    const { status, data } = await api(`/owner/state?tasks_after=${encodeURIComponent(ui.data.open_tasks_next_after)}`,
+      undefined, { unheard });
     if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
     if (status === 401) {
       handleUnauthorized(reqEpoch);
@@ -1668,7 +1761,7 @@ async function loadMoreTasks() {
     ui.taskPagesLoaded += 1;
     render();
   } finally {
-    loadingMoreTasks = false;
+    if (seq === loadSeq) loadingMoreTasks = false; // else the read that took its place still owes the page
   }
 }
 
@@ -2333,8 +2426,7 @@ function renderDecisionBox(c, q, cardEl, compared = []) {
   const qKey = qIdStr(q);
 
   const box = h('div', { class: 'decision-box', 'data-qkey': qKey || '' });
-  const welcome = isWelcomeQuestion(q);
-  const shown = (text) => (welcome ? welcomeWord(text) : text);
+  const shown = (text) => shownWord(q, text);
   if (askText) box.append(h('div', { class: 'ask-text' }, saidText(shown(askText), c.project)));
   // A suggestion that is one of the options is said by that option's own button.
   const suggested = qKey ? suggestedOption({ suggest: suggestText, options }) : null;
@@ -2683,7 +2775,7 @@ function cardActions(c) {
     button.addEventListener('click', () => {
       if (ownerWrites.has(cardId(c))) return;
       if (undoPending(c)) { showStatusError(t('pending_undo')); return; }
-      if (confirmKey && !window.confirm(t(confirmKey) + '\n' + c.title)) return;
+      if (confirmKey && !window.confirm(t(confirmKey) + '\n' + cardTitle(c))) return;
       const payload = { project, key, version };
       const closing = action === 'close';
       if (!closing) payload.due_at = action === 'resume' ? null : new Date(Date.now() + 86400000).toISOString();
@@ -2697,6 +2789,15 @@ function cardActions(c) {
   }
   add('close', 'cardClose', 'confirmClose');
   return h('div', { class: 'task-actions card-actions' }, ...controls);
+}
+
+// A card keeps the words of its last answer, not how it was given: the reply just sent, or on a first card the question
+// last answered, knows that.
+function lastAnswer(c) {
+  const sent = [...pendingReplies.values()].find((e) => e.cardId === cardId(c) && (e.payload.option ?? e.payload.text));
+  if (sent) return sent.payload.option ? shownWord(sent.questionSnapshot, c.last_answer) : c.last_answer;
+  const q = c.last_answered;
+  return q?.reply === c.last_answer ? shownReply(q) : c.last_answer;
 }
 
 function populateCardBody(entry, c, { isYou, q }) {
@@ -2722,7 +2823,7 @@ function populateCardBody(entry, c, { isYou, q }) {
   if (c.body) nodes.push(...cardBodyNodes(c, isYou, isYou && Boolean(q)));
   if (c.steps?.length) nodes.push(renderStepsBox(c.steps, c.project));
   if (c.last_answer && !isYou) {
-    nodes.push(h('div', { class: 'last-ans', text: `${t('lastAnswerLabel')}: ${c.last_answer}` }));
+    nodes.push(h('div', { class: 'last-ans', text: `${t('lastAnswerLabel')}: ${lastAnswer(c)}` }));
   }
   if (isYou) {
     // A choice compared in the text and offered below as a button is pressed there only.
@@ -2991,7 +3092,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
       type: 'button',
       class: 'ghost-btn',
       'data-card-undo': '1',
-      'aria-label': `${t('undo')} ${projectLabel(c.project)} / ${c.title}`,
+      'aria-label': `${t('undo')} ${projectLabel(c.project)} / ${cardTitle(c)}`,
       text: t('undo'),
       onclick: (ev) => {
         ev.stopPropagation();
@@ -3035,7 +3136,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
         type: 'button',
         class: 'ghost-btn',
         'data-reply-retry': issue.reply_id_str,
-        'aria-label': `${t('replyRetry')} ${projectLabel(c.project)} / ${c.title}`,
+        'aria-label': `${t('replyRetry')} ${projectLabel(c.project)} / ${cardTitle(c)}`,
         text: t('replyRetry'),
         onclick: (ev) => {
           ev.stopPropagation();
@@ -3046,7 +3147,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
         type: 'button',
         class: 'ghost-btn',
         'data-reply-reopen': issue.reply_id_str,
-        'aria-label': `${t('replyReopen')} ${projectLabel(c.project)} / ${c.title}`,
+        'aria-label': `${t('replyReopen')} ${projectLabel(c.project)} / ${cardTitle(c)}`,
         text: t('replyReopen'),
         onclick: (ev) => {
           ev.stopPropagation();
@@ -4121,8 +4222,8 @@ function answeredRow(q) {
     h('div', { class: 'q-meta' },
       metaLine(q),
       receiptBadge(q)),
-    h('div', { class: 'q-body' }, saidText(q.body, q.project)),
-    q.reply_id ? h('div', { class: 'q-reply', text: q.reply }) : null,
+    h('div', { class: 'q-body' }, saidText(shownWord(q, q.body), q.project)),
+    q.reply_id ? h('div', { class: 'q-reply', text: shownReply(q) }) : null,
     answeredRowActions(q));
 }
 
@@ -4654,6 +4755,7 @@ async function resetDemo() {
   closeInvite();
   ownerWrites.clear();
   loadSeq += 1;
+  loadingMoreTasks = false;
   loggingOut = false;
   for (const entry of pendingReplies.values()) {
     entry.suppressedDismiss = true;
@@ -5299,6 +5401,16 @@ document.addEventListener('keydown', (ev) => {
   }
 });
 
+// One read of what is on screen. The ten-second refresh leaves a read under way alone. Coming back to the page or the
+// network does not: that read may have gone out on a connection that will never answer, so a new one takes its place.
+function refresh({ replace = false } = {}) {
+  if (document.visibilityState !== 'visible' || !(ui.data || unread.has('board'))
+      || ((boardRead || loadingMoreTasks) && !replace) || loggingOut) return;
+  const staleSpeed = ui.view === 'speed' && (ui.speedFailed || Date.now() - speedReadAt > 300_000);
+  return Promise.all([load({ preservePages: true, userTriggered: replace && syncAsked }),
+    ui.view === 'activity' && loadAudit(), staleSpeed && loadSpeed()]);
+}
+
 // Server-side hold_until makes replies durable immediately on submit; bfcache pageshow reconciles latest state.
 window.addEventListener('pageshow', (ev) => {
   if (IS_DEMO) return;
@@ -5344,17 +5456,15 @@ if (!IS_DEMO) {
   navigator.serviceWorker?.register('/sw.js').catch(() => {});
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && !$('update-banner').hidden && idleForUpdate()) location.reload();
+    else refresh({ replace: true });
   });
+  // A read says more than the event: a board on this computer still answers without a network.
+  for (const type of ['online', 'offline']) window.addEventListener(type, () => refresh({ replace: true }));
   await signInFromLink();
 }
 await load({ forceRender: true });
 if (ui.view === 'activity' && ui.data) loadAudit();
 if (ui.view === 'speed' && ui.data) loadSpeed();
 if (!IS_DEMO) {
-  setInterval(() => {
-    if (document.visibilityState === 'visible' && (ui.data || unread.has('board')) && !boardRead && !loadingMoreTasks && !loggingOut) {
-      const staleSpeed = ui.view === 'speed' && (ui.speedFailed || Date.now() - speedReadAt > 300_000);
-      return Promise.all([load({ preservePages: true }), ui.view === 'activity' && loadAudit(), staleSpeed && loadSpeed()]);
-    }
-  }, 10_000);
+  setInterval(() => refresh(), 10_000);
 }

@@ -38,7 +38,7 @@ Detection is read-only and works without Node or Docker. Check `legacy_install`,
 
 ## 2. Start, register and open the board
 
-Choose the AI client running this task. In T3 Code, follow the underlying client. Claude Code uses `claude-code`, Codex uses `codex`, and Gemini CLI uses `gemini-cli`. Use `t3` only for a T3-native installation. A model name or the list of installed apps alone does not identify the client. Substitute the preset for `codex` below. It becomes the stable agent id. For an existing installation keep its original id even if the current model differs.
+Choose the AI client running this task. In T3 Code, follow the underlying client. Claude Code uses `claude-code`, Codex uses `codex`, and Gemini CLI uses `gemini-cli`. Use `t3` only for a T3-native installation. A model name or the list of installed apps alone does not identify the client. `recommended_preset` from detection follows the shell marker of the running Claude Code, Codex, Gemini CLI or Cursor. Without any marker it names a client only when exactly one is found installed (never T3 Code), which does not prove that client is running. In all other cases it is `generic`, including conflicting markers. `first-run` does not accept `generic`: choose from the table below, and ask the user if you cannot tell. Substitute the preset for `codex` below. It becomes the stable agent id. For an existing installation keep its original id even if the current model differs.
 
 | Client | Preset | Scratch instructions |
 | --- | --- | --- |
@@ -49,6 +49,8 @@ Choose the AI client running this task. In T3 Code, follow the underlying client
 | T3 Code | `t3` | `project/AGENTS.md` |
 
 Tell the owner to answer **Your first task** under **Needs you** when the browser opens. They can choose **Show me around**, **Explain customization** or enter their own reply. Run the installer in the foreground. Give it time to start and wait for up to 120 seconds (allow at least 150 seconds for the command). If the tool returns a running process, stay with that process until it finishes.
+
+If only the browser fails to open, for example on a computer without a desktop, `first-run` exits with code 2 and prints no JSON. The message says `This is not a failed install`, what is saved and the owner's next commands. Do not stop the setup or reinstall. Pass the message to the owner, continue with the checks below and resume with `first-run --wait` once the owner can open the board. Any other error still stops the setup.
 
 The welcome card follows the page language. The agent receives the original English option value even when the owner clicks a Chinese button. Free text is sent as written.
 
@@ -94,7 +96,7 @@ To stop the manually started server use `./bin/board --workspace "$HOME/OpenBoar
 
 ## Recovery
 
-- A failed browser handoff leaves the card intact. Retry `./bin/board --workspace "$HOME/OpenBoard-local" open` in a local desktop session with a working default browser (`open` on macOS or `xdg-open` on Linux). If there is no desktop launcher, the owner alone can run `./bin/board --workspace "$HOME/OpenBoard-local" login-link` in a trusted private terminal on the host and use the link in their own browser. Never run that command for them or forward its output. If a result includes `browser: "failed"` and `delivered`, the answer still arrived.
+- A failed browser handoff leaves the card intact. Retry `./bin/board --workspace "$HOME/OpenBoard-local" open` in a local desktop session with a working default browser (`open` on macOS or `xdg-open` on Linux). If there is no desktop launcher, the owner alone can run `./bin/board --workspace "$HOME/OpenBoard-local" login-link` in a trusted private terminal on the host and use the link in their own browser. Never run that command for them or forward its output. The board listens only on the host. If the owner's browser is on another computer, the owner first forwards the same port over their own SSH access, for example `ssh -L PORT:127.0.0.1:PORT HOST`, with the port from the board address. If a result includes `browser: "failed"` and `delivered`, the answer still arrived.
 - On a fresh installation omit `--port` to pick a free one, or pass `--port 18080` if available. If a saved port is occupied, identify the other program and have its owner free the original port. Do not kill it, move a registered board or switch to an unverified server.
 - Resume interrupted registration with `first-run` in the same workspace. It can retry an unused id or finish local steps with a verified token. If the server registered the id but the token was lost, it cannot be reissued. Preserve all files. Do not remove the agent. Its id cannot be reused. Use `open` and ask the owner to check Agents, all projects and cards. If the owner confirms this was a new, empty board, they may choose a separate empty directory. Otherwise leave the original intact for the owner to recover.
 - For a permission or identity problem, use `open` on the verified instance so the owner can review access. Never change permissions automatically. If the instance itself does not match or the card was edited, stop and check the original directory and card with the owner.

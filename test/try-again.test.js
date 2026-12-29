@@ -43,10 +43,12 @@ describe('When the board cannot be read', () => {
       // Pressed while it still fails, it asks once more and stays.
       const reads = await evalJs('window.reads');
       await evalJs(`el('#load-again').click()`);
-      await until(`window.reads === ${reads + 1} && !el('#load-again').disabled`);
+      // The button keeps focus while busy and ignores clicks until the previous read finishes.
+      await until(`window.reads === ${reads + 1} && el('#load-again').ariaBusy === 'false' && !el('#load-again').disabled`);
       assert.deepEqual(await evalJs(`[${notice}.hidden, all('.card').length]`), [false, 1]);
       await evalJs(`window.broken = ''; el('#load-again').click()`);
       await until(`${notice}.hidden`);
+      assert.equal(await evalJs('window.reads'), reads + 2);
       assert.equal(await evalJs(`all('.card').length`), 1);
       // It also goes away by itself.
       await evalJs(`window.broken = '${how}'; poll()`);

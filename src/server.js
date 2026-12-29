@@ -56,6 +56,18 @@ const cardReplySql = (only = '') => `select q.card_id, q.id as question_id, q.ag
     and q.withdrawn_at is null ${only}
   order by r.id desc`;
 
+// A first card keeps only the words of its last answer, and closing it clears its question. Its own questions still tell
+// both, however far they have left the answered list. One read covers every first card; `only` narrows the cards.
+const firstCardSql = (only = '') => `select q.card_id, q.source, q.agent_id, p.name as project, q.card_key as key,
+  q.body, q.options, q.answered_at, r.body as reply, r.reply_kind
+  from messages q
+  join cards c on c.id = q.card_id
+  join projects p on p.id = c.project_id
+  left join messages r on r.question_id = q.id and r.cancelled_at is null and r.superseded_by is null
+  where p.name = 'general' and c.key like 'welcome-%'
+    and q.kind = 'question' and q.source = 'card_you' ${only}
+  order by q.id`;
+
 const OPEN_QUESTIONS_SQL = `select q.id, q.source, q.card_id, q.agent_id, a.label as agent_label, p.name as project,
   q.card_key as key, q.body, q.suggest, q.options, q.created_at, c.id as linked_id, c.version as card_version,
   cast(last_reply.id as text) as last_undo
@@ -66,9 +78,15 @@ const OPEN_QUESTIONS_SQL = `select q.id, q.source, q.card_id, q.agent_id, a.labe
     on last_reply.question_id = q.id
   where q.kind = 'question' and q.answered_at is null and q.withdrawn_at is null order by q.id`;
 
-// Adds what a card shows beyond its own row: a holder gone quiet, and what became of the owner's reply.
-// Each row is STATE_CARD_COLS plus _card_id.
-function withCardStatus(rows, agents, replies) {
+// Adds what a card shows beyond its own row: a holder gone quiet, what became of the owner's reply, and on a first card
+// the question it was made with and the one answered last. Each row is STATE_CARD_COLS plus _card_id.
+function withCardStatus(rows, agents, replies, firstCards) {
+  const questions = new Map();
+  for (const { card_id: cardId, answered_at: at, ...q } of firstCards) {
+    const seen = questions.get(String(cardId)) ?? { first_asked: q };
+    if (q.reply !== null && !(new Date(at) < seen.at)) Object.assign(seen, { last_answered: q, at: new Date(at) });
+    questions.set(String(cardId), seen);
+  }
   const nowMs = Date.now();
   const agentById = new Map(agents.map((a) => [a.id, a]));
   const latestCardReply = new Map();
@@ -113,7 +131,8 @@ function withCardStatus(rows, agents, replies) {
         };
       }
     }
-    return { ...c, agent_stale: agentStale, reply_issue: replyIssue, pending_undo: pendingUndo };
+    const { at: _at, ...first } = questions.get(String(cardId)) ?? {};
+    return { ...c, ...first, agent_stale: agentStale, reply_issue: replyIssue, pending_undo: pendingUndo };
   });
 }
 
@@ -688,14 +707,14 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       .filter((name) => /^[\w.-]{1,63}\/[\w.-]{1,80}$/.test(name))
       .map((name) => name.split('/'));
 
-    const [projects, cards, questions, answered, cardYouReplies, openTasksRes, openTasksCount, recentTasksRes, agents, boardInstanceId, accessChanges, kept, todos] = await Promise.all([
+    const [projects, cards, questions, answered, cardYouReplies, openTasksRes, openTasksCount, recentTasksRes, agents, boardInstanceId, accessChanges, kept, todos, firstCards] = await Promise.all([
       pool.query('select name, display_name, sort_order, in_others, hidden, icon, created_at from projects order by sort_order, name'),
       pool.query(`select c.id as _card_id, ${STATE_CARD_COLS}
                   from cards c join projects p on p.id = c.project_id
                   order by c.updated_at desc, c.id desc limit ${STATE_CARDS}`),
       pool.query(OPEN_QUESTIONS_SQL),
       pool.query(`select q.id, q.source, q.card_id, q.agent_id, a.label as agent_label, a.revoked_at as agent_revoked_at, p.name as project,
-                         q.card_key as key, q.body, q.created_at, q.answered_at, q.withdrawn_at, q.superseded_by,
+                         q.card_key as key, q.body, q.options, q.created_at, q.answered_at, q.withdrawn_at, q.superseded_by,
                          r.id as reply_id, r.body as reply, r.reply_kind, r.fetched_at, r.acked_at, r.receipt, r.refusal,
                          r.withdrawn_at as reply_withdrawn_at, r.hold_until as reply_hold_until
                   from messages q join agents a on a.id = q.agent_id join projects p on p.id = q.project_id
@@ -729,12 +748,13 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
                       where ${keep.map((_, i) => `(p.name = $${2 * i + 1} and c.key = $${2 * i + 2})`).join(' or ')}`, keep.flat())
         : { rows: [] },
       todoSnapshot(pool),
+      pool.query(firstCardSql()),
     ]);
     const newest = new Set(cards.rows.map((c) => String(c._card_id)));
     const older = kept.rows.filter((c) => !newest.has(String(c._card_id)));
     // Bind answers to the title actually shown, even if the parallel reads straddled an edit.
     const versions = new Map([...cards.rows, ...older].map(c => [String(c._card_id), c.version]));
-    const mappedCards = withCardStatus([...cards.rows, ...older], agents, cardYouReplies.rows);
+    const mappedCards = withCardStatus([...cards.rows, ...older], agents, cardYouReplies.rows, firstCards.rows);
     const hasMoreOpenTasks = openTasksRes.rows.length > tasksLimit;
     const openTaskRows = hasMoreOpenTasks ? openTasksRes.rows.slice(0, tasksLimit) : openTasksRes.rows;
     const mapTask = (t) => ({
@@ -801,14 +821,15 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       .map((r) => String(r.id));
     if (!ids.length) return { cards: [] };
     const picked = `c.id in (${ids.map((_, i) => `cast($${i + 1} as bigint)`).join(', ')})`;
-    const [cards, replies, agents] = await Promise.all([
+    const [cards, replies, agents, firstCards] = await Promise.all([
       pool.query(`select c.id as _card_id, ${STATE_CARD_COLS}
         from cards c join projects p on p.id = c.project_id
         where ${picked} order by c.updated_at desc, c.id desc`, ids),
       pool.query(cardReplySql(`and ${picked}`), ids),
       listAgents(pool),
+      pool.query(firstCardSql(`and ${picked}`), ids),
     ]);
-    return { cards: withCardStatus(cards.rows, agents, replies.rows) };
+    return { cards: withCardStatus(cards.rows, agents, replies.rows, firstCards.rows) };
   }
 
   async function lockMessagesAsc(c, ids) {

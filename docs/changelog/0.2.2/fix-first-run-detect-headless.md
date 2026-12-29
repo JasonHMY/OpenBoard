@@ -1,0 +1,2 @@
+- Fixed: The detect command uses the active client when it can identify one. If several clients are installed and none is clearly active, it recommends the generic preset.
+- Fixed: If the browser cannot open, the first-run and open commands explain what was saved and how to sign in and continue.
