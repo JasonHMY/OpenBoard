@@ -40,18 +40,7 @@ async function open(t, keys) {
   await page.until(`typeof window.poll === 'function' && ${keys.map(card).join(' && ')}`);
   await page.send('Network.enable');
   const network = (offline) => page.send('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-  // Another tab in front, then this one again: what the browser does when the owner comes back.
-  const own = (await page.send('Target.getTargets')).targetInfos.find((x) => x.type === 'page').targetId;
-  const away = async () => {
-    const { targetId } = await page.send('Target.createTarget', { url: 'about:blank' });
-    await page.send('Target.activateTarget', { targetId });
-    await page.until(`document.visibilityState === 'hidden'`);
-    return async () => {
-      await page.send('Target.activateTarget', { targetId: own });
-      await page.until(`document.visibilityState === 'visible'`);
-    };
-  };
-  return { ...page, b, write, network, away };
+  return { ...page, b, write, network };
 }
 
 test('answers given one after another are checked against the board once, after the last', { skip }, async (t) => {
@@ -189,13 +178,10 @@ test('a read that hears nothing is said, and asked again beside it until one is 
 
 test('a read on coming back that hears nothing is said too, and the news still arrives', { skip }, async (t) => {
   const s = await behindRelay(t);
-  const own = (await s.send('Target.getTargets')).targetInfos.find((x) => x.type === 'page').targetId;
-  const { targetId } = await s.send('Target.createTarget', { url: 'about:blank' });
-  await s.send('Target.activateTarget', { targetId });
-  await s.until(`document.visibilityState === 'hidden'`);
+  const back = await s.away();
   await s.write('newer');
   s.net.silent = 1;
-  await s.send('Target.activateTarget', { targetId: own });
+  await back();
   // The second asking is answered at once, so the line shows only for a moment here.
   await s.until(`window.said && ${card('newer')} && el('#load-error').hidden`);
   await s.clean();
@@ -415,16 +401,9 @@ async function pagedTasks(t, options) {
     for (let i = 0; i < 100 && !held.length; i += 1) await pause(20);
     assert.equal(held.length, 1, 'the later page is on its way');
   };
-  const away = async () => {
-    const own = (await s.send('Target.getTargets')).targetInfos.find((x) => x.type === 'page').targetId;
-    const { targetId } = await s.send('Target.createTarget', { url: 'about:blank' });
-    await s.send('Target.activateTarget', { targetId });
-    await s.until(`document.visibilityState === 'hidden'`);
-    return () => s.send('Target.activateTarget', { targetId: own });
-  };
   s.net.posts.length = 0;
   s.net.asked = 0;
-  return { ...s, held, stallNextPage, pressMore: press, away };
+  return { ...s, held, stallNextPage, pressMore: press };
 }
 
 test('coming back while a later page hangs shows the news and that page at once', { skip }, async (t) => {

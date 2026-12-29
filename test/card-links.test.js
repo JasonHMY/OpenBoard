@@ -53,6 +53,9 @@ const menuButton = (id) => `el('[data-card="${id}"] .card-menu > summary')`;
 const menuIs = (id, open) => `(() => { const m = ${menuButton(id)}.parentElement; return m.open === ${open} && !m.hasAttribute('data-closing')
   && !m.getAnimations({ subtree: true }).some((a) => a.playState === 'running'); })()`;
 
+// A card just pressed has stopped growing: only then does what is in it stay where it is.
+const opened = (card) => `el('${card}').classList.contains('open') && !el('${card}').getAnimations({ subtree: true }).length`;
+
 describe('A card has its own address', () => {
   test('every open card copies an address that holds the board and the card, and nothing else', { skip }, async (t) => {
     const { b, write } = await board(t);
@@ -61,7 +64,7 @@ describe('A card has its own address', () => {
     const { evalJs, until, press, clean } = await open(t, b);
     await evalJs(`history.replaceState(null, '', '/?from=mail#t=not-a-real-token')`);
     await evalJs(`unfold('[data-card="web/busy"]')`);
-    await until(`!el('[data-card="web/busy"] .card-body-outer').inert`);
+    await until(opened('[data-card="web/busy"]'));
     // With the keyboard alone: the menu's button, down to Copy link, and Enter.
     const focused = (id) => evalJs(`document.activeElement === ${id}`);
     const enter = () => press('Enter', 'Enter', 13, '\r');
@@ -84,7 +87,7 @@ describe('A card has its own address', () => {
 
     // A finished card can only be copied from.
     await evalJs(`unfold('[data-card="web/ship.v2_final"]')`);
-    await until(`!el('[data-card="web/ship.v2_final"] .card-body-outer').inert`);
+    await until(opened('[data-card="web/ship.v2_final"]'));
     assert.deepEqual(await evalJs(`all('[data-card="web/ship.v2_final"] .card-actions button').map((x) => x.textContent)`), ['Copy link']);
     await copyByKeys('web/ship.v2_final', 1);
     // A refresh keeps the menu open and the keyboard on the button.
@@ -104,7 +107,7 @@ describe('A card has its own address', () => {
     const { evalJs, send, until, clean } = await open(t, b, PHONE);
     await send('Emulation.setFocusEmulationEnabled', { enabled: true });
     await evalJs(`scrollTo(0, 1e6), noClipboard = true, unfold('[data-card="web/busy"]')`);
-    await until(`!el('[data-card="web/busy"] .card-body-outer').inert`);
+    await until(opened('[data-card="web/busy"]'));
     await evalJs(`${copyButton('web/busy')}.click()`);
     await until(`document.activeElement.matches('.card-link')`);
     const field = `(() => { const x = document.activeElement; return [x.value, x.readOnly, x.selectionEnd - x.selectionStart, x.getAttribute('aria-label')]; })()`;

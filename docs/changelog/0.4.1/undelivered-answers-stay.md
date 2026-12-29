@@ -1,0 +1,1 @@
+- Fixed: The Inbox & Tasks page keeps an answer to a question that is not on a card also after 50 newer ones, while its agent has not been removed and has not picked it up, or has refused it or marked it for checking. A refused one, or one marked for checking, can be sent again from there.

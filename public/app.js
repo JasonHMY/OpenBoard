@@ -2315,6 +2315,20 @@ for (const row of [$('mobile-projects'), $('mobile-views')]) {
   row.addEventListener('scroll', () => {
     row.style.setProperty('--fade-l', `${Math.min(22, Math.max(0, row.scrollLeft))}px`);
   }, { passive: true });
+  // A tab the Tab key lands on is brought clear of the fades. The browser leaves one that already shows in part where
+  // it is, and a swipe still coasting carries the row on after the key, so it is brought back once the row rests.
+  // A finger or a wheel takes the row over.
+  let keyed = null;
+  const reveal = () => {
+    if (keyed && keyed === document.activeElement) keyed.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  };
+  row.addEventListener('keyup', (ev) => {
+    if (ev.key !== 'Tab') return;
+    keyed = ev.target;
+    reveal();
+  });
+  row.addEventListener('scrollend', reveal);
+  for (const type of ['pointerdown', 'wheel']) row.addEventListener(type, () => { keyed = null; }, { passive: true });
 }
 
 function selectView(view) {
@@ -3438,12 +3452,16 @@ function cardActions(c, { open = false } = {}) {
 
 // It opens upwards where there is no room under it. Drawn again while open, it only turns when it no longer fits. On a
 // screen too low for either it stands beside its button, between the bar at the top and New task, and scrolls: half
-// an item shows at its end, to tell that there is more.
-function placeMenu(menu, up = false) {
-  const { top, bottom } = menu.getBoundingClientRect();
+// an item shows at its end, to tell that there is more. With `reveal`, a button that is off the screen is brought back first.
+function placeMenu(menu, up = false, { reveal = false } = {}) {
   const height = 44 * menu.querySelectorAll('.ds-menu__item').length + 40;
   const bar = getComputedStyle($('top')).position === 'sticky' ? $('top').getBoundingClientRect().bottom : 0;
   const end = innerHeight - 64;
+  if (reveal) {
+    const at = menu.getBoundingClientRect();
+    scrollBy({ top: Math.min(at.top - bar, 0) || Math.max(at.bottom - end, 0), behavior: 'instant' });
+  }
+  const { top, bottom } = menu.getBoundingClientRect();
   const fits = { up: top - bar >= height, down: end - bottom >= height };
   menu.classList.toggle('is-up', fits.up && (up || !fits.down));
   menu.classList.toggle('is-side', !fits.up && !fits.down);
@@ -3463,6 +3481,32 @@ for (const type of ['pointerdown', 'focusin']) {
     if (type === 'pointerdown' || menu.contains(ev.relatedTarget)) closeMenu(menu);
   });
 }
+// Turning a phone moves the card, and what had room may have none now. An open menu is placed again whenever the window
+// gets another size. The page is scrolled to its button only when the device itself tells of a turn and the window has its
+// new width, whichever comes first, and once for both. No other change of size may take the page from who is scrolling it.
+const TURN_MS = 1000; // a word of a turn and a new width further apart have nothing to do with each other
+const turn = { told: -Infinity, sized: -Infinity };
+let windowWidth = innerWidth;
+function noteTurn(part) {
+  const now = performance.now();
+  const other = part === 'told' ? 'sized' : 'told';
+  const whole = now - turn[other] < TURN_MS;
+  turn[other] = -Infinity;
+  turn[part] = whole || !openCardMenu() ? -Infinity : now;
+  // two frames on, the page is laid out for its new size
+  if (whole) requestAnimationFrame(() => requestAnimationFrame(() => replaceMenu(true)));
+}
+function replaceMenu(reveal) {
+  const menu = openCardMenu();
+  if (menu) placeMenu(menu, menu.classList.contains('is-up'), { reveal });
+}
+window.addEventListener('resize', () => {
+  if (innerWidth !== windowWidth) noteTurn('sized');
+  windowWidth = innerWidth;
+  replaceMenu(false);
+});
+if (screen.orientation?.addEventListener) screen.orientation.addEventListener('change', () => noteTurn('told'));
+else window.addEventListener('orientationchange', () => noteTurn('told'));
 document.addEventListener('click', (ev) => {
   const menu = ev.target.closest?.('.card-menu');
   if (!menu) return;
@@ -3674,38 +3718,50 @@ function setCardOpenState(entry, nextOpen, { animate = false } = {}) {
   }
   syncStepsRing(entry);
 
+  // What shows can be pressed, also while the card is still opening: the part not shown yet is cut off, and a press there
+  // goes to what is seen there.
+  bodyOuter.inert = !nextOpen;
   if (!animate || wasOpen === nextOpen || prefersReducedMotion()) {
     bodyOuter.dataset.collapsed = nextOpen ? 'false' : 'true';
     bodySizer.dataset.collapsed = nextOpen ? 'false' : 'true';
-    bodyOuter.inert = !nextOpen;
     activeAutoHeightCards.delete(el);
     if (wasOpen !== nextOpen) restHeight(entry);
     return;
   }
 
-  // Keep bodyOuter inert while animating; exclude card from any concurrent poll-triggered FLIP.
-  bodyOuter.inert = true;
+  // Exclude card from any concurrent poll-triggered FLIP.
   activeAutoHeightCards.add(el);
   bodyOuter.dataset.collapsed = nextOpen ? 'false' : 'true';
   bodySizer.dataset.collapsed = nextOpen ? 'false' : 'true';
 
-  const settleDone = () => {
+  const settle = () => {
     if (entry.animSeq !== seq) return;
-    activeAutoHeightCards.delete(el);
-    bodyOuter.inert = !entry.isOpen;
+    const anims = typeof bodyOuter.getAnimations === 'function' ? bodyOuter.getAnimations() : [];
+    if (anims.length) Promise.allSettled(anims.map((a) => a.finished)).then(settle); // news may have set it a new height
+    else activeAutoHeightCards.delete(el);
   };
-  requestAnimationFrame(() => {
-    requestAnimationFrame(() => {
-      if (entry.animSeq !== seq) return;
-      const anims = typeof bodyOuter.getAnimations === 'function' ? bodyOuter.getAnimations() : [];
-      if (!anims.length) {
-        settleDone();
-        return;
-      }
-      Promise.allSettled(anims.map((a) => a.finished)).then(settleDone);
-    });
-  });
+  requestAnimationFrame(() => requestAnimationFrame(settle));
 }
+
+// The Tab key may lead into a card that is still opening, and Enter would then press a button that is hardly in sight. So
+// the card stands open at once, as with reduced motion, before the focus moves. What moves it goes along: a slide of its
+// own or of its section, and the height of the cards above. All else on the board moves on.
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Tab') return;
+  const opening = [...cardRegistry.values(), ...standaloneQRegistry.values()].filter((entry) => entry.isOpen && activeAutoHeightCards.has(entry.el));
+  for (const entry of opening) {
+    entry.animSeq += 1;
+    activeAutoHeightCards.delete(entry.el);
+    restHeight(entry);
+    const above = [...boardHost.querySelectorAll('.card-body-outer')]
+      .filter((outer) => outer.compareDocumentPosition(entry.el) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const moves = entry.el.getAnimations({ subtree: true });
+    for (let box = entry.el.parentElement; box && box !== boardHost.parentElement; box = box.parentElement) above.push(box);
+    for (const move of [...moves, ...above.flatMap((el) => el.getAnimations())]) {
+      if (move.effect.getComputedTiming().endTime !== Infinity) move.finish();
+    }
+  }
+}, true);
 
 // What a card on the board is made of, kept from one draw to the next: its head, which opens and folds it, and its body.
 function cardShell(id, attrs, isOpen) {

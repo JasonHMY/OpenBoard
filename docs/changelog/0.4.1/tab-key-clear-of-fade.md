@@ -1,0 +1,1 @@
+- Fixed: On narrow screens, a project or view tab reached with the Tab key is now brought fully into view, clear of the faded edges, also while a swipe is still coasting.

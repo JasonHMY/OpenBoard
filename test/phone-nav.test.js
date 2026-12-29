@@ -184,17 +184,84 @@ test('a row of tabs fades on the left only while something is hidden there', { s
     await evalJs(`el('${id}').scrollLeft = 0`);
     await until(`${fade(id)} === 0`);
   }
-  // A finger does the same.
+  // A finger does the same. Its swipe leaves the row coasting, still so after it has reached the end and stands
+  // there, and the browser says when it has come to rest.
+  await evalJs(`el('#mobile-projects').addEventListener('scrollend', () => { window.rested = true; }, { once: true })`);
   const y = await evalJs(`(() => { const r = el('#mobile-projects').getBoundingClientRect(); return r.y + r.height / 2; })()`);
-  await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 250, y }] });
-  for (let x = 230; x >= 90; x -= 20) await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] });
-  await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  // Its events carry their own times, 8 ms apart: on a busy machine the swipe is as quick, and the row coasts to
+  // its end.
+  let time = Date.now() / 1000;
+  const finger = (type, ...touchPoints) => send('Input.dispatchTouchEvent', { type, touchPoints, timestamp: (time += 0.008) });
+  await finger('touchStart', { x: 250, y });
+  for (let x = 230; x >= 90; x -= 20) await finger('touchMove', { x, y });
+  await finger('touchEnd');
   await until(`${fade('#mobile-projects')} === 22`);
   // Once the fling is over, going back by keyboard leaves the tab clear of the fade.
-  await until(`window.last === (window.last = el('#mobile-projects').scrollLeft)`);
+  await until('window.rested');
   await press('Tab', 'Tab', 9);
   await evalJs(`all('.mtab').at(-1).focus(); all('.mtab')[1].focus()`);
   await until(`all('.mtab')[1].getBoundingClientRect().left >= el('#mobile-projects').getBoundingClientRect().left + ${fade('#mobile-projects')}`);
+  await clean();
+});
+
+// Both rows of tabs, with a way to send a real Tab key (8 is Shift) and to ask whether the focused tab is clear.
+async function tabRows(t) {
+  const { b, write } = await board(t, ['project-one', 'project-two', 'project-three', 'project-four']);
+  await write('project-one', 'work', 'doing');
+  const page = await openBoardPage(t, b, PHONE);
+  const tabKey = async (modifiers = 0) => {
+    for (const type of ['keyDown', 'keyUp']) await page.send('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers });
+  };
+  // The fade is up to 22px on the left, by what has scrolled off, and always 22px on the right.
+  const clear = (id, i) => `(() => { const row = el('${id}'), box = row.getBoundingClientRect(), r = row.children[${i}].getBoundingClientRect();
+    return document.activeElement === row.children[${i}] && r.left >= box.left + Math.min(22, row.scrollLeft) - 1 && r.right <= box.right - 21; })()`;
+  return { ...page, tabKey, clear };
+}
+
+test('the Tab key brings a tab that shows only in part clear of the fades, in both rows', { skip }, async (t) => {
+  const { evalJs, tabKey, clear, clean } = await tabRows(t);
+  // Only 40px of the next tab shows, at either end of either row: enough for the browser to leave it where it is.
+  for (const [id, from, to] of [['#mobile-projects', 2, 1], ['#mobile-projects', 2, 3], ['#mobile-views', 1, 0], ['#mobile-views', 3, 4]]) {
+    const back = to < from;
+    await evalJs(`(() => { const row = el('${id}'), box = row.getBoundingClientRect(), r = row.children[${to}].getBoundingClientRect();
+      const start = r.left - box.left + row.scrollLeft;
+      row.children[${from}].focus({ preventScroll: true });
+      row.scrollLeft = ${back} ? start + r.width - 40 : start - box.width + 40; })()`);
+    const shown = await evalJs(`(() => { const box = el('${id}').getBoundingClientRect(), r = el('${id}').children[${to}].getBoundingClientRect();
+      return Math.round(${back} ? r.right - box.left : box.right - r.left); })()`);
+    assert.equal(shown, 40, `${id}: tab ${to} set up`);
+    await tabKey(back ? 8 : 0);
+    assert.equal(await evalJs(clear(id, to)), true, `${id}: tab ${to} after the key`);
+  }
+  await clean();
+});
+
+test('a tab reached by key while a swipe coasts ends up clear, and a finger still has the row', { skip }, async (t) => {
+  const { evalJs, send, until, tabKey, clear, clean } = await tabRows(t);
+  const row = `el('#mobile-projects')`;
+  const atEnd = `${row}.scrollLeft >= ${row}.scrollWidth - ${row}.clientWidth - 1`;
+  await evalJs(`document.addEventListener('touchend', () => { window.lifted = performance.now(); });
+    all('.mtab')[2].focus({ preventScroll: true })`);
+  const y = await evalJs(`(() => { const r = ${row}.getBoundingClientRect(); return r.y + r.height / 2; })()`);
+  // A quick swipe to the end of the row, which it reaches while still coasting.
+  const swipe = async () => {
+    let time = Date.now() / 1000;
+    const finger = (type, ...touchPoints) => send('Input.dispatchTouchEvent', { type, touchPoints, timestamp: (time += 0.008) });
+    await finger('touchStart', { x: 250, y });
+    for (let x = 230; x >= 90; x -= 20) await finger('touchMove', { x, y });
+    await finger('touchEnd');
+    await until(atEnd);
+  };
+  // The swipe is over well before this: what is asked for then is where the row stays.
+  const over = 'performance.now() > window.lifted + 1500';
+  await swipe();
+  await tabKey(8);
+  await until(`${over} && ${clear('#mobile-projects', 1)}`);
+
+  // A finger takes the row over: the focused tab goes out of sight and the row stays there.
+  await swipe();
+  await until(over);
+  assert.deepEqual(await evalJs(`[document.activeElement === all('.mtab')[1], ${atEnd}]`), [true, true]);
   await clean();
 });
 

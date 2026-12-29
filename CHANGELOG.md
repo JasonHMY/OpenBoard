@@ -9,6 +9,17 @@ Contributors add fragment files under `changelog.d/` instead of editing this fil
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-30
+
+### Fixed
+
+- The buttons of a card can be pressed as soon as they show while the card opens. For about a quarter of a second, longer on a phone, they were visible but did nothing.
+- On narrow screens, a project or view tab reached with the Tab key is now brought fully into view, clear of the faded edges, also while a swipe is still coasting.
+- Turning a phone while a card's menu is open keeps the menu on the screen, with every item in reach. It could run off the screen until the next refresh, about ten seconds.
+- The Inbox & Tasks page keeps an answer to a question that is not on a card also after 50 newer ones, while its agent has not been removed and has not picked it up, or has refused it or marked it for checking. A refused one, or one marked for checking, can be sent again from there.
+- For a card, that page keeps an earlier answer once the card has asked something new; the card shows its latest answer itself. One that was not picked up stays while its agent has not been removed.
+- Such an earlier answer that was refused or marked for checking stays only while the same agent has the unfinished card, and can be sent again once the card waits for that agent.
+
 ## [0.4.0] - 2026-12-29
 
 ### Changed

@@ -6,17 +6,121 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { test } from 'node:test';
-import { findChrome, openCdp } from './chrome.js';
+import { findChrome, openBoardPage, openCdp, ownHome, sharedHome } from './chrome.js';
 import { startBoard, TMP, tempDir } from './helpers.js';
 
 const alive = (pid) => {
   try { process.kill(pid, 0); return true; } catch { return false; }
 };
 
+test('the headless shell is preferred when installed, except on GitHub and over an explicit browser', (t) => {
+  const cache = tempDir('shell-cache');
+  const kept = ['GITHUB_ACTIONS', 'CHROME_BIN', 'PLAYWRIGHT_BROWSERS_PATH'].map((name) => [name, process.env[name]]);
+  t.after(() => {
+    for (const [name, value] of kept) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  delete process.env.CHROME_BIN;
+  process.env.PLAYWRIGHT_BROWSERS_PATH = cache;
+  const install = (revision) => {
+    const dir = path.join(cache, `chromium_headless_shell-${revision}`, 'chrome-headless-shell-test');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'chrome-headless-shell'), '', { mode: 0o700 });
+    return path.join(dir, 'chrome-headless-shell');
+  };
+  process.env.GITHUB_ACTIONS = 'true';
+  const desktop = findChrome();
+  const older = install(99);
+  const newest = install(100);
+  assert.equal(findChrome(), desktop);
+  delete process.env.GITHUB_ACTIONS;
+  assert.equal(findChrome(), newest);
+  process.env.CHROME_BIN = older;
+  assert.equal(findChrome(), older);
+});
+
+// What a page can leave behind for the next one in the same browser.
+const LEFT = `(async () => ({
+  local: { ...localStorage }, session: { ...sessionStorage }, cookie: document.cookie, caches: await caches.keys(),
+  clipboard: await navigator.clipboard.readText(), width: innerWidth === 390,
+  touch: [navigator.maxTouchPoints > 0, matchMedia('(pointer: coarse)').matches],
+}))()`;
+const NOTHING = { local: {}, session: {}, cookie: '', caches: [], clipboard: '', width: false, touch: [false, false] };
+
+test('a page sees nothing another page left: sign-in, storage, cache, clipboard, window size or touch', { skip: !findChrome() && 'Chrome not installed' }, async (t) => {
+  const board = await startBoard();
+  t.after(() => board.close());
+  await board.project('app');
+  const token = await board.addAgent('bot');
+  await board.act(token, 'write_card', { project: 'app', key: 'one', base: null, title: 'one', state: 'doing' });
+  let served = 0;
+  const assets = http.createServer((req, res) => {
+    served += 1;
+    res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'max-age=3600' }).end('cached');
+  });
+  assets.listen(0, '127.0.0.1');
+  await once(assets, 'listening');
+  t.after(() => { assets.closeAllConnections(); assets.close(); });
+  const asset = `http://127.0.0.1:${assets.address().port}/asset`;
+
+  const first = await openBoardPage(t, board, { width: 390, height: 700, mobile: true });
+  await first.evalJs(`(async () => {
+    localStorage.setItem('left', 'local'); sessionStorage.setItem('left', 'session'); document.cookie = 'left=cookie; max-age=60';
+    await (await caches.open('left')).put('/left', new Response('cache'));
+    await navigator.clipboard.writeText('copied');
+  })()`);
+  const held = await first.evalJs(LEFT);
+  assert.ok(held.local['wb-session'], 'the first page is signed in');
+  assert.deepEqual([held.local.left, held.session.left, held.cookie, held.clipboard, held.width, held.touch],
+    ['local', 'session', 'left=cookie', 'copied', true, [true, true]]);
+  assert.ok(held.caches.includes('left'));
+
+  // The HTTP cache: the second reading of the asset in one page is not asked for again.
+  const load = async (page) => {
+    await page.send('Page.enable');
+    await page.send('Page.navigate', { url: asset });
+    for (let i = 0; i < 200 && !(await page.evalJs(`location.href === '${asset}' && document.body?.textContent === 'cached'`)); i += 1) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    await page.evalJs(`fetch('/asset').then((r) => r.text())`);
+  };
+  const next = async () => {
+    const page = await openCdp(findChrome(), tempDir('next-page'));
+    t.after(() => page.close());
+    // GitHub's checks give each page a browser of its own.
+    assert.equal(page.pid === first.pid, !process.env.GITHUB_ACTIONS);
+    await page.send('Page.enable');
+    await page.send('Page.navigate', { url: `${board.base}/` });
+    for (let i = 0; i < 200 && !(await page.evalJs(`Boolean(document.querySelector('.sign-in-box'))`)); i += 1) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    assert.equal(await page.evalJs(`Boolean(document.querySelector('.sign-in-box'))`), true, 'not signed in');
+    const seen = await page.evalJs(LEFT);
+    // The page's own service worker may have made its own cache.
+    seen.caches = seen.caches.filter((name) => name === 'left');
+    delete seen.local['wb-lang'];
+    assert.deepEqual(seen, NOTHING);
+    return page;
+  };
+
+  await load(first);
+  const before = served;
+  await first.evalJs(`fetch('/asset').then((r) => r.text())`);
+  assert.equal(served, before, 'cached for the page that read it');
+  await first.send('Page.navigate', { url: `${board.base}/` });
+  // Beside the first page while it is open, and after it has gone.
+  await load(await next());
+  assert.ok(served > before, 'the asset was asked for again by another page');
+  await first.close();
+  await next();
+});
+
 test('a browser quits when the test that opened it is killed', { skip: !findChrome() && 'Chrome not installed' }, async () => {
   const child = spawn(process.execPath, ['--input-type=module', '-e', `
     import { findChrome, openCdp } from ${JSON.stringify(new URL('./chrome.js', import.meta.url).href)};
-    const page = await openCdp(findChrome(), ${JSON.stringify(path.join(TMP, 'killed-chrome'))});
+    const page = await openCdp(findChrome(), ${JSON.stringify(path.join(TMP, 'killed-chrome'))}, [], { shared: false });
     console.log(await page.evalJs('1 + 1'), page.pid);
     setInterval(() => {}, 1000);
   `], { stdio: ['ignore', 'pipe', 'inherit'] });
@@ -99,13 +203,14 @@ function standIn(body) {
         return;
       }
       if (message.method === 'Runtime.evaluate' && MODE === 'quit') process.exit(9);
+      if (MODE === 'shared' && message.params?.expression === 'die') process.exit(9);
       if (message.method === 'Runtime.evaluate' && MODE === 'tab-crash') reply(socket, { method: 'Inspector.targetCrashed', params: {} });
       else reply(socket, { id: message.id, result: {} });
     });
   });
   server.listen(0, '127.0.0.1', () => {
     const dir = argv.find((a) => a.startsWith('--user-data-dir=')).slice('--user-data-dir='.length);
-    fs.writeFileSync(`${dir}/DevToolsActivePort`, `${server.address().port}\n`);
+    fs.writeFileSync(`${dir}/DevToolsActivePort`, `${server.address().port}\n/devtools/browser/stand-in\n`);
   });
 }
 
@@ -121,6 +226,102 @@ const MODE = ${JSON.stringify(mode)}, ISOLATION = ${JSON.stringify(ISOLATION)}, 
 }
 
 const fake = { skip: process.platform === 'win32' && 'the stand-in needs a shebang', timeout: 15000 };
+
+// A process that stands for a test run: the shared browser lives as long as it does.
+function runStandIn(t) {
+  const run = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  t.after(() => run.kill('SIGKILL'));
+  return run;
+}
+
+async function gone(check, what) {
+  for (let i = 0; i < 500 && check(); i += 1) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(check(), false, what);
+}
+
+test('a shared browser lost in use fails only the pages that had it, says why and leaves nothing behind', fake, async (t) => {
+  const { bin, launches } = fakeChrome('shared');
+  const run = runStandIn(t);
+  const home = sharedHome(bin, run.pid);
+  const open = async () => {
+    const page = await openCdp(bin, tempDir('unused'), [], { shared: true, owner: run.pid });
+    t.after(() => page.close().catch(() => {}));
+    return page;
+  };
+  const lost = /exited unexpectedly with code 9, taking the browser this run shares/;
+  const browsers = [];
+  for (let launch = 1; launch <= 3; launch += 1) {
+    const [a, b] = [await open(), await open()];
+    browsers.push(a.pid);
+    assert.equal(a.pid, b.pid);
+    assert.equal(launches().length, launch, 'the lost browser was replaced, once for both pages');
+    assert.deepEqual(await b.evalJs('1'), undefined);
+    await assert.rejects(a.evalJs('die'), lost);
+    await assert.rejects(b.evalJs('1'), lost);
+    await assert.rejects(a.close(), lost);
+    await assert.rejects(b.close(), lost);
+  }
+  await assert.rejects(open(), /Not launching Chrome again after: Chrome exited unexpectedly with code 9/);
+  assert.equal(launches().length, 3);
+  assert.equal(new Set(browsers).size, 3);
+  run.kill('SIGKILL');
+  await gone(() => fs.existsSync(home), 'the run left its browser directory');
+  for (const pid of browsers) assert.equal(alive(pid), false);
+});
+
+test('a shared browser that cannot start is not launched again', fake, async (t) => {
+  const { bin, launches } = fakeChrome('die');
+  const run = runStandIn(t);
+  const open = () => openCdp(bin, tempDir('unused'), [], { shared: true, owner: run.pid });
+  await assert.rejects(open(), /exited unexpectedly with code 7/);
+  await assert.rejects(open(), /Not launching Chrome again after.*code 7/);
+  assert.equal(launches().length, 1);
+  run.kill('SIGKILL');
+  await gone(() => fs.existsSync(sharedHome(bin, run.pid)), 'the run left its browser directory');
+});
+
+for (const [how, make] of [
+  ['open to others', (home) => { fs.mkdirSync(home); fs.chmodSync(home, 0o755); }],
+  ['a link', (home) => fs.symlinkSync(tempDir('elsewhere'), home)],
+]) {
+  test(`a shared directory that is ${how} is left alone, and the page gets a browser of its own`, fake, async (t) => {
+    const { bin, launches } = fakeChrome('ok');
+    const run = runStandIn(t);
+    const home = sharedHome(bin, run.pid);
+    make(home);
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const profile = tempDir('own-profile');
+    const page = await openCdp(bin, profile, [], { shared: true, owner: run.pid });
+    t.after(() => page.close());
+    assert.ok(launches()[0].includes(`--user-data-dir=${profile}`));
+    assert.deepEqual(fs.readdirSync(home), []);
+  });
+}
+
+test('a shared directory of another user is not used', fake, (t) => {
+  const home = path.join(tempDir('homes'), 'shared');
+  assert.equal(ownHome(home), true, 'made here, it is one\'s own');
+  assert.equal(ownHome(home), true);
+  t.mock.method(process, 'getuid', () => fs.statSync(home).uid + 1);
+  assert.equal(ownHome(home), false);
+});
+
+for (const how of ['the run is killed', 'its keeper is interrupted']) {
+  test(`a shared browser quits and tidies up when ${how}`, fake, async (t) => {
+    const { bin, said } = fakeChrome('shared');
+    const run = runStandIn(t);
+    const home = sharedHome(bin, run.pid);
+    const page = await openCdp(bin, tempDir('unused'), [], { shared: true, owner: run.pid });
+    t.after(() => page.close().catch(() => {}));
+    const keeper = Number(fs.readFileSync(path.join(home, '1', 'keeper'), 'utf8'));
+    if (how === 'the run is killed') run.kill('SIGKILL');
+    else process.kill(keeper, 'SIGINT');
+    await gone(() => alive(page.pid) || alive(keeper), 'still running');
+    await gone(() => fs.existsSync(home), 'left its directory');
+    assert.equal(said('tidied'), '', 'asked to quit and let finish');
+    await assert.rejects(page.evalJs('1'), /closed its debugging connection/);
+  });
+}
 
 test('the browser starts with the isolation flags and keeps its profile and sandbox', fake, async (t) => {
   const { bin, launches } = fakeChrome('ok');
