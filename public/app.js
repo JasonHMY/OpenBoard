@@ -3718,38 +3718,50 @@ function setCardOpenState(entry, nextOpen, { animate = false } = {}) {
   }
   syncStepsRing(entry);
 
+  // What shows can be pressed, also while the card is still opening: the part not shown yet is cut off, and a press there
+  // goes to what is seen there.
+  bodyOuter.inert = !nextOpen;
   if (!animate || wasOpen === nextOpen || prefersReducedMotion()) {
     bodyOuter.dataset.collapsed = nextOpen ? 'false' : 'true';
     bodySizer.dataset.collapsed = nextOpen ? 'false' : 'true';
-    bodyOuter.inert = !nextOpen;
     activeAutoHeightCards.delete(el);
     if (wasOpen !== nextOpen) restHeight(entry);
     return;
   }
 
-  // Keep bodyOuter inert while animating; exclude card from any concurrent poll-triggered FLIP.
-  bodyOuter.inert = true;
+  // Exclude card from any concurrent poll-triggered FLIP.
   activeAutoHeightCards.add(el);
   bodyOuter.dataset.collapsed = nextOpen ? 'false' : 'true';
   bodySizer.dataset.collapsed = nextOpen ? 'false' : 'true';
 
-  const settleDone = () => {
+  const settle = () => {
     if (entry.animSeq !== seq) return;
-    activeAutoHeightCards.delete(el);
-    bodyOuter.inert = !entry.isOpen;
+    const anims = typeof bodyOuter.getAnimations === 'function' ? bodyOuter.getAnimations() : [];
+    if (anims.length) Promise.allSettled(anims.map((a) => a.finished)).then(settle); // news may have set it a new height
+    else activeAutoHeightCards.delete(el);
   };
-  requestAnimationFrame(() => {
-    requestAnimationFrame(() => {
-      if (entry.animSeq !== seq) return;
-      const anims = typeof bodyOuter.getAnimations === 'function' ? bodyOuter.getAnimations() : [];
-      if (!anims.length) {
-        settleDone();
-        return;
-      }
-      Promise.allSettled(anims.map((a) => a.finished)).then(settleDone);
-    });
-  });
+  requestAnimationFrame(() => requestAnimationFrame(settle));
 }
+
+// The Tab key may lead into a card that is still opening, and Enter would then press a button that is hardly in sight. So
+// the card stands open at once, as with reduced motion, before the focus moves. What moves it goes along: a slide of its
+// own or of its section, and the height of the cards above. All else on the board moves on.
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Tab') return;
+  const opening = [...cardRegistry.values(), ...standaloneQRegistry.values()].filter((entry) => entry.isOpen && activeAutoHeightCards.has(entry.el));
+  for (const entry of opening) {
+    entry.animSeq += 1;
+    activeAutoHeightCards.delete(entry.el);
+    restHeight(entry);
+    const above = [...boardHost.querySelectorAll('.card-body-outer')]
+      .filter((outer) => outer.compareDocumentPosition(entry.el) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const moves = entry.el.getAnimations({ subtree: true });
+    for (let box = entry.el.parentElement; box && box !== boardHost.parentElement; box = box.parentElement) above.push(box);
+    for (const move of [...moves, ...above.flatMap((el) => el.getAnimations())]) {
+      if (move.effect.getComputedTiming().endTime !== Infinity) move.finish();
+    }
+  }
+}, true);
 
 // What a card on the board is made of, kept from one draw to the next: its head, which opens and folds it, and its body.
 function cardShell(id, attrs, isOpen) {

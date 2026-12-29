@@ -523,6 +523,67 @@ describe('One layout for every card', () => {
     });
   }
 
+  for (const [name, size] of [['a mouse', {}], ['a finger', PHONE]]) {
+    test(`what an opening card shows can be pressed at once, and what it does not show yet leaves the card below alone (${name})`, { skip }, async (t) => {
+      const s = await setup(t);
+      for (const key of ['one', 'two', 'three', 'four']) await s.write(key, decision());
+      const page = await s.view(size);
+      await page.until(`el('[data-section="you"] .card.open')`);
+      const [first, pressed, below] = await page.evalJs(`all('[data-section="you"] [data-card]').map((x) => x.dataset.card.slice(4))`);
+      await page.evalJs(`card('${first}').querySelector('.card-top').click()`);
+      await page.settled();
+      // Slow enough to stop it wherever the test wants, however long a frame takes.
+      await page.send('Animation.enable');
+      await page.send('Animation.setPlaybackRate', { playbackRate: 0.01 });
+      await page.evalJs(`window.outer = card('${pressed}').querySelector('.card-body-outer'); card('${pressed}').querySelector('.card-top').click()`);
+      await page.until('outer.getAnimations().length');
+      const seen = await page.evalJs(`(() => {
+        const [grow] = outer.getAnimations();
+        grow.pause();
+        window.moves = [grow, ...outer.getAnimations({ subtree: true }).filter((a) => a !== grow)];
+        const long = grow.effect.getComputedTiming().endTime, out = [];
+        for (let step = 1; step < 20; step += 1) {
+          for (const a of moves) { a.pause(); a.currentTime = Math.min(long * step / 20, a.effect.getComputedTiming().endTime); }
+          const end = outer.getBoundingClientRect().bottom;
+          for (const button of outer.querySelectorAll('.opt-btn')) {
+            const r = button.getBoundingClientRect(), y = r.y + r.height / 2, hit = document.elementFromPoint(r.x + 20, y);
+            out.push([y < end - 1 ? 'shown' : y > end + 1 ? 'not yet' : 'edge', button.contains(hit) ? 'button' : outer.contains(hit) ? 'body' : 'elsewhere']);
+          }
+        }
+        return out.filter(([is]) => is !== 'edge').map((x) => x.join(': '));
+      })()`);
+      assert.deepEqual([...new Set(seen)].sort(), ['not yet: elsewhere', 'shown: button']);
+
+      // Pressed for real while the card is still opening, it answers this card and leaves the one below as it was.
+      const at = await page.evalJs(`(() => { const r = [...outer.querySelectorAll('.opt-btn')].find((x) => x.textContent.startsWith('Wait')).getBoundingClientRect(); return { x: r.x + 20, y: r.y + r.height / 2 }; })()`);
+      assert.equal(await page.evalJs(`outer.getAnimations()[0].playState`), 'paused');
+      if (size.mobile) {
+        await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] });
+        await page.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      } else {
+        for (const type of ['mousePressed', 'mouseReleased']) await page.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
+      }
+      await page.until(`!card('${pressed}')?.closest('[data-section="you"]')`);
+      await page.send('Animation.setPlaybackRate', { playbackRate: 1 });
+      const { cards } = await s.state();
+      assert.deepEqual([pressed, below].map((key) => cards.find((c) => c.key === key)).map((c) => [c.state, c.last_answer]), [['waiting', 'Wait'], ['you', null]]);
+      await page.clean();
+    });
+  }
+
+  test('a card on its way shut cannot be pressed', { skip }, async (t) => {
+    const s = await setup(t);
+    await s.write('busy', { state: 'doing', body: 'Result: the first pass is in.' });
+    const page = await s.view();
+    await page.open('busy');
+    await page.send('Animation.enable');
+    await page.send('Animation.setPlaybackRate', { playbackRate: 0.01 });
+    await page.evalJs(`window.outer = card('busy').querySelector('.card-body-outer'); card('busy').querySelector('.card-top').click()`);
+    await page.until('outer.getAnimations().length');
+    assert.equal(await page.evalJs(`(() => { const r = outer.querySelector('.card-menu').getBoundingClientRect(); return outer.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); })()`), false);
+    await page.clean();
+  });
+
   test('turning a phone while a card\'s menu is open leaves the menu on the screen, with every item in reach', { skip }, async (t) => {
     const s = await setup(t);
     for (let i = 0; i < 24; i += 1) await s.write(`busy-${i}`, { state: 'doing', body: 'Result: the first pass is in.', due_at: '2030-01-05T09:00:00Z' });
@@ -690,6 +751,104 @@ describe('One layout for every card', () => {
       await page.clean();
     });
   }
+
+  for (const [name, size] of [['a computer', {}], ['a phone', PHONE]]) {
+    test(`the keyboard only gets to a button of an opening card that is in sight as a whole (${name})`, { skip }, async (t) => {
+      const s = await setup(t);
+      for (const key of ['one', 'two', 'three']) await s.write(key, decision());
+      for (let i = 0; i < 12; i += 1) await s.write(`busy-${i}`, { state: 'doing' });
+      const page = await s.view(size);
+      await page.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+      await page.until(`el('[data-section="you"] .card.open')`);
+      const [first, pressed, below] = await page.evalJs(`all('[data-section="you"] [data-card]').map((x) => x.dataset.card.slice(4))`);
+      await page.evalJs(`window.top_ = (key) => card(key).querySelector('.card-top');
+        window.outer = card('${pressed}').querySelector('.card-body-outer');
+        window.moving = () => outer.getAnimations().length > 0;
+        // Of the one with the focus: whether all of it can be seen and pressed, in its card and on the screen.
+        window.whole = () => {
+          const x = document.activeElement, r = x.getBoundingClientRect(), o = outer.getBoundingClientRect();
+          const hit = (px, py) => x.contains(document.elementFromPoint(px, py));
+          return { within: outer.contains(x), cut: r.top < o.top || r.bottom > o.bottom || outer.scrollTop !== 0,
+            seen: hit(r.x + r.width / 2, r.top + 2) && hit(r.x + r.width / 2, r.y + r.height / 2) && hit(r.x + r.width / 2, r.bottom - 2),
+            clear: getComputedStyle(outer.firstElementChild).opacity === '1' };
+        };
+        top_('${first}').click()`);
+      await page.settled();
+      const tab = async (modifiers = 0) => {
+        for (const type of ['keyDown', 'keyUp']) await page.send('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers });
+      };
+      const SHIFT = 8;
+      const whole = { within: true, cut: false, seen: true, clear: true };
+      const fold = async () => {
+        await page.send('Animation.setPlaybackRate', { playbackRate: 1 });
+        await page.settled();
+        await page.evalJs(`top_('${pressed}').click()`);
+        await page.settled();
+      };
+      await page.send('Animation.enable');
+      // The card in the middle of the screen, and at its lower edge, where the body opens past it.
+      for (const place of ['innerHeight / 2 - 60', 'innerHeight - 70']) {
+        for (const when of ['opening', 'at once', 'given news while opening']) {
+          await page.evalJs(`scrollBy({ top: top_('${pressed}').getBoundingClientRect().top - (${place}), behavior: 'instant' }); top_('${pressed}').focus({ preventScroll: true })`);
+          await page.send('Animation.setPlaybackRate', { playbackRate: 0.01 });
+          await page.press('Enter', 'Enter', 13, '\r');
+          if (when !== 'at once') await page.until('moving()');
+          if (when === 'given news while opening') {
+            await page.evalJs(`window.was = outer.getAnimations()[0]; outer.querySelector('.card-body-wrap').append(Object.assign(document.createElement('p'), { textContent: 'News.' }))`);
+            await page.until('moving() && outer.getAnimations()[0] !== was');
+          }
+          await tab();
+          assert.deepEqual(await page.evalJs('whole()'), whole, `on from the title, ${place}, ${when}`);
+          await fold();
+        }
+        // Back from the card below.
+        await page.send('Animation.setPlaybackRate', { playbackRate: 0.01 });
+        await page.evalJs(`top_('${pressed}').click()`);
+        await page.until('moving()');
+        await page.evalJs(`top_('${below}').focus({ preventScroll: true })`);
+        await tab(SHIFT);
+        assert.deepEqual(await page.evalJs('whole()'), whole, `back from below, ${place}`);
+        await fold();
+      }
+      // On its way shut nothing changes: the motion goes on, and the keyboard passes the card by.
+      await page.evalJs(`top_('${pressed}').click()`);
+      await page.settled();
+      await page.send('Animation.setPlaybackRate', { playbackRate: 0.01 });
+      await page.evalJs(`top_('${pressed}').focus()`);
+      await page.press('Enter', 'Enter', 13, '\r');
+      await page.until('moving()');
+      await tab();
+      assert.deepEqual(await page.evalJs(`[moving(), document.activeElement === top_('${below}')]`), [true, true]);
+      assert.deepEqual((await s.state()).answered, [], 'nothing was sent');
+      await page.clean();
+    });
+  }
+
+  test('the Tab key ends the motion of the opening card and of what moves it, and no other', { skip }, async (t) => {
+    const s = await setup(t);
+    for (const key of ['above', 'mine', 'below']) await s.write(key, { state: 'doing', body: 'Result: the first pass is in.\n\nThe second line.' });
+    const page = await s.view();
+    await page.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    const [above, mine, below] = await page.evalJs(`all('[data-section="doing"] [data-card]').map((x) => x.dataset.card.slice(4))`);
+    await page.open(above);
+    await page.open(below);
+    await page.send('Animation.enable');
+    await page.send('Animation.setPlaybackRate', { playbackRate: 0.01 });
+    await page.evalJs(`window.outer = (key) => card(key).querySelector('.card-body-outer');
+      for (const key of ['${above}', '${below}', '${mine}']) card(key).querySelector('.card-top').click();
+      window.glow = card('${above}').animate([{ opacity: 0.6 }, { opacity: 1 }], { duration: 1600 });`);
+    await page.until(`['${above}', '${mine}', '${below}'].every((key) => outer(key).getAnimations().length)`);
+    await page.evalJs(`card('${mine}').querySelector('.card-top').focus()`);
+    for (const type of ['keyDown', 'keyUp']) await page.send('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+    assert.equal(await page.evalJs(`outer('${mine}').contains(document.activeElement)`), true);
+    // The one above is folding, which would carry this card on; the one below and a glow move nothing.
+    assert.deepEqual(await page.evalJs(`[...['${mine}', '${above}', '${below}'].map((key) => outer(key).getAnimations().length > 0), glow.playState]`), [false, false, true, 'running']);
+    const at = await page.evalJs('document.activeElement.getBoundingClientRect().top');
+    await page.send('Animation.setPlaybackRate', { playbackRate: 1 });
+    await page.settled();
+    assert.equal(await page.evalJs('document.activeElement.getBoundingClientRect().top'), at, 'what has the focus stays where it is');
+    await page.clean();
+  });
 
   test('a server that does not tell of the delivery leaves the page whole', { skip }, async (t) => {
     const s = await setup(t);

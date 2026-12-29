@@ -1,0 +1,1 @@
+- Fixed: The buttons of a card can be pressed as soon as they show while the card opens. For about a quarter of a second, longer on a phone, they were visible but did nothing.
