@@ -1,5 +1,5 @@
 import {
-  asyncPill, autoHeight, closeSheet, drawer, flip, glide, keepAnchor, morphTray, numberFlow, openSheet, toastStack,
+  asyncPill, autoHeight, closeMenu, closeSheet, drawer, flip, glide, growPanel, keepAnchor, morphTray, numberFlow, openSheet, toastStack,
 } from './design-system/ds.js';
 import { createDemoStore } from './demo-data.js';
 import { BODY_PATTERNS, BODY_TAG_CLASS, dayIn, formatWhen, STRINGS } from './i18n.js';
@@ -309,7 +309,7 @@ function buildRichRenderer() {
 function renderRichBody(text, updatedAt, cardKey, canReply) {
   const wrap = h('div');
   const renderer = buildRichRenderer();
-  wrap.innerHTML = renderer.rich(text, null, { at: updatedAt, lead: true, project: cardKey.split('/')[0] });
+  wrap.innerHTML = renderer.rich(text, null, { at: updatedAt, project: cardKey.split('/')[0] });
   hydrateMeters(wrap);
   const el = wrap.firstElementChild || wrap;
   for (const options of el.querySelectorAll('.v-opts')) {
@@ -317,9 +317,8 @@ function renderRichBody(text, updatedAt, cardKey, canReply) {
     options.setAttribute('aria-label', t('optionsLabel'));
     if (!canReply) options.querySelectorAll('.v-opt-pick').forEach(button => button.remove());
   }
-  for (const details of el.querySelectorAll('.v-disc')) {
-    details.setAttribute('aria-description', t('detailsLabel'));
-  }
+  for (const fold of el.querySelectorAll('.v-disc')) fold.replaceWith(...openPart(fold));
+  shortLinks(el);
   // Bind to the retained node, since the temporary parsing wrapper is discarded.
   hydrateInteractiveBlocks(el, {
     getState: id => cardUiState.get(`${cardKey}::${id}`),
@@ -385,17 +384,267 @@ function splitHistory(body) {
   return { older: lines.slice(0, at).join('\n').trim(), latest: lines.slice(at).join('\n').trim(), count: starts.length + 1 };
 }
 
-// The body of an opened card. A card that waits on the owner is never folded: the whole context is the question.
-function cardBodyNodes(c, isYou, canReply) {
-  const id = cardId(c);
-  const history = isYou ? null : splitHistory(c.body);
-  if (!history) return [renderRichBody(c.body, c.updated_at, id, canReply)];
-  const fold = h('details', { class: 'card-history' },
-    h('summary', { text: fill('cardHistory', { n: history.count }) }),
-    renderRichBody(history.older, c.updated_at, `${id}::older`, false));
-  fold.open = cardUiState.get(`${id}::history`) === true;
-  fold.addEventListener('toggle', () => cardUiState.set(`${id}::history`, fold.open));
-  return [renderRichBody(history.latest, c.updated_at, id, canReply), fold];
+// ---- Every open card has one skeleton: what the owner has to decide and its buttons, up to three things to know, one line
+// of progress, then the last row with Details on the left and the menu on the right. All the rest of the card is in Details.
+const LEAD_MAX = 3; // pieces
+const LEAD_SIZE = 200; // about this many wide characters, twice as many narrow ones
+const LEAD_SLACK = 60; // what is left over and not worth a press
+const ASK_SIZE = 90;
+const bodyParts = createRichBodyRenderer({ ...BODY_PATTERNS });
+const WIDE = /[\u1100-\u11ff\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\uff00-\uff60]/;
+const STAMP_LINE = new RegExp(String.raw`^\s*(?:\*\*)?(?:\[${STAMP}\]|${STAMP})(?:\*\*)?\s*[:\uff1a]?\s*$`);
+const LIST_LINE = /^\s*(?:(?:[-*\u2022]|\d{1,2}[.)])\s+|\d{1,2}[\u3001\uff09]\s*|[\u2460-\u2473])\S/;
+const HEAD_LINE = /[:\uff1a]\s*(?:\*\*)?\s*$|^\s*(?:#+\s|\*\*[^*]+\*\*\s*$)/;
+const NEXT_LINE = /^\s*(?:-\s+)?(?:\*\*)?(?:Next(?: steps?)?|\u4e0b\u4e00\u6b65)(?:\*\*)?\s*[:\uff1a]/i;
+const withoutLinks = (text) => splitLinks(text).filter((_, i) => i % 2 === 0).join('');
+const asksIn = (text) => /[?\uff1f]/.test(withoutLinks(text));
+const isLong = (piece) => piece.kind === 'fold' || (piece.kind === 'code' && piece.rows > 8)
+  || (piece.kind === 'events' && piece.rows > 4) || (piece.kind === 'table' && piece.rows > 8);
+
+// How much there is to read in a text. An address is no reading.
+function textSize(text) {
+  let size = 0;
+  for (const ch of withoutLinks(text).replaceAll('**', '')) size += WIDE.test(ch) ? 1 : 0.5;
+  return size;
+}
+
+// Where the sentences of a line end. Nothing ends inside an address, code or bold words.
+const SENTENCE_END = /[\u3002\uff01\uff1f]+["'\u201d\u2019\u300d\uff09)]*|[!?]+["')\u201d\u300d\uff09]*(?=\s|$|\p{Script=Han})|(?<=[^\s.]{2})\.["')]*(?=\s+["'(]?[\p{Lu}\p{Script=Han}]|\s*$)/gu;
+function sentenceEnds(line) {
+  const masked = splitLinks(line).map((part, i) => (i % 2 ? '\0'.repeat(part.length) : part)).join('')
+    .replace(/`[^`]+`|\*\*[^*]+\*\*/g, (span) => '\0'.repeat(span.length));
+  return [...masked.matchAll(SENTENCE_END)].map((m) => m.index + m[0].length);
+}
+
+// A text as the pieces its reader takes one at a time: a paragraph, a bullet, a whole table or drawn block. Every line of
+// it is in exactly one piece, in order.
+function bodyPieces(text) {
+  const lines = String(text ?? '').split(bodyParts.BODY_BREAK);
+  const pieces = [];
+  const fences = (line) => line.split('```').length - 1;
+  const boxed = (line) => /```|`[^`\n]{24,}`/.test(line);
+  for (let i = 0; i < lines.length;) {
+    const start = i;
+    const line = lines[i];
+    if (!line.trim()) { i += 1; continue; }
+    const upTo = (accepts) => { while (i < lines.length && accepts(lines[i])) i += 1; };
+    const fenceEnd = fences(line) % 2 ? lines.findIndex((other, at) => at > i && fences(other) % 2) : -1;
+    const block = boxed(line) ? null : bodyParts.structuredRun(lines, i, boxed);
+    let kind = 'text';
+    if (fenceEnd > 0) {
+      kind = 'code';
+      i = fenceEnd + 1;
+    } else if (bodyParts.PIPE_ROW_RE.test(line)) {
+      upTo((row) => bodyParts.PIPE_ROW_RE.test(row));
+      if (bodyParts.parseTableBlock(lines.slice(start, i))) kind = 'table';
+    } else if (!boxed(line) && bodyParts.parseEvent(line)) {
+      kind = 'events';
+      upTo((row) => !boxed(row) && bodyParts.parseEvent(row));
+    } else if (block) {
+      kind = block.kind === 'details' ? 'fold' : 'drawn';
+      i = block.end;
+    } else {
+      i += 1;
+      if (!boxed(line) && (bodyParts.parseChart(line) || bodyParts.PROG_RE.test(line))) kind = 'drawn';
+      else if (/^\s*```.*```\s*$/.test(line)) kind = 'code';
+      else if (LIST_LINE.test(line)) kind = 'item';
+      // a short line that names what follows goes with it
+      else if (STAMP_LINE.test(line) || (textSize(line) <= 24 && HEAD_LINE.test(line) && !asksIn(line))) kind = 'name';
+    }
+    pieces.push({ kind, rows: i - start, gap: start > 0 && !lines[start - 1].trim(), text: lines.slice(start, i).join('\n') });
+  }
+  // so does a longer line that announces a list or a block
+  pieces.forEach((piece, i) => {
+    if (piece.kind === 'text' && /[:\uff1a]\s*$/.test(piece.text) && /^(?:item|table|drawn|code|events|fold)$/.test(pieces[i + 1]?.kind)) piece.kind = 'name';
+  });
+  return pieces;
+}
+const joinPieces = (pieces) => pieces.map((piece, i) => (i && piece.gap ? '\n' : '') + piece.text).join('\n');
+
+// What stays in sight of a text (lead) and what goes in Details (rest): from its start, up to three pieces and about 200
+// characters. said: the title, the question and its options. A line of the text that is one of them word for word is left out;
+// "-5" is not "5".
+function splitLead(text, said = []) {
+  const known = new Set(said.filter((x) => typeof x === 'string').map((x) => x.trim()));
+  const pieces = bodyPieces(text).filter((piece) => piece.kind !== 'text' || !known.has(piece.text.trim()));
+  const sizeOf = (list) => list.reduce((sum, piece) => sum + (/^(?:text|name|item)$/.test(piece.kind) ? textSize(piece.text) : 0), 0);
+  const lead = [];
+  let room = LEAD_SIZE;
+  let count = 0;
+  let i = 0;
+  while (i < pieces.length && count < LEAD_MAX) {
+    let j = i;
+    while (pieces[j]?.kind === 'name') j += 1;
+    const at = pieces[j];
+    if (!at || isLong(at)) break;
+    let end = j + 1;
+    let cost = 1;
+    if (at.kind === 'item') {
+      // a short list is one thing to read; a long one is not cut in the middle, unless it is all there is
+      while (pieces[end]?.kind === 'item' && !pieces[end].gap) end += 1;
+      cost = Math.min(end - j, 2);
+      if (end - j > 3) {
+        if (lead.length) break;
+        end = j + 3;
+        cost = 3;
+      }
+      while (!lead.length && end - j > 1 && sizeOf(pieces.slice(i, end)) > room) end -= 1;
+    }
+    const taken = pieces.slice(i, end);
+    const size = sizeOf(taken);
+    if (lead.length && (count + cost > LEAD_MAX || size > room)) break;
+    if (size > room && at.kind === 'text') {
+      const cut = legacyList(at.text) ? 0 : sentenceEnds(at.text).findLast((to) => textSize(at.text.slice(0, to)) <= room) ?? 0;
+      if (cut && at.text.slice(cut).trim()) {
+        lead.push(...pieces.slice(i, j), { ...at, text: at.text.slice(0, cut) });
+        pieces[j] = { ...at, text: at.text.slice(cut).trim() };
+        i = j;
+        break;
+      }
+    }
+    lead.push(...taken);
+    room -= size;
+    count += cost;
+    i = end;
+  }
+  const rest = pieces.slice(i);
+  // a line or two left over is not worth a press, as long as three stay three
+  if (lead.length && rest.every((piece) => /^(?:text|name|item)$/.test(piece.kind))
+      && [...lead, ...rest].filter((piece) => piece.kind !== 'name').length <= LEAD_MAX && sizeOf(rest) <= LEAD_SLACK) {
+    return { lead: joinPieces([...lead, ...rest]), rest: '' };
+  }
+  return { lead: joinPieces(lead), rest: joinPieces(rest) };
+}
+// "1) ... 2) ..." in a card of one line is drawn as a list, which a cut would break.
+const legacyList = (text) => /(?:^|\s)1[).]/.test(text) && /\s2[).]/.test(text);
+
+// What comes next is the other half of a result: that line comes out of Details and stands last.
+function nextInSight({ lead, rest }) {
+  const says = (piece) => /^(?:text|name|item)$/.test(piece.kind) && NEXT_LINE.test(piece.text);
+  if (!rest || bodyPieces(lead).some(says)) return { lead, rest };
+  const pieces = bodyPieces(rest);
+  const at = pieces.findLastIndex(says);
+  if (at < 0) return { lead, rest };
+  let end = at + 1;
+  if (pieces[at].kind === 'name' && pieces[end] && !isLong(pieces[end])) {
+    end += 1;
+    while (pieces[end - 1].kind === 'item' && pieces[end]?.kind === 'item' && end - at < 4) end += 1;
+  }
+  const next = pieces.splice(at, end - at);
+  return { lead: joinPieces([...(lead ? [{ text: lead }] : []), { ...next[0], gap: true }, ...next.slice(1)]), rest: joinPieces(pieces) };
+}
+
+// A long question: the sentence that asks is the one in bold. The words round it are things to know and come after it.
+function splitAsk(text) {
+  const ask = String(text ?? '').trim();
+  if (textSize(ask) <= ASK_SIZE && !bodyParts.BODY_BREAK.test(ask)) return { ask, more: '' };
+  const pieces = bodyPieces(ask);
+  const at = Math.max(0, pieces.findIndex((piece) => piece.kind === 'text' && asksIn(piece.text)));
+  if (pieces[at]?.kind !== 'text') return { ask, more: '' };
+  const line = pieces[at].text;
+  const others = (left) => joinPieces([...pieces.slice(0, at), ...(left ? [{ ...pieces[at], text: left }] : []), ...pieces.slice(at + 1)]);
+  if (textSize(line) <= ASK_SIZE || legacyList(line)) return { ask: line.trim(), more: others('') };
+  const ends = sentenceEnds(line);
+  if (line.slice(ends.at(-1) ?? 0).trim()) ends.push(line.length);
+  const sentences = ends.map((end, i) => [ends[i - 1] ?? 0, end]);
+  if (sentences.length < 2) return { ask: line.trim(), more: others('') };
+  const [from, to] = sentences.find((span) => asksIn(line.slice(...span))) ?? sentences[0];
+  const left = [line.slice(0, from).trim(), line.slice(to).trim()].filter(Boolean).join(' ');
+  return { ask: line.slice(from, to).trim(), more: others(left) };
+}
+
+// Details is the one fold: a part its agent folded in the text stands open in it, under its own name.
+function openPart(fold) {
+  const rows = [[]];
+  for (const node of [...fold.querySelector('.v-disc-body').childNodes]) {
+    if (node.nodeName === 'BR') rows.push([]);
+    else rows.at(-1).push(node);
+  }
+  const isList = rows.every(([first]) => first?.nodeType === Node.TEXT_NODE && /^-\s/.test(first.data));
+  if (isList) for (const [first] of rows) first.data = first.data.replace(/^-\s+/, '');
+  return [h('h5', { class: 'dt-sub' }, ...fold.querySelector('summary').childNodes),
+    isList ? h('ul', {}, ...rows.map((row) => h('li', {}, row))) : h('div', {}, ...rows.flatMap((row, i) => (i ? [h('br'), ...row] : row)))];
+}
+
+// A bare address says where it goes, not how; the whole of it is in its tooltip.
+function shortLinks(root) {
+  const names = new Map();
+  for (const link of root.querySelectorAll('a[href]')) {
+    const address = link.getAttribute('href');
+    if (link.textContent !== address || address.length <= 40) continue;
+    let url;
+    try { url = new URL(address); } catch { continue; }
+    const steps = url.pathname.split('/').filter(Boolean);
+    let last = steps.at(-1) ?? '';
+    try { last = decodeURIComponent(last); } catch { /* shown as written */ }
+    if ([...last].length > 28) last = `${[...last].slice(0, 27).join('')}\u2026`;
+    const name = [url.host, steps.length > 1 && '\u2026', last].filter(Boolean).join('/');
+    const same = names.get(name) ?? names.set(name, []).get(name);
+    if (!same.includes(address)) same.push(address);
+    link.title = address;
+    link.textContent = `${name}${same.indexOf(address) ? ` ${same.indexOf(address) + 1}` : ''} \u2197`;
+    link.dataset.short = '';
+  }
+  return root;
+}
+// Copied, it is the whole address again.
+document.addEventListener('copy', (ev) => {
+  const selection = getSelection();
+  if (!selection.rangeCount || ev.target.closest?.('input, textarea')) return;
+  const { startContainer, startOffset, endContainer, endOffset } = selection.getRangeAt(0);
+  const names = [...document.querySelectorAll('a[data-short]')].map((link) => link.firstChild).filter((name) => {
+    const own = document.createRange();
+    own.selectNodeContents(name);
+    const picked = selection.getRangeAt(0);
+    return picked.compareBoundaryPoints(Range.START_TO_START, own) <= 0 && picked.compareBoundaryPoints(Range.END_TO_END, own) >= 0
+      && name.parentElement.checkVisibility();
+  });
+  if (!names.length) return;
+  // The links themselves say the whole of it while the text is read, so nothing is looked up by its words.
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  const shown = names.map((name) => name.data);
+  for (const name of names) name.data = name.parentElement.title;
+  selection.setBaseAndExtent(startContainer, startOffset, endContainer, names.includes(endContainer) ? endContainer.length : endOffset);
+  const text = selection.toString();
+  names.forEach((name, n) => { name.data = shown[n]; });
+  selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+  ev.preventDefault();
+  ev.clipboardData.setData('text/plain', text);
+});
+
+// A fold in a card remembers whether the owner opened it.
+function cardFold(id, name, attrs, summary, ...inside) {
+  const key = `${id}::${name}`;
+  const { open: byItself = false, ...rest } = attrs;
+  const fold = h('details', rest, h('summary', { 'data-action': name }, ...summary), ...inside);
+  fold.open = cardUiState.get(key) ?? byItself;
+  let shown = fold.open;
+  fold.addEventListener('toggle', () => {
+    if (fold.open === shown) return;
+    shown = fold.open;
+    cardUiState.set(key, shown);
+  });
+  return fold;
+}
+const detailPart = (name, ...nodes) => {
+  const inside = nodes.filter(Boolean);
+  return inside.length ? h('section', { class: 'dt' }, name && h('h4', { text: name }), ...inside) : null;
+};
+
+// The words of a card in the parts its skeleton has places for. asked: the words round its question.
+function cardWords(c, id, { isYou, canReply, asked = '', said = [] }) {
+  const draw = (text, part, reply = false) => text && renderRichBody(bodyParts.BODY_BREAK.test(c.body ?? '') || part.startsWith('ask') ? `${text}\n` : text,
+    c.updated_at, part ? `${id}::${part}` : id, reply);
+  const history = splitHistory(c.body ?? '');
+  const known = [cardTitle(c), c.title, ...said];
+  const before = splitLead(asked, known);
+  const parts = splitLead(history?.latest ?? c.body ?? '', known);
+  const { lead, rest } = isYou ? parts : nextInSight(parts);
+  return {
+    sight: [draw(before.lead, 'ask'), draw(lead, '', canReply)].filter(Boolean),
+    details: [detailPart('', draw(before.rest, 'askrest')), detailPart('', draw(rest, 'rest', canReply)),
+      detailPart(t('earlierProgress'), history && draw(history.older, 'older'))].filter(Boolean),
+  };
 }
 
 // Owner session lives strictly in origin-bound localStorage (never in cookies).
@@ -661,6 +910,10 @@ const cardLink = (c) => `<a href="#" data-named-card="${escHtml(cardId(c))}" tit
 // The same for a text that is drawn as it is written.
 const saidText = (text, own) => cutCards(String(text ?? ''), own).map((part) => (typeof part === 'string' ? part
   : h('a', { href: '#', 'data-named-card': cardId(part), title: part.key, text: part.title })));
+// And where an address in it can be pressed.
+const linkedText = (text, own) => saidText(text, own).flatMap((part) => (typeof part !== 'string' ? part
+  : splitLinks(part).map((piece, i) => (i % 2 ? h('a', { href: piece, target: '_blank', rel: 'noopener', text: piece }) : piece))));
+const askLine = (text, own) => shortLinks(h('div', { class: 'ask-text' }, linkedText(text, own)));
 document.addEventListener('click', (ev) => {
   const link = ev.target.closest?.('a[data-named-card]');
   if (!link) return;
@@ -1046,6 +1299,9 @@ reassignDialog.addEventListener('close', () => {
   const card = reassign && cardRegistry.get(reassign.id);
   const button = card?.issueBarEl.querySelector('[data-reply-reassign]');
   if (button && ownerWrites.has('reply:' + reassign.replyIdStr)) button.disabled = true;
+  // This is told late. The owner may be somewhere else by now, in a menu, say, that would close.
+  const at = document.activeElement;
+  if (at && at !== document.body && !at.disabled && !reassignDialog.contains(at)) return;
   (button && !button.disabled ? button : card?.topEl)?.focus({ preventScroll: true });
 });
 
@@ -1571,7 +1827,7 @@ document.addEventListener('pointerup', flushSelection);
 const AIM_HOLD_MS = 3000;
 let pressedBtn = null;
 let aimTimer = null;
-const cardButtonAt = (target) => target?.closest?.('#main .card button') ?? null;
+const cardButtonAt = (target) => target?.closest?.('#main .card :is(button, summary)') ?? null;
 
 function deferForAim(d) {
   if (!pressedBtn?.isConnected && !document.querySelector('#main .card button:is(:hover, :focus-visible)')) return false;
@@ -2772,46 +3028,51 @@ function renderStepsRing(steps) {
     h('span', { class: 'sr-only', text: ` ${t('stepsLabel')}` }));
 }
 
-function renderStepsBox(steps, project) {
-  const doneCount = steps.filter((s) => s.status === 'done').length;
-  const allDone = doneCount === steps.length;
-  const segBar = h('div', { class: 'steps-segs', 'aria-hidden': 'true' },
-    ...steps.map((s) => h('span', { class: `steps-seg s-${s.status}` })));
-  return h('div', { class: 'steps-box' },
-    h('div', { class: 'steps-row' },
-      segBar,
-      h('span', { class: `num steps-frac${allDone ? ' is-done' : ''}`, text: `${doneCount}/${steps.length}` }),
-      h('span', { class: 'sr-only', text: ` ${t('stepsLabel')}` })),
-    h('ul', { class: 'steps-list' }, ...steps.map((s) => {
-      const iconId = s.status === 'done' ? 'i-step-done' : s.status === 'doing' ? 'i-step-doing' : s.status === 'stop' ? 'i-step-stop' : 'i-step-todo';
-      const statusText = t(`step_${s.status}`) || s.status;
-      return h('li', { class: `step-row s-${s.status}` },
-        svgIcon(iconId, `step-ic s-${s.status}`),
-        h('span', { class: 'sr-only', text: `${statusText}: ` }),
-        h('span', { class: 'step-name' }, saidText(s.name, project)),
-        s.total ? h('span', { class: 'num muted', text: `${s.done ?? 0}/${s.total}` }) : null,
-        s.why ? h('span', { class: 'step-why' }, saidText(s.why, project)) : null);
-    })));
+function renderStepsList(steps, project) {
+  return h('ul', { class: 'steps-list' }, ...steps.map((s) => {
+    const iconId = s.status === 'done' ? 'i-step-done' : s.status === 'doing' ? 'i-step-doing' : s.status === 'stop' ? 'i-step-stop' : 'i-step-todo';
+    const statusText = t(`step_${s.status}`) || s.status;
+    return h('li', { class: `step-row s-${s.status}` },
+      svgIcon(iconId, `step-ic s-${s.status}`),
+      h('span', { class: 'sr-only', text: `${statusText}: ` }),
+      h('span', { class: 'step-name' }, saidText(s.name, project)),
+      s.total ? h('span', { class: 'num muted', text: `${s.done ?? 0}/${s.total}` }) : null,
+      s.why ? h('span', { class: 'step-why' }, saidText(s.why, project)) : null);
+  }));
 }
 
-function renderDecisionBox(c, q, cardEl, compared = []) {
-  const askText = q?.body || c.ask;
+// One line of progress: how many are done and the step the owner would ask about. Pressed, every step.
+function renderStepsBox(steps, project, id) {
+  const said = (text) => nameCards(String(text ?? ''), project);
+  const stuck = steps.findIndex((s) => s.status === 'stop');
+  const doing = steps.filter((s) => s.status === 'doing');
+  const next = steps.find((s) => s.status === 'todo');
+  const now = stuck >= 0 ? fill('stepStuck', { n: stuck + 1, why: said(steps[stuck].why || steps[stuck].name) })
+    : doing.length ? fill(doing.length > 1 ? 'stepsDoing' : 'stepDoing', { name: said(doing[0].name), n: doing.length - 1 })
+      : next ? fill('stepNext', { name: said(next.name) }) : '';
+  return cardFold(id, 'steps', { class: 'steps-box' },
+    [renderStepsRing(steps), now && h('span', { class: `steps-now${stuck >= 0 ? ' is-stop' : ''}`, text: now })],
+    renderStepsList(steps, project));
+}
+
+function renderDecisionBox(c, q, cardEl, { ask = q?.body || c.ask, compared = [] } = {}) {
   const suggestText = q?.suggest || c.suggest;
   const options = (q?.options?.length ? q.options : c.options) ?? [];
   const qKey = qIdStr(q);
 
   const box = h('div', { class: 'decision-box', 'data-qkey': qKey || '' });
   const shown = (text) => shownWord(q, text);
-  if (askText) box.append(h('div', { class: 'ask-text' }, saidText(shown(askText), c.project)));
-  // A suggestion that is one of the options is said by that option's own button.
-  const suggested = qKey ? suggestedOption({ suggest: suggestText, options }) : null;
-  if (suggestText && !suggested) {
-    box.append(h('div', { class: 'suggest-line' },
-      h('span', { class: 'suggest-lab', text: t('suggestLabel') }),
-      h('span', {}, saidText(suggestText, c.project))));
-  }
+  if (ask) box.append(askLine(shown(ask), c.project));
+  // A suggestion that is one of the options is said by that option's own button. Any other keeps its line, and marks none.
+  const picked = qKey ? suggestedOption({ suggest: suggestText, options }) : null;
+  const suggestEl = suggestText && !picked && shortLinks(h('div', { class: 'suggest-line' },
+    h('span', { class: 'suggest-lab', text: t('suggestLabel') }),
+    h('span', {}, linkedText(suggestText, c.project))));
 
-  if (!qKey) return box;
+  if (!qKey) {
+    if (suggestEl) box.append(suggestEl);
+    return box;
+  }
 
   const key = draftKey(q);
   const earlier = earlierDrafts(q);
@@ -2845,11 +3106,12 @@ function renderDecisionBox(c, q, cardEl, compared = []) {
   }
 
   if (options.length) {
-    box.append(h('div', { class: 'opt-row' }, ...options.map((opt) => {
+    const inOrder = picked ? [picked, ...options.filter((opt) => opt !== picked)] : options;
+    box.append(h('div', { class: 'opt-row' }, ...inOrder.map((opt) => {
       const name = shortName(opt, options, compared);
       const btn = h('button', {
         type: 'button',
-        class: opt === suggested ? 'opt-btn opt-suggested' : 'opt-btn',
+        class: opt === picked ? 'opt-btn opt-suggested' : 'opt-btn',
         title: name === opt ? null : shown(opt),
         onclick: (ev) => {
           ev.stopPropagation();
@@ -2861,10 +3123,12 @@ function renderDecisionBox(c, q, cardEl, compared = []) {
             cardEl,
           });
         },
-      }, shown(name), opt === suggested && h('span', { class: 'sr-only', text: t('suggestedChoice') }));
+      }, shown(name), opt === picked && h('span', { class: 'sr-only', text: t('suggestedChoice') }));
       return btn;
     })));
   }
+
+  if (suggestEl) box.append(suggestEl);
 
   const sendBtn = h('button', { type: 'submit', class: 'soft-btn', text: t('send') });
   const form = h('form', {
@@ -3139,12 +3403,13 @@ function undoPending(c) {
     || [...optimisticUndos.values()].some(sameCard);
 }
 
-function cardActions(c) {
+// What is seldom pressed waits behind one button; what cannot be taken back is last and set apart.
+function cardActions(c, { open = false } = {}) {
   const { project, key, version } = c;
   const controls = [];
   const add = (action, label, confirmKey) => {
     const button = h('button', {
-      type: 'button', class: action === 'close' ? 'danger-btn' : 'ghost-btn',
+      type: 'button', class: `ds-menu__item${action === 'close' ? ' ds-menu__item--danger is-apart' : ''}`,
       [`data-card-${action}`]: true, 'data-action': action, text: t(label), disabled: undoPending(c),
     });
     button.addEventListener('click', () => {
@@ -3162,14 +3427,73 @@ function cardActions(c) {
     add('snooze', 'cardSnooze', c.due_at ? 'replaceDue' : null);
     if (c.due_at) add('resume', 'clearDue');
   }
+  const calm = controls.length;
   if (c.state !== 'done' || c.look) add('close', 'cardClose', 'confirmClose');
-  const link = h('button', {
-    type: 'button', class: 'ghost-btn', 'data-action': 'link', text: t('copyLink'), onclick: () => copyCardLink(c, link),
-  });
-  return h('div', { class: 'task-actions card-actions' }, ...controls, link);
+  const link = h('button', { type: 'button', class: 'ds-menu__item', 'data-action': 'link', text: t('copyLink'), onclick: () => copyCardLink(c, menu) });
+  const menu = h('details', { class: 'ds-menu card-menu', open, 'data-kept': open },
+    h('summary', { class: 'tool-btn', 'data-action': 'menu', 'aria-label': t('moreActions'), title: t('moreActions') }, svgIcon('i-more', 'ic')),
+    h('div', { class: 'ds-menu__panel card-actions' }, ...controls.slice(0, calm), link, ...controls.slice(calm)));
+  return menu;
 }
 
-async function copyCardLink(c, button) {
+// It opens upwards where there is no room under it. Drawn again while open, it only turns when it no longer fits. On a
+// screen too low for either it stands beside its button, between the bar at the top and New task, and scrolls: half
+// an item shows at its end, to tell that there is more.
+function placeMenu(menu, up = false) {
+  const { top, bottom } = menu.getBoundingClientRect();
+  const height = 44 * menu.querySelectorAll('.ds-menu__item').length + 40;
+  const bar = getComputedStyle($('top')).position === 'sticky' ? $('top').getBoundingClientRect().bottom : 0;
+  const end = innerHeight - 64;
+  const fits = { up: top - bar >= height, down: end - bottom >= height };
+  menu.classList.toggle('is-up', fits.up && (up || !fits.down));
+  menu.classList.toggle('is-side', !fits.up && !fits.down);
+  const space = end - bar - 16;
+  const room = height <= space ? height : 44 * Math.max(1, Math.floor((space - 28) / 44)) + 28;
+  menu.style.setProperty('--menu-room', `${room}px`);
+  menu.style.setProperty('--menu-top', `${Math.max(bar + 8, Math.min(top, end - 8 - room)) - top}px`);
+}
+
+// One listener each for every card's menu, since cards are drawn again and again.
+const openCardMenu = () => document.querySelector('.card-menu[open]:not([data-closing])');
+for (const type of ['pointerdown', 'focusin']) {
+  document.addEventListener(type, (ev) => {
+    const menu = openCardMenu();
+    if (!menu || menu.contains(ev.target)) return;
+    // a window that comes back tells of the focus it had all along: only one that leaves the menu closes it
+    if (type === 'pointerdown' || menu.contains(ev.relatedTarget)) closeMenu(menu);
+  });
+}
+document.addEventListener('click', (ev) => {
+  const menu = ev.target.closest?.('.card-menu');
+  if (!menu) return;
+  if (ev.target.closest('.ds-menu__item')) {
+    closeMenu(menu, { focus: menu.contains(document.activeElement) });
+  } else if (ev.target.closest('summary') && menu.open) {
+    ev.preventDefault();
+    // pressed again on its way out, it opens again from where it is
+    if (menu.hasAttribute('data-closing')) {
+      growPanel(menu.querySelector('.ds-menu__panel'), true);
+      menu.removeAttribute('data-closing');
+    } else closeMenu(menu);
+  } else if (ev.target.closest('summary')) {
+    placeMenu(menu);
+    menu.removeAttribute('data-kept');
+    // opened here and not by the browser, to start at its first item again
+    ev.preventDefault();
+    menu.open = true;
+    menu.querySelector('.ds-menu__panel').scrollTop = 0;
+  }
+});
+// Before the page's own Escape, which would close what is behind the menu.
+document.addEventListener('keydown', (ev) => {
+  const menu = ev.key === 'Escape' && !isComposingEvent(ev) && !document.querySelector('dialog[open]:not(#pv-drawer)') && openCardMenu();
+  if (!menu) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  closeMenu(menu, { focus: true });
+}, true);
+
+async function copyCardLink(c, menu) {
   const address = location.origin + cardAddress(cardId(c));
   try {
     await navigator.clipboard.writeText(address);
@@ -3177,13 +3501,19 @@ async function copyCardLink(c, button) {
   } catch {
     // A board opened over plain http has no clipboard. The page is not redrawn while the field has the focus.
     const field = h('input', { class: 'card-link', type: 'text', readonly: true, value: address, 'aria-label': t('cardLink') });
-    button.replaceWith(field);
+    const row = menu.closest('.card-end');
+    row.querySelector('.card-link')?.remove();
+    row.append(field);
     field.focus();
     field.select();
     requestAnimationFrame(() => field.scrollIntoView({ block: 'nearest' })); // the card has grown by its line
     showStatusError(t('linkByHand'));
   }
 }
+
+const sentReply = (c) => [...pendingReplies.values()].find((e) => e.cardId === cardId(c));
+// The question the last answer was given to: the one just answered here, else the one the board remembers.
+const answeredQuestion = (c) => sentReply(c)?.questionSnapshot ?? c.last_answered;
 
 // A card keeps the words of its last answer, not how it was given: the reply just sent, or on a first card the question
 // last answered, knows that.
@@ -3208,7 +3538,36 @@ function populateCardBody(entry, c, { isYou, q }) {
   );
   if (activeIsSameReply) return;
 
+  const id = cardId(c);
+  const options = (isYou && (q?.options?.length ? q.options : c.options)) || [];
+  const answer = c.last_answer && !isYou ? h('div', { class: 'last-ans', text: `${t('lastAnswerLabel')}: ${lastAnswer(c)}` }) : null;
+  const waits = c.state === 'waiting' && answer;
+  // An answer stands under the question it was given to. The card may ask another by now, so its own ask does not tell.
+  const asks = isYou ? q?.body || c.ask : waits ? sentReply(c)?.questionSnapshot.body ?? c.last_reply?.question ?? '' : '';
+  const { ask, more } = splitAsk(shownWord(isYou ? q : answeredQuestion(c), asks));
+  const words = cardWords(c, id, { isYou, canReply: isYou && Boolean(q), asked: more, said: [ask, isYou && (q?.suggest || c.suggest), ...options] });
+  const { sight, details } = words;
+
+  // A choice compared in the text and offered as a button is pressed there only.
+  const picksIn = (parts) => parts.flatMap((node) => [...node.querySelectorAll('.v-opt-pick')]);
+  const compared = picksIn(sight).map(comparedChoice);
+  if (isYou) {
+    for (const pick of picksIn([...sight, ...details])) {
+      if (options.some((opt) => optionNamed(opt, pick.dataset.wbOptionPick))) pick.remove();
+    }
+  }
+
   const nodes = [];
+  if (isYou) {
+    nodes.push(renderDecisionBox(c, q, entry.el, { ask, compared }));
+  } else if (waits) {
+    // the answer stands where the buttons were
+    nodes.push(h('div', { class: 'decision-box is-answered' }, ask && askLine(ask, c.project), answer));
+  } else if (answer) {
+    // Only one known to have reached its agent goes to Details. The board has no last_reply where no record fits the answer.
+    if (c.last_reply?.receipt === 'delivered') details.push(detailPart('', answer));
+    else nodes.push(h('div', { class: 'ans-late' }, answer, c.last_reply ? receiptBadge(c.last_reply) : h('span', { class: 'badge', text: t('receipt_unknown') })));
+  }
   const holder = holderOf(c);
   if (c.agent_stale && !holder?.revoked_at) {
     const why = t(holder?.channel?.startsWith('push-') ? 'awayRelay' : 'awaySession');
@@ -3217,27 +3576,27 @@ function populateCardBody(entry, c, { isYou, q }) {
       : fill(c.state === 'waiting' ? 'awayReply' : 'awayWork', { agent: agentName(c.holder), why });
     nodes.push(h('p', { class: 'agent-away', text }));
   }
-  if (c.body) nodes.push(...cardBodyNodes(c, isYou, isYou && Boolean(q)));
-  if (c.steps?.length) nodes.push(renderStepsBox(c.steps, c.project));
-  if (c.last_answer && !isYou) {
-    nodes.push(h('div', { class: 'last-ans', text: `${t('lastAnswerLabel')}: ${lastAnswer(c)}` }));
-  }
-  if (isYou) {
-    // A choice compared in the text and offered below as a button is pressed there only.
-    const options = (q?.options?.length ? q.options : c.options) ?? [];
-    const picks = nodes.flatMap((node) => [...node.querySelectorAll('.v-opt-pick')]);
-    const compared = picks.map(comparedChoice);
-    picks.forEach((pick, i) => { if (options.some((opt) => optionNamed(opt, compared[i].name))) pick.remove(); });
-    nodes.push(renderDecisionBox(c, q, entry.el, compared));
-  }
+  nodes.push(...sight);
+  // finished, its steps are a record
+  if (c.steps?.length && c.state === 'done') details.push(detailPart(t('stepsLabel'), renderStepsList(c.steps, c.project)));
+  else if (c.steps?.length) nodes.push(renderStepsBox(c.steps, c.project, id));
+
   const focusedAction = bodyWrap.contains(active) ? active?.dataset.action : null;
   const choices = () => [...bodyWrap.querySelectorAll('.decision-box button')];
   const focusedChoice = entry.questionId === qIdStr(q) ? choices().indexOf(active) : -1;
-  nodes.push(cardActions(c));
+  const openMenu = bodyWrap.querySelector('.card-menu[open]:not([data-closing])');
+  const menu = cardActions(c, { open: Boolean(openMenu) });
+  nodes.push(h('div', { class: 'card-end' },
+    details.length > 0 && cardFold(id, 'details', { class: 'card-more', open: !nodes.length }, [t('detailsLabel')], ...details),
+    menu));
+  const scrolled = openMenu?.querySelector('.ds-menu__panel').scrollTop;
   bodyWrap.replaceChildren(...nodes);
+  if (openMenu) {
+    placeMenu(menu, openMenu.classList.contains('is-up'));
+    menu.querySelector('.ds-menu__panel').scrollTop = scrolled;
+  }
   if (focusedAction) {
-    const next = [...bodyWrap.querySelectorAll('.card-actions button')].find(button => button.dataset.action === focusedAction);
-    next?.focus({ preventScroll: true });
+    bodyWrap.querySelector(`[data-action="${focusedAction}"]`)?.focus({ preventScroll: true });
   } else if (focusedChoice >= 0 && choices()[focusedChoice]?.textContent === active.textContent) {
     choices()[focusedChoice].focus({ preventScroll: true });
   }
@@ -3275,6 +3634,12 @@ function putAway(old, pressed) {
   flip(below, () => keepAnchor({ find: () => pressed.topEl }, () => setCardOpenState(old, false)), { scale: false });
 }
 
+// The ring under the title goes while the progress line of the open card shows the same.
+function syncStepsRing(entry) {
+  const ring = entry.subRowEl.querySelector('.steps-ring');
+  if (ring) ring.hidden = entry.isOpen && Boolean(entry.bodyWrap.querySelector(':scope > .steps-box'));
+}
+
 function syncFoldedNote(entry) {
   const note = entry.isOpen ? '' : foldedNote(entry.question);
   entry.noteEl.textContent = note;
@@ -3306,13 +3671,8 @@ function setCardOpenState(entry, nextOpen, { animate = false } = {}) {
   syncFoldedNote(entry);
   if (nextOpen) {
     entry.fill();
-    // Hide compact steps ring when open, show when closed.
-    const ring = entry.subRowEl.querySelector('.steps-ring');
-    if (ring) ring.hidden = true;
-  } else {
-    const ring = entry.subRowEl.querySelector('.steps-ring');
-    if (ring) ring.hidden = false;
   }
+  syncStepsRing(entry);
 
   if (!animate || wasOpen === nextOpen || prefersReducedMotion()) {
     bodyOuter.dataset.collapsed = nextOpen ? 'false' : 'true';
@@ -3448,11 +3808,8 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
   entry.titleRowEl.replaceChildren(h('span', { class: 'card-title', text: cardTitle(c) }));
 
   const subNodes = [];
-  if (c.steps?.length) {
-    const ring = renderStepsRing(c.steps);
-    ring.hidden = isOpen;
-    subNodes.push(ring);
-  }
+  // finished and waiting to be read, a full ring says nothing its section does not
+  if (c.steps?.length && !(isLook && c.steps.every((s) => s.status === 'done'))) subNodes.push(renderStepsRing(c.steps));
   const due = Number.isFinite(dueMs) && `${overdue ? t('overdueLabel') : t('dueLabel')} ${when(c.due_at, true)}`;
   subNodes.push(...cardWhere(showProject && c.project, due, overdue));
   subNodes.push(h('span', { text: `${agentName(c.holder)} \u00b7 ${when(c.updated_at)}` }));
@@ -3587,12 +3944,23 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
   if (entry.isOpen !== isOpen) {
     setCardOpenState(entry, isOpen, { animate: false });
   }
+  syncStepsRing(entry);
   return entry.el;
 }
 
 const questionCard = (q) => ({ project: q.project, key: q.key, ask: q.body, suggest: q.suggest, options: q.options });
 const questionTitle = (q) => h('span', { class: 'card-title', title: q.key || null, text: q.key ? `${t('askLabel')} \u00b7 ${aboutCard(q)}` : t('askLabel') });
 const questionFrom = (q) => h('span', { text: `${agentName(q.agent_id)} \u00b7 ${when(q.created_at)}` });
+
+// A question without a card of its own: what asks is over the buttons, the rest of a long one under them.
+function questionBody(q, cardEl) {
+  const id = questionId(q);
+  const { ask, more } = splitAsk(q.body);
+  const draw = (text, part) => text && renderRichBody(`${text}\n`, q.created_at, `${q.project}/${id}::${part}`, false);
+  const { lead, rest } = splitLead(more, [ask, q.suggest, ...(q.options ?? [])]);
+  return [renderDecisionBox(questionCard(q), q, cardEl, { ask }), lead && draw(lead, 'ask'),
+    rest && h('div', { class: 'card-end' }, cardFold(id, 'details', { class: 'card-more', open: !lead }, [t('detailsLabel')], detailPart('', draw(rest, 'rest'))))].filter(Boolean);
+}
 
 // On the Questions page each open question stands in full.
 function renderStandaloneQuestionCard(q) {
@@ -3603,7 +3971,7 @@ function renderStandaloneQuestionCard(q) {
       h('div', { class: 'card-head-main' },
         h('div', { class: 'card-title-row' }, questionTitle(q)),
         h('div', { class: 'card-sub-row' }, ...cardWhere(q.project), questionFrom(q)))),
-    h('div', { class: 'card-body-wrap' }, renderDecisionBox(questionCard(q), q, cardEl)),
+    h('div', { class: 'card-body-wrap' }, ...questionBody(q, cardEl)),
   );
   return cardEl;
 }
@@ -3624,7 +3992,7 @@ function ensureStandaloneQuestionNode(q, showProject) {
   }
   entry.version = q.question_version;
   entry.question = q;
-  entry.fill = () => entry.bodyWrap.replaceChildren(renderDecisionBox(questionCard(q), q, entry.el));
+  entry.fill = () => entry.bodyWrap.replaceChildren(...questionBody(q, entry.el));
   entry.el.className = `card is-you${isOpen ? ' open' : ''}`;
   entry.topEl.setAttribute('aria-expanded', String(isOpen));
   entry.titleRowEl.replaceChildren(questionTitle(q), h('span', { class: 'card-asks' }, saidText(q.body, q.project)));
@@ -4530,7 +4898,7 @@ function openTaskRow(task) {
   return h('div', { class: 'q-item' },
     h('div', { class: 'q-meta' },
       metaLine(task),
-      h('span', { class: isWarn ? 'badge warn' : 'badge', text: t(`receipt_${task.status}`) })),
+      h('span', { class: isWarn ? 'badge warn' : 'badge', text: task.status === 'returned' ? returnedText(task) : t(`receipt_${task.status}`) })),
     h('div', { class: 'q-body' }, saidText(task.body, task.project)),
     h('div', { class: 'task-actions' },
       targetSelect,
@@ -4542,13 +4910,16 @@ function openTaskRow(task) {
       statusEl));
 }
 
+// Fetched is not confirmed: the agent may have acted on it before it was removed.
+const returnedText = (message) => t(message.fetched_at ? 'receipt_returned_claimed' : 'receipt_returned');
+
 function receiptBadge(q) {
   if (q.withdrawn_at && !q.reply_id) {
     if (q.superseded_by) return h('span', { class: 'badge', text: t('questionUpdated') });
     if (q.agent_revoked_at) return h('span', { class: 'badge warn', text: t('withdrawn') });
     return h('span', { class: 'badge', text: t('questionClosed') });
   }
-  if (q.reply_withdrawn_at) return h('span', { class: 'badge warn', text: t('receipt_returned') });
+  if (q.reply_withdrawn_at) return h('span', { class: 'badge warn', text: returnedText(q) });
   if (q.receipt === 'delivered') return h('span', { class: 'badge ok', text: t('receipt_delivered') });
   if (q.receipt === 'checking') return h('span', { class: 'badge warn', text: t('receipt_checking') });
   if (q.receipt === 'failed') return h('span', { class: 'badge warn', text: `${t('receipt_failed')}: ${q.refusal ?? ''}` });

@@ -36,7 +36,7 @@ async function open(t, keys) {
       }
       return realFetch(url, init);
     };` });
-  // The fetch hook lets this helper return at the page shell. The first board read must finish before we interrupt it.
+  // The first board read must finish, every card drawn, before we interrupt it.
   await page.until(`typeof window.poll === 'function' && ${keys.map(card).join(' && ')}`);
   await page.send('Network.enable');
   const network = (offline) => page.send('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });

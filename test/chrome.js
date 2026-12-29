@@ -215,15 +215,17 @@ export async function openBoardPage(t, b, { width = 1280, height = 900, mobile =
     }
     throw new Error(`Timed out: ${expr}\n${errors.join('\n')}`);
   };
-  const press = async (key, code = key, windowsVirtualKeyCode = 0) => {
-    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode });
+  // text: what the key types. Without it Enter ('\r') is only told to the page and presses no button.
+  const press = async (key, code = key, windowsVirtualKeyCode = 0, text = undefined) => {
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode, text });
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode });
   };
   const clean = async () => {
     const csp = await cdp.evalJs('window.__csp');
     if (errors.length || csp.length) throw new Error([...errors, ...csp].join('\n'));
   };
-  // A test that breaks the first read has no section to wait for, only the page itself.
-  await until(before.includes('/owner/state') ? `document.readyState === 'complete' && el('#main')` : `el('.focus-col .sec')`);
+  // A test that breaks signing in or the first read may get no section. It waits for what became of them: the board, the
+  // word that it could not be read, or why signing in failed.
+  await until(before.includes('/owner/state') ? `el('.focus-col') || el('#load-error:not([hidden])') || el('.sign-in-box .error-text')` : `el('.focus-col .sec')`);
   return { ...cdp, until, press, resize, clean, errors };
 }

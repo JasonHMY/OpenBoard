@@ -1,56 +1,53 @@
-> 请优先用当前的 OpenBoard 源码，没有就从 https://github.com/JasonHMY/OpenBoard 下载，按 AGENT_INSTALL.md 在独立目录安装或续用，隔离 HOME、BOARD_HOME 和端口，只写临时项目说明，保留数据，不改全局或现有项目配置、不装自启服务，在本机浏览器为我打开主人页，不显示凭据、不代答，发一张首问卡并只接收和确认我对它的回复。
-
-直接复制上面这句话发给 Claude Code、Codex 或 Gemini CLI，即可按 [AGENT_INSTALL.md](AGENT_INSTALL.md) 开始安装或续用。
-
 <div align="center">
 
 <img src="./public/icon.svg" alt="OpenBoard logo" width="76" height="76" />
 
 <h1>OpenBoard</h1>
 
-<p><strong>面向 AI 编程 Agent 的开源自托管任务看板与决策收件箱。</strong></p>
+<p><strong>AI 编程助手的进度和提问，一页看清。</strong></p>
 
 <p>
   <a href="./README.md">English</a> &middot;
   <strong>简体中文</strong>
 </p>
 
-<p>
-  <a href="#快速开始"><img src="https://img.shields.io/badge/node-%3E%3D24-15803d?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node 24+" /></a>
-  <a href="#系统架构"><img src="https://img.shields.io/badge/storage-SQLite%20%7C%20PostgreSQL-0066DD?style=flat-square" alt="SQLite and PostgreSQL" /></a>
-  <a href="./docs/api.md"><img src="https://img.shields.io/badge/protocols-CLI%20%7C%20HTTP%20%7C%20MCP-6941C6?style=flat-square" alt="CLI HTTP MCP" /></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-1f2937?style=flat-square" alt="MIT License" /></a>
-</p>
-
-<p>
-  <a href="#快速开始">快速开始</a> &middot;
-  <a href="#自定义看板">自定义</a> &middot;
-  <a href="#升级与回退">升级与回退</a> &middot;
-  <a href="./docs/README.md">文档索引</a> &middot;
-  <a href="./docs/architecture.md">架构与 Fork</a> &middot;
-  <a href="./ROADMAP.md">路线图</a> &middot;
-  <a href="./SECURITY.md">安全模型</a>
-</p>
-
-<p>
-  在实际本机看板地址后加 <code>/demo</code> 即可免登录体验，操作不会改动真实卡片。
-</p>
-
-在源码目录运行 `node scripts/build-static-demo.mjs` 可将静态演示导出到 `dist-demo`，也可用 `--out <目录>` 指定新目录或空目录。已有文件不会被覆盖。
-
 </div>
+
+OpenBoard 适合同时用 Claude Code、Codex、Gemini CLI 等多个编程助手的人。它是一块免费开源的任务看板，装在你自己的电脑上。助手把进度写在这里，需要你决定时来提问。你点个选项或写句话，回复会交给提问的助手。
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/hero-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/hero-light.png" />
-    <img src="./docs/assets/hero-light.png" alt="OpenBoard 桌面端与手机端焦点流界面" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/hero-dark.zh-CN.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/hero-light.zh-CN.png" />
+    <img src="./docs/assets/hero-light.zh-CN.png" alt="OpenBoard 桌面端与手机端焦点流界面" width="100%" />
   </picture>
 </p>
 
----
+## 快速开始
 
-当多个 AI 编程 Agent 同时在不同仓库并行推进任务时，进度汇报、待确认的决策和产出物往往散落在各个终端窗口与聊天记录里。**OpenBoard** 为所有 Agent 提供一个轻量、本机优先的任务看板与决策收件箱：Agent 在同一处维护任务卡片、带选项地向你提问、推送需要验收的成果，并安全拉取你的回复，彼此协作互不覆盖。
+复制下面这段话，发给你的编程助手：
+
+```text
+请优先用当前的 OpenBoard 源码，
+没有就从
+https://github.com/JasonHMY/OpenBoard
+下载，按 AGENT_INSTALL.md
+在独立目录安装或续用，
+隔离 HOME、BOARD_HOME 和端口，
+只写临时项目说明，保留数据，
+不改全局或现有项目配置、
+不装自启服务，
+在本机浏览器为我打开主人页，
+不显示凭据、不代答，
+发一张首问卡并只接收和确认
+我对它的回复。
+```
+
+助手会把 OpenBoard 装进单独的文件夹，不动你的其他项目，再在浏览器里打开看板。你亲自回答「等你定」里的第一个问题，助手会确认收到。登录链接不要发给别人。
+
+需要 Node 24+，支持 macOS、Linux 和 [Windows 的 WSL2](#平台支持)。没有桌面的 Linux 无法自动打开网页，请看[恢复说明](AGENT_INSTALL.md#recovery)。助手照着[安装指南](AGENT_INSTALL.md)操作，支持技能的客户端也可以用 [SKILL.md](SKILL.md)。
+
+[手动安装](#手动安装) &middot; [自定义](#自定义看板) &middot; [升级与回退](#升级与回退) &middot; [文档](docs/README.md) &middot; [安全](SECURITY.md)
 
 ## 为什么用 OpenBoard？
 
@@ -78,14 +75,12 @@
 
 本机模式需要 **Node 24+**。macOS 和 Linux 可直接运行。Windows 请在 **WSL2** 的 Linux 发行版内安装 Node、克隆项目并运行命令，并将源码目录和 SQLite 数据目录都放在 Linux 主目录下。若未启用 systemd，可按下文手动启动。
 
-## 快速开始
+## 手动安装
 
-把本页第一句话发给你的助手。它会按 [安装指南](AGENT_INSTALL.md) 操作，在本机浏览器打开看板。找到「等你定」里的第一张卡片，点选或输入回答，助手会确认收到这条回复。登录链接只供你自己使用。支持技能的客户端也可以用 [SKILL.md](SKILL.md)。
+自己敲命令、想看到第一张卡，请选[方案 A](#方案-a在独立目录安装本机版)。
 
-OpenBoard 支持两种本机运行方式以及 Docker：
-
-- **独立工作区（`--workspace <目录>`）** —— 隔离 `HOME`、`BOARD_HOME`、空闲本机端口与临时 `project/` 说明文件，不改动你机器上的其他配置，推荐用于 Agent 首次安装与试用。
-- **手动本机模式（`./bin/board up`）** —— 直接使用 `${BOARD_HOME:-~/.config/openboard}` 与 `BOARD_PORT`（默认 `8080`），不加 `--workspace`。
+- **独立工作区（方案 A，`--workspace <目录>`）** —— 会建好第一张卡等你回答。隔离 `HOME`、`BOARD_HOME`、空闲本机端口与临时 `project/` 说明文件，不改动你机器上的其他配置，推荐用于 Agent 首次安装与试用。
+- **手动本机模式（`./bin/board up`）** —— 直接使用 `${BOARD_HOME:-~/.config/openboard}` 与 `BOARD_PORT`（默认 `8080`），不加 `--workspace`。它只启动服务，新看板是空的。
 - **Docker + PostgreSQL** —— 适合服务器与团队部署（见下方方案 B）。
 
 ### 方案 A：在独立目录安装本机版
@@ -102,7 +97,7 @@ git clone https://github.com/JasonHMY/OpenBoard.git && cd OpenBoard
 
 Claude Code 和 Gemini CLI 用户请把 `codex` 分别换成 `claude-code` 和 `gemini-cli`。如果检测到旧版、模式冲突或其他安装，请先按 [安装指南](AGENT_INSTALL.md) 核对。访问时用 `first-run` 或 `status` 返回的实际地址。**请把源码和独立工作区留在原位置。** 助手的命令需要用到这两个目录。私人数据不要放进 Git。
 
-在浏览器里回答即可，命令会等最多两分钟；若返回 `waiting`，在原代码目录再运行 `first-run --wait` 继续等（去掉 `--wait` 只查一次）。部分 Agent 临时宿主在回合结束后会停掉后台进程；如果页面打不开，回到原代码目录先执行 `open` 按原端口重启并重新打开主人页（不会读取或确认回复）：
+在浏览器里回答即可，命令会等最多两分钟。网页没有打开时（例如没有桌面的 Linux），按[恢复说明](AGENT_INSTALL.md#recovery)处理。若返回 `waiting`，在原代码目录再运行 `first-run --wait` 继续等（去掉 `--wait` 只查一次）。部分 Agent 临时宿主在回合结束后会停掉后台进程；如果页面打不开，回到原代码目录先执行 `open` 按原端口重启并重新打开主人页（不会读取或确认回复）：
 
 ```sh
 cd "$HOME/OpenBoard-local/OpenBoard"
@@ -231,9 +226,9 @@ BOARD_HOME="$OLD_HOME" node "$NEXT/scripts/upgrade.mjs" --from "$OLD" --to "$COM
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/features-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/features-light.png" />
-    <img src="./docs/assets/features-light.png" alt="OpenBoard Cmd+K 快捷速跳与沙箱预览抽屉" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/features-dark.zh-CN.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/features-light.zh-CN.png" />
+    <img src="./docs/assets/features-light.zh-CN.png" alt="OpenBoard Cmd+K 快捷速跳与沙箱预览抽屉" width="100%" />
   </picture>
 </p>
 
@@ -299,7 +294,7 @@ T3 Code 用 `--preset t3` 写入 `./AGENTS.md`，OpenBot 用 `--preset openbot` 
 
 ## 常见问题 (FAQ)
 
-**只想看看效果，会留下样例卡吗？** 打开运行中看板的实际地址加 `/demo` 即可。只有显式使用 `up --seed` 才会把样例写入本机数据库。
+**只想看看效果，会留下样例卡吗？** 打开运行中看板的实际地址加 `/demo` 即可。只有显式使用 `up --seed` 才会把样例写入本机数据库。在源码目录运行 `node scripts/build-static-demo.mjs` 可将静态演示导出到 `dist-demo`，也可用 `--out <目录>` 指定新目录或空目录。已有文件不会被覆盖。
 
 **登录链接失效了怎么办？** 在运行看板的电脑上由你本人在私密终端恢复，切勿让 Agent 代你打印或打开链接。独立工作区请先在原源码目录执行 `./bin/board --workspace "$HOME/OpenBoard-local" open`：它会重启已停止的看板，并在浏览器里打开已登录的页面。打不开浏览器时，再执行 `./bin/board --workspace "$HOME/OpenBoard-local" login-link` 获取一次性新链接。`--workspace` 必须紧跟在 `./bin/board` 后面。每次使用同一个工作区路径。手动本机模式或 Docker 执行 `./bin/board login-link`。
 

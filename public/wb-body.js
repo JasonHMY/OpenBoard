@@ -232,6 +232,28 @@ export function createRichBodyRenderer(opts = {}) {
   const startsStructured = line => prefixes.some(re => re.test(line));
   const cells = s => s.split('|').map(x => x.trim());
 
+  // The block that starts at line i: its kind and the line after its last one, null for a plain line. Whoever takes a
+  // text apart asks here too, so a block is never cut. stops: a line that ends a block though it reads like part of it.
+  function structuredRun(lines, i, stops = () => false) {
+    const line = lines[i];
+    const run = (kind, accepts) => {
+      let end = i + 1;
+      while (accepts && end < lines.length && accepts(lines[end]) && !stops(lines[end])) end++;
+      return { kind, end };
+    };
+    if (metricRe.test(line)) return run('metrics');
+    const diff = line.match(diffRe);
+    if (diff) return run('diff', cells(diff[1] || '').length < 2 && (l => /^\s*\|/.test(l)));
+    if (optionRe.test(line)) return run('options', l => BODY_BULLET.test(l.trim()));
+    const tabs = tabsRe.test(line);
+    if (tabs || tabRe.test(line)) return run('tabs', l => tabRe.test(l) || (tabs && /^\s*-\s+\[/.test(l)));
+    if (detailsRe.test(line)) {
+      return run('details', l => l.trim() && (/^\s/.test(l) || BODY_BULLET.test(l))
+        && !startsStructured(l) && (BODY_BULLET.test(l.trim()) || !blockStartRe.test(l)));
+    }
+    return null;
+  }
+
   function metricItem(item) {
     const pair = item.split('=').map(x => x.trim());
     if (pair.length !== 2 || !pair[0]) return null;
@@ -240,7 +262,8 @@ export function createRichBodyRenderer(opts = {}) {
     const values = match[1].split('->').map(x => x.trim());
     if (values.length > 2 || values.some(x => !x)) return null;
     const suffix = match[2]?.trim().split(/\s+/) ?? [];
-    const tone = /^(positive|warning|danger|neutral|accent)$/.test(suffix.at(-1)) ? suffix.pop() : 'neutral';
+    const word = /^(positive|warning|danger|negative|neutral|accent)$/.test(suffix.at(-1)) ? suffix.pop() : 'neutral';
+    const tone = word === 'negative' ? 'danger' : word;   // cards write it so
     if (suffix.length > 1 || (match[2] && !match[2].trim())) return null;
     return { label: pair[0], values, delta: suffix[0], tone };
   }
@@ -465,11 +488,8 @@ export function createRichBodyRenderer(opts = {}) {
 
     function structured(i) {
       const line = lines[i];
-      let end = i + 1;
-      const take = accepts => {
-        while (end < lines.length && accepts(lines[end]) && !boxed(lines[end])) end++;
-        return lines.slice(i + 1, end);
-      };
+      const { end } = structuredRun(lines, i, boxed);
+      const under = lines.slice(i + 1, end);
       const result = html => ({ end, html });
       const metric = line.match(metricRe);
       if (metric) {
@@ -486,8 +506,7 @@ export function createRichBodyRenderer(opts = {}) {
       const diff = line.match(diffRe);
       if (diff) {
         const [title, ...fields] = cells(diff[1] || '');
-        const table = fields.length ? [] : take(l => /^\s*\|/.test(l));
-        const rows = diffRows(table, fields);
+        const rows = diffRows(under, fields);
         if (!rows.length || rows.length > 50 || rows.some(r => r.length !== 3 || !r.every(Boolean)
           || r.every(x => SEP_CELL_RE.test(x)))) return result();
         const cell = (side, label, value) => `<div class="ds-iui-diff__cell ds-iui-diff__cell--${side}">`
@@ -504,7 +523,7 @@ export function createRichBodyRenderer(opts = {}) {
       const options = line.match(optionRe);
       if (options) {
         let title = options[1]?.trim() || '';
-        let items = take(l => BODY_BULLET.test(l.trim())).map(l => l.trim().slice(1).trim());
+        let items = under.map(l => l.trim().slice(1).trim());
         if (!items.length && title.includes('||')) {
           items = title.split('||').map(x => x.trim().replace(BODY_BULLET, '$1'));
           title = '';
@@ -523,8 +542,7 @@ export function createRichBodyRenderer(opts = {}) {
       }
       const tabs = line.match(tabsRe);
       if (tabs || tabRe.test(line)) {
-        const group = take(l => tabRe.test(l) || (tabs && /^\s*-\s+\[/.test(l)));
-        if (!tabs) group.unshift(line);
+        const group = tabs ? under : [line, ...under];
         if (group.length < 2 || group.length > 5) return result();
         const pairs = group.map(l => {
           const tab = l.match(tabRe);
@@ -542,11 +560,9 @@ export function createRichBodyRenderer(opts = {}) {
       }
       const details = line.match(detailsRe);
       if (details) {
-        const items = take(l => l.trim() && (/^\s/.test(l) || BODY_BULLET.test(l))
-          && !startsStructured(l) && (BODY_BULLET.test(l.trim()) || !blockStartRe.test(l)));
-        if (!details[1]?.trim() || !items.length) return result();
+        if (!details[1]?.trim() || !under.length) return result();
         return result(`<details class="v-disc" ${blockId('disc')}><summary>${textOnly(details[1])}</summary>`
-          + `<div class="v-disc-body">${items.map(l => content(l.trim())).join('<br>')}</div></details>`);
+          + `<div class="v-disc-body">${under.map(l => content(l.trim())).join('<br>')}</div></details>`);
       }
     }
 
@@ -725,6 +741,7 @@ export function createRichBodyRenderer(opts = {}) {
     parseTableBlock,
     parseChart,
     parseEvent,
+    structuredRun,
     placeEvents,
     circledParts,
     BODY_BREAK,

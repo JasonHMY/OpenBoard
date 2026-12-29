@@ -13,7 +13,7 @@ Technical and operational guides for OpenBoard, grouped by audience.
 
 - **Hand off an answer.** If an agent has not picked up your reply after two minutes, open the waiting card and choose **Give to another agent**. Check the recipient, question and answer before confirming. The new agent takes over the card. You cannot undo a handoff. If the original agent picks up the answer first, the board stops the handoff. You can change the [reminder delay](customization.md#fields).
 - **Reorder projects.** Drag a project in the sidebar or in **Manage projects**. On a touch screen, press and hold before dragging. You can also use **Up** and **Down**. Choose **Undo** to restore the previous order.
-- **Return to a card.** Open the card and choose **Copy link**. The address contains the project name and card key. It grants no access. Sign in to the board if prompted.
+- **Return to a card.** Open the card, open the menu at its end and choose **Copy link**. The address contains the project name and card key. It grants no access. Sign in to the board if prompted.
 
 ## Customization, Upgrades, and Operations
 

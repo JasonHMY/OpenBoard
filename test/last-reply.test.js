@@ -1,0 +1,224 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { createDemoStore } from '../public/demo-data.js';
+import { tsParam } from '../src/db.js';
+import { startBoard } from './helpers.js';
+
+// A card keeps the words of the owner's last answer. last_reply says what became of it, from the board's own records: the
+// page's list of answers holds the newest 50 of the whole board only.
+
+async function setup(t) {
+  const board = await startBoard({ BOARD_AGENT_RATE: '100000' });
+  t.after(() => board.close());
+  await board.project('web');
+  const tokens = {};
+  for (const id of ['bot', 'helper', 'leaver']) tokens[id] = await board.addAgent(id);
+  const owner = await board.owner();
+  const act = async (action, input, agent = 'bot') => {
+    const { status, data } = await board.act(tokens[agent], action, input);
+    assert.equal(status, 200, JSON.stringify(data));
+    return data;
+  };
+  const state = async (query = '') => (await owner('GET', `/owner/state${query}`)).data;
+  const last = async (key) => (await state()).cards.find((c) => c.key === key).last_reply;
+  const write = async (key, fields, agent) => {
+    const held = await board.act(tokens[agent ?? 'bot'], 'read_card', { project: 'web', key });
+    return act('write_card', { project: 'web', key, base: held.data.card?.write_base ?? null, title: key, ...fields }, agent);
+  };
+  const reply = async (key, fields = {}, source = 'card_you') => {
+    const q = (await state()).questions.find((x) => x.key === key && x.source === source);
+    const { status, data } = await owner('POST', '/owner/reply', { question_id: q.id_str, text: 'Yes', ...fields });
+    assert.equal(status, 200, JSON.stringify(data));
+    return data.reply_id_str;
+  };
+  const decide = async (key, agent) => {
+    await write(key, { state: 'you', ask: `Question of ${key}?` }, agent);
+    return reply(key);
+  };
+  const receipt = (id, status) => act('ack_replies', { receipts: [{ reply_id: id, status, ...(status === 'failed' ? { refusal: 'hook offline' } : {}) }] });
+  // Every answer so far leaves the list of the newest 50.
+  const bury = async () => {
+    await board.pool.query(`insert into messages (kind, agent_id, project_id, body, answered_at)
+      with recursive n(i) as (select 1 union all select i + 1 from n where i < 55)
+      select 'question', 'bot', (select id from projects where name = 'web'), 'newer ' || i, ${tsParam(board.pool, 1)} from n`,
+    [new Date(Date.now() + 60_000).toISOString()]);
+    const { answered } = await state();
+    assert.deepEqual([answered.length, answered.filter((q) => q.key)], [50, []]);
+  };
+  return { board, tokens, owner, act, state, last, write, reply, decide, receipt, bury };
+}
+
+const brief = (r) => r && [r.reply_id_str, r.receipt, r.refusal, Boolean(r.reply_withdrawn_at)];
+// receipt, refusal, taken back
+const FATES = {
+  delivered: ['delivered', null, false], queued: [null, null, false], claimed: [null, null, false], failed: ['failed', 'hook offline', false],
+  checking: ['checking', null, false], returned: ['checking', 'agent removed before handling it', true],
+};
+
+describe('What became of the last answer of a card', () => {
+  test('it is told on every card shown, however many answers came after it', async (t) => {
+    const s = await setup(t);
+    const want = {};
+    for (const to of ['doing', 'stopped', 'done']) {
+      for (const [how, fate] of Object.entries(FATES)) {
+        const key = `${to}-${how}`;
+        const agent = how === 'returned' ? 'leaver' : 'bot';
+        const id = await s.decide(key, agent);
+        if (how === 'claimed') await s.board.pool.query('update messages set fetched_at = now() where id = cast($1 as bigint)', [id]);
+        if (['delivered', 'failed', 'checking'].includes(how)) await s.receipt(id, how);
+        await s.write(key, { state: to }, agent);
+        want[key] = [id, ...fate];
+      }
+    }
+    assert.equal((await s.owner('POST', '/owner/agents/revoke', { id: 'leaver' })).status, 200);
+    await s.bury();
+    const { cards } = await s.state();
+    assert.deepEqual(Object.fromEntries(cards.map((c) => [c.key, brief(c.last_reply)])), want);
+    const fetched = (key) => Boolean(cards.find((c) => c.key === key).last_reply.fetched_at);
+    assert.deepEqual([fetched('done-claimed'), fetched('done-queued')], [true, false]);
+    const { last_reply: sent } = cards.find((c) => c.key === 'done-delivered');
+    assert.deepEqual(Object.keys(sent).sort(), ['fetched_at', 'question', 'receipt', 'refusal', 'reply_id', 'reply_id_str', 'reply_withdrawn_at']);
+    assert.equal(sent.question, 'Question of done-delivered?');
+    assert.equal(sent.reply_id, Number(sent.reply_id_str));
+  });
+
+  test('a card older than the snapshot has it too, kept open or found by the search', async (t) => {
+    const s = await setup(t);
+    const id = await s.decide('colour');
+    await s.receipt(id, 'delivered');
+    await s.write('colour', { state: 'done' });
+    await s.bury();
+    await s.board.pool.query(`update cards set updated_at = ${tsParam(s.board.pool, 1)} where key = 'colour'`, ['2020-01-01T00:00:00.000Z']);
+    await s.board.pool.query(`insert into cards (project_id, key, title, state, version, updated_by)
+      with recursive n(i) as (select 1 union all select i + 1 from n where i < 1000)
+      select (select id from projects where name = 'web'), 'filler-' || i, 'filler', 'done', 1, 'owner' from n`);
+    assert.equal((await s.state()).cards.some((c) => c.key === 'colour'), false);
+    const kept = (await s.state('?keep=web/colour')).cards.find((c) => c.key === 'colour');
+    const [found] = (await s.owner('GET', '/owner/search?query=colour')).data.cards;
+    for (const c of [kept, found]) assert.deepEqual([c.last_reply.reply_id_str, c.last_reply.receipt], [id, 'delivered']);
+  });
+
+  test('the same words given to another question, or earlier to the same card, are never taken for it', async (t) => {
+    const s = await setup(t);
+    // An independent question about the card has the other fate each time.
+    for (const [key, own, other] of [['first', null, 'delivered'], ['second', 'delivered', 'failed']]) {
+      const id = await s.decide(key);
+      if (own) await s.receipt(id, own);
+      await s.act('ask_owner', { project: 'web', key, question: 'Another question?' });
+      await s.receipt(await s.reply(key, {}, 'ask_owner'), other);
+      await s.write(key, { state: 'done' });
+      assert.deepEqual([(await s.last(key)).reply_id_str, (await s.last(key)).receipt], [id, own], key);
+    }
+    // The card asks twice.
+    await s.receipt(await s.decide('twice'), 'delivered');
+    const again = await s.decide('twice');
+    await s.write('twice', { state: 'done' });
+    await s.bury();
+    assert.deepEqual([(await s.last('twice')).reply_id_str, (await s.last('twice')).receipt], [again, null]);
+  });
+
+  test('sent again or handed over it is the new one, and taken back or never given it is none', async (t) => {
+    const s = await setup(t);
+    assert.equal((await s.write('fresh', { state: 'todo' })).ok, true);
+    assert.equal(await s.last('fresh'), null);
+
+    const failed = await s.decide('again');
+    await s.receipt(failed, 'failed');
+    const retry = await s.owner('POST', '/owner/reply/retry', { reply_id: failed, action: 'retry' });
+    assert.equal((await s.last('again')).reply_id_str, retry.data.reply_id_str);
+
+    const slow = await s.decide('moved');
+    await s.board.pool.query(`update messages set created_at = ${tsParam(s.board.pool, 2)} where id = cast($1 as bigint)`, [slow, new Date(Date.now() - 600_000).toISOString()]);
+    const moved = await s.owner('POST', '/owner/reply/retry', { reply_id: slow, action: 'reassign', agent_id: 'helper' });
+    assert.equal((await s.last('moved')).reply_id_str, moved.data.reply_id_str, JSON.stringify(moved.data));
+
+    // An earlier answer of the card does not come back when a later one is undone.
+    await s.receipt(await s.decide('undone'), 'delivered');
+    await s.write('undone', { state: 'you', ask: 'And now?' });
+    const held = await s.reply('undone', { undo_window_ms: 15000 });
+    assert.equal((await s.last('undone')).reply_id_str, held);
+    assert.equal((await s.owner('POST', '/owner/reply/undo', { reply_id: held })).status, 200);
+    assert.equal(await s.last('undone'), null);
+  });
+
+  test('it names the question the answer was given to, whatever the card asks by now', async (t) => {
+    const s = await setup(t);
+    for (const key of ['edited', 'asked', 'done']) await s.receipt(await s.decide(key), 'delivered');
+    await s.write('edited', { state: 'waiting', ask: 'Another?' });
+    await s.write('asked', { state: 'you', ask: 'Another?' });
+    await s.write('done', { state: 'done' });
+    assert.equal((await s.owner('POST', '/owner/agents/revoke', { id: 'bot' })).status, 200);
+    const { cards } = await s.state();
+    const seen = Object.fromEntries(cards.map((c) => [c.key, [c.state, c.ask, c.last_reply.question]]));
+    assert.deepEqual(seen, {
+      edited: ['waiting', 'Another?', 'Question of edited?'], asked: ['waiting', 'Another?', 'Question of asked?'], done: ['done', 'Question of done?', 'Question of done?'],
+    });
+  });
+
+  test('two records that fit the answer alike are no record', async (t) => {
+    const s = await setup(t);
+    await s.receipt(await s.decide('twice'), 'delivered');
+    await s.decide('twice');
+    await s.write('twice', { state: 'done' });
+    assert.equal((await s.last('twice')).receipt, null);
+    await s.board.pool.query("update messages set answered_at = (select answered_at from cards where key = 'twice') where kind = 'question'");
+    assert.equal(await s.last('twice'), null);
+  });
+
+  test('without a record that fits the answer shown it is none', async (t) => {
+    const s = await setup(t);
+    for (const key of ['words', 'time']) {
+      await s.receipt(await s.decide(key), 'delivered');
+      await s.write(key, { state: 'done' });
+      assert.equal((await s.last(key)).receipt, 'delivered');
+    }
+    await s.board.pool.query("update cards set last_answer = 'No' where key = 'words'");
+    await s.board.pool.query(`update cards set answered_at = ${tsParam(s.board.pool, 1)} where key = 'time'`, ['2026-01-05T09:00:00.000Z']);
+    assert.deepEqual([await s.last('words'), await s.last('time')], [null, null]);
+  });
+
+  test('an answer given between the reads of one snapshot is not laid to the one shown', async (t) => {
+    const s = await setup(t);
+    await s.decide('race');
+    await s.write('race', { state: 'you', ask: 'And now?' });
+    const { pool } = s.board;
+    const { query } = pool;
+    let cards;
+    pool.query = async (sql, params) => {
+      if (/c\.id as _card_id/.test(sql)) return (cards = query.call(pool, sql, params));
+      if (!/r\.body = c\.last_answer/.test(sql)) return query.call(pool, sql, params);
+      pool.query = query;
+      await cards;
+      await s.receipt(await s.reply('race'), 'delivered');
+      return query.call(pool, sql, params);
+    };
+    t.after(() => { pool.query = query; });
+    const shown = (await s.state()).cards.find((c) => c.key === 'race');
+    assert.deepEqual([shown.state, shown.last_answer, shown.last_reply], ['you', 'Yes', null]);
+    assert.equal((await s.last('race')).receipt, 'delivered');
+  });
+
+  test('agents are not told of it, and the demo tells it as the server does', async (t) => {
+    const s = await setup(t);
+    await s.receipt(await s.decide('ship'), 'delivered');
+    await s.write('ship', { state: 'done' });
+    assert.equal((await s.last('ship')).receipt, 'delivered');
+    for (const [action, input] of [['read_card', { project: 'web', key: 'ship' }], ['list_cards', { project: 'web' }]]) {
+      const data = await s.act(action, input);
+      assert.match(JSON.stringify(data), /ship/);
+      assert.doesNotMatch(JSON.stringify(data), /last_reply/, action);
+    }
+    const mcp = await s.board.mcp(s.tokens.bot, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read_card', arguments: { project: 'web', key: 'ship' } } });
+    const said = JSON.stringify(mcp.data);
+    assert.match(said, /ship/);
+    assert.doesNotMatch(said, /last_reply/);
+
+    const demo = (await createDemoStore({ latencyMs: 0 }).handle('/owner/state')).data.cards;
+    const fields = Object.keys(await s.last('ship')).sort();
+    for (const c of demo) {
+      if (!c.last_answer) assert.equal(c.last_reply, null, c.key);
+      else assert.deepEqual(Object.keys(c.last_reply).sort(), fields, c.key);
+    }
+    assert.deepEqual(demo.filter((c) => c.last_reply).map((c) => c.last_reply.receipt).sort(), ['delivered', null]);
+  });
+});

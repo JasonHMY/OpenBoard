@@ -212,15 +212,16 @@ test('390px touch menu, live selections, keyed rows and rich card state under st
   assert.equal(await evalJs(`first('#top-more-menu').hidden`), true);
   await evalJs(`click('#top-more'); click('#lang-top')`);
   assert.equal(await evalJs(`first('.v-metrics').ariaLabel`), STRINGS.zh.metricsLabel);
-  await evalJs(`click('#top-more'); click('#lang-top'); click('[data-wb-tab-idx="1"]');
-    click('.v-disc summary'); click('.v-opt.is-rec button')`);
-  await ready('first(".v-disc").open');
+  await evalJs(`click('#top-more'); click('#lang-top'); click('.card-more > summary');
+    click('[data-wb-tab-idx="1"]'); click('.v-opt.is-rec button')`);
+  await ready('first(".card-more").open');
+  assert.deepEqual(await evalJs(`['.v-tabs [role="tabpanel"]:not([hidden])', '.dt-sub + *'].map((s) => first(s).checkVisibility() && first(s).innerText)`), ['Two', 'Extra context']);
   assert.equal(await evalJs(`first('.decision-box textarea').value`), 'Alpha');
   assert.equal(await evalJs('window.replyAttempts || 0'), 0);
   await evalJs(`window.revision = 1; window.poll()`);
   await ready('first("#main").textContent.includes("Revision 1")');
   assert.deepEqual(await evalJs(`[first('[data-wb-tab-idx="1"]').ariaSelected,
-    first('.v-disc').open, first('#update-banner').hidden,
+    first('.card-more').open, first('#update-banner').hidden,
     first('.decision-box textarea').value]`), ['true', true, false, 'Alpha']);
   await evalJs(`document.dispatchEvent(new Event('visibilitychange'))`);
   for (const [index, selector, label] of [[1, '.ask-text', 'Question'], [2, 'tbody tr', 'Agent'], [3, 'tbody tr', 'Activity']]) {

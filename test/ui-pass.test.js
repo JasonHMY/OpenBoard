@@ -165,7 +165,9 @@ describe('A pass over the page', { skip }, () => {
         assert.deepEqual([seen.over, seen.overDone, seen.inside], [false, false, true], JSON.stringify(seen));
         assert.ok(seen.width - seen.right < 60, `lines below Copy reach the edge: ${JSON.stringify(seen)}`);
       }
-      assert.deepEqual(await evalJs(`(() => { const s = el('.v-disc summary'); return [getComputedStyle(s).display, getComputedStyle(s).listStyleType, getComputedStyle(s, '::before').width]; })()`), ['flex', 'none', '6px']);
+      assert.deepEqual(await evalJs(`(() => { const s = el('.card-more > summary'); return [getComputedStyle(s).display, getComputedStyle(s).listStyleType, getComputedStyle(s, '::before').width]; })()`), ['flex', 'none', '6px']);
+      await evalJs(`el('.card-more > summary').click()`);
+      assert.match(await evalJs(`el('.card-more').innerText`), /What was checked\s*Sign in/);
       assert.ok(await evalJs('document.documentElement.scrollWidth <= innerWidth'));
       await clean();
     });

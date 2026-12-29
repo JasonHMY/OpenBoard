@@ -150,32 +150,40 @@ test('long cards open on their newest entry, replies are confirmed plainly, and 
   const open = (key) => evalJs(`el('[data-card="alpha/${key}"]:not(.open) > .card-top')?.click()`);
   const card = (key, inner) => `el('[data-card="alpha/${key}"] ${inner}')`;
 
-  // Long history: the newest entry shows, the rest is one fold that stays as the owner left it.
+  // Long history: the newest entry shows, the rest is in Details, which stays as the owner left it.
   await open('story');
-  await ready(card('story', 'details.card-history'));
+  await ready(card('story', 'details.card-more'));
   const shown = await evalJs(`(() => {
     const body = ${card('story', '.card-body-wrap')};
-    const fold = body.querySelector('details.card-history');
-    const latest = fold.previousElementSibling.textContent;
+    const fold = body.querySelector('details.card-more');
+    const latest = body.innerText;
     return { latest, open: fold.open, label: fold.querySelector('summary').textContent, older: fold.textContent };
   })()`);
   assert.match(shown.latest, /Fixed it and verified/);
   assert.doesNotMatch(shown.latest, /Reproduced/);
   assert.equal(shown.open, false);
-  assert.equal(shown.label, 'Full history (4)');
-  assert.match(shown.older, /Goal:[\s\S]*Reproduced[\s\S]*Found the cause/);
-  await evalJs(`${card('story', 'details.card-history > summary')}.click()`);
-  await ready(`${card('story', 'details.card-history')}.open`);
+  assert.equal(shown.label, 'Details');
+  assert.match(shown.older, /Earlier progress[\s\S]*Goal:[\s\S]*Reproduced[\s\S]*Found the cause/);
+  await evalJs(`${card('story', 'details.card-more > summary')}.click()`);
+  await ready(`${card('story', 'details.card-more')}.open`);
+  assert.match(await evalJs(`${card('story', 'details.card-more')}.innerText`), /Goal:[\s\S]*Reproduced[\s\S]*Found the cause/);
   await board.act(token, 'write_card', {
     project: 'alpha', key: 'brief', base: (await board.act(token, 'read_card', { project: 'alpha', key: 'brief' })).data.card.write_base, title: 'Card brief 2',
   });
   await evalJs('document.activeElement?.blur(); poll()');
   await ready("el('[data-card=\"alpha/brief\"]').textContent.includes('Card brief 2')");
-  assert.equal(await evalJs(`${card('story', 'details.card-history')}.open`), true);
-  for (const key of ['brief', 'table', 'choice']) {
+  assert.equal(await evalJs(`${card('story', 'details.card-more')}.open`), true);
+  // A short card has nothing to unfold. One with a table shows it at once, and one that waits on the owner its question,
+  // its buttons and the newest entry; one press shows all the rest.
+  const all = [/Goal: keep the login flow stable/, /Reproduced the redirect loop/, /Found the cause/, /Fixed it and verified on staging/];
+  for (const [key, first, whole] of [['brief', [/Started/, /Done/], []], ['table', [/Firefox\s+ok/], all], ['choice', [/Ship it today\?/, /Ship it\n/, /Wait/, all[3]], all]]) {
     await open(key);
     await ready(card(key, '.card-body-wrap > *'));
-    assert.equal(await evalJs(`Boolean(${card(key, 'details.card-history')})`), false, key);
+    const words = () => evalJs(`${card(key, '.card-body-wrap')}.innerText`);
+    for (const said of first) assert.match(await words(), said, key);
+    assert.equal(await evalJs(`Boolean(${card(key, 'details.card-more')})`), whole.length > 0, key);
+    if (whole.length) await evalJs(`${card(key, 'details.card-more > summary')}.click()`);
+    for (const said of [...first, ...whole]) assert.match(await words(), said, `${key}, unfolded`);
   }
 
   // A picked option says only that it was picked; nothing about queues.

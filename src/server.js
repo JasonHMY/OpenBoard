@@ -68,6 +68,15 @@ const cardReplySql = (only = '') => `select q.card_id, q.id as question_id, q.ag
     and q.withdrawn_at is null ${only}
   order by r.id desc`;
 
+// What became of the last answer of the cards `shown` picks, however far it has left the answered list. A reply writes its
+// time and words to the question and to the card in one transaction, so both name the question it was given to.
+const lastReplySql = (shown) => `select q.card_id, q.answered_at, r.id as reply_id, r.receipt, r.refusal, r.fetched_at,
+  r.withdrawn_at as reply_withdrawn_at, q.body as question
+  from cards c
+  join messages q on q.card_id = c.id and q.answered_at = c.answered_at
+  join messages r on r.question_id = q.id and r.body = c.last_answer and r.cancelled_at is null and r.superseded_by is null
+  where q.kind = 'question' and q.source = 'card_you' and ${shown}`;
+
 // A first card keeps only the words of its last answer, and closing it clears its question. Its own questions still tell
 // both, however far they have left the answered list. One read covers every first card; `only` narrows the cards.
 const firstCardSql = (only = '') => `select q.card_id, q.source, q.agent_id, p.name as project, q.card_key as key,
@@ -91,9 +100,9 @@ const OPEN_QUESTIONS_SQL = `select q.id, q.source, q.card_id, q.agent_id, a.labe
   where q.kind = 'question' and q.answered_at is null and q.withdrawn_at is null order by q.id`;
 
 // Adds what a card shows beyond its own row: a holder gone quiet, what became of the owner's reply, a reply nobody
-// fetched in time, and on a first card the question it was made with and the one answered last.
+// fetched in time, the delivery of the last answer, and on a first card the question it was made with and the one answered last.
 // Each row is STATE_CARD_COLS plus _card_id.
-function withCardStatus(rows, agents, replies, firstCards, reminderSeconds) {
+function withCardStatus(rows, agents, replies, lastReplies, firstCards, reminderSeconds) {
   const questions = new Map();
   for (const { card_id: cardId, answered_at: at, ...q } of firstCards) {
     const seen = questions.get(String(cardId)) ?? { first_asked: q };
@@ -107,6 +116,9 @@ function withCardStatus(rows, agents, replies, firstCards, reminderSeconds) {
     const cid = String(r.card_id);
     if (!latestCardReply.has(cid)) latestCardReply.set(cid, r);
   }
+  const lastReplyOf = new Map();
+  // Two that fit alike do not tell which it was.
+  for (const r of lastReplies) lastReplyOf.set(String(r.card_id), lastReplyOf.has(String(r.card_id)) ? null : r);
   return rows.map(({ _card_id: cardId, ...c }) => {
     const ag = c.holder ? agentById.get(c.holder) : null;
     const lastSeenMs = ag?.last_seen_at ? new Date(ag.last_seen_at).getTime() : NaN;
@@ -166,8 +178,12 @@ function withCardStatus(rows, agents, replies, firstCards, reminderSeconds) {
         };
       }
     }
+    // Bound to the answer actually shown, even if the parallel reads straddled another one.
+    const { card_id: _card, answered_at: at, ...sent } = lastReplyOf.get(String(cardId)) ?? {};
+    const lastReply = at && c.answered_at && new Date(at).getTime() === new Date(c.answered_at).getTime()
+      ? { ...sent, reply_id: formatWireId(sent.reply_id), reply_id_str: formatWireIdStr(sent.reply_id) } : null;
     const { at: _at, ...first } = questions.get(String(cardId)) ?? {};
-    return { ...c, ...first, agent_stale: agentStale, reply_issue: replyIssue, pending_undo: pendingUndo, unclaimed_reply: unclaimedReply };
+    return { ...c, ...first, agent_stale: agentStale, reply_issue: replyIssue, pending_undo: pendingUndo, unclaimed_reply: unclaimedReply, last_reply: lastReply };
   });
 }
 
@@ -742,8 +758,9 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     const keep = (url?.searchParams?.getAll('keep') ?? []).slice(0, KEEP_CARDS)
       .filter((name) => /^[\w.-]{1,63}\/[\w.-]{1,80}$/.test(name))
       .map((name) => name.split('/'));
+    const keptCards = keep.map((_, i) => `(p.name = $${2 * i + 1} and c.key = $${2 * i + 2})`).join(' or ');
 
-    const [projects, cards, questions, answered, cardYouReplies, openTasksRes, openTasksCount, recentTasksRes, agents, boardInstanceId, accessChanges, kept, todos, firstCards] = await Promise.all([
+    const [projects, cards, questions, answered, cardYouReplies, openTasksRes, openTasksCount, recentTasksRes, agents, boardInstanceId, accessChanges, kept, todos, firstCards, lastReplies] = await Promise.all([
       pool.query('select name, display_name, sort_order, in_others, hidden, icon, created_at from projects order by sort_order, name'),
       pool.query(`select c.id as _card_id, ${STATE_CARD_COLS}
                   from cards c join projects p on p.id = c.project_id
@@ -781,16 +798,18 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       keep.length
         ? pool.query(`select c.id as _card_id, ${STATE_CARD_COLS}
                       from cards c join projects p on p.id = c.project_id
-                      where ${keep.map((_, i) => `(p.name = $${2 * i + 1} and c.key = $${2 * i + 2})`).join(' or ')}`, keep.flat())
+                      where ${keptCards}`, keep.flat())
         : { rows: [] },
       todoSnapshot(pool),
       pool.query(firstCardSql()),
+      pool.query(lastReplySql(`(c.id in (select id from cards order by updated_at desc, id desc limit ${STATE_CARDS})
+        ${keep.length ? `or c.id in (select c.id from cards c join projects p on p.id = c.project_id where ${keptCards})` : ''})`), keep.flat()),
     ]);
     const newest = new Set(cards.rows.map((c) => String(c._card_id)));
     const older = kept.rows.filter((c) => !newest.has(String(c._card_id)));
     // Bind answers to the title actually shown, even if the parallel reads straddled an edit.
     const versions = new Map([...cards.rows, ...older].map(c => [String(c._card_id), c.version]));
-    const mappedCards = withCardStatus([...cards.rows, ...older], agents, cardYouReplies.rows, firstCards.rows, reminderSeconds());
+    const mappedCards = withCardStatus([...cards.rows, ...older], agents, cardYouReplies.rows, lastReplies.rows, firstCards.rows, reminderSeconds());
     const hasMoreOpenTasks = openTasksRes.rows.length > tasksLimit;
     const openTaskRows = hasMoreOpenTasks ? openTasksRes.rows.slice(0, tasksLimit) : openTasksRes.rows;
     const mapTask = (t) => ({
@@ -857,15 +876,16 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       .map((r) => String(r.id));
     if (!ids.length) return { cards: [] };
     const picked = `c.id in (${ids.map((_, i) => `cast($${i + 1} as bigint)`).join(', ')})`;
-    const [cards, replies, agents, firstCards] = await Promise.all([
+    const [cards, replies, agents, firstCards, lastReplies] = await Promise.all([
       pool.query(`select c.id as _card_id, ${STATE_CARD_COLS}
         from cards c join projects p on p.id = c.project_id
         where ${picked} order by c.updated_at desc, c.id desc`, ids),
       pool.query(cardReplySql(`and ${picked}`), ids),
       listAgents(pool),
       pool.query(firstCardSql(`and ${picked}`), ids),
+      pool.query(lastReplySql(picked), ids),
     ]);
-    return { cards: withCardStatus(cards.rows, agents, replies.rows, firstCards.rows, reminderSeconds()) };
+    return { cards: withCardStatus(cards.rows, agents, replies.rows, lastReplies.rows, firstCards.rows, reminderSeconds()) };
   }
 
   async function lockMessagesAsc(c, ids) {

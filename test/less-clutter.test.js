@@ -118,15 +118,37 @@ test('a comparison lists only the rows that changed, and says so when none did',
 });
 
 describe('Less on the page', () => {
-  test('blocks in a card have no ground of their own, but for a before and an after', { skip }, async (t) => {
-    const { evalJs, open, clean } = await decisions(t);
+  test('blocks in a card have no ground of their own, and a before and an after tell apart without one', { skip }, async (t) => {
+    const { evalJs, until, open, clean } = await decisions(t);
     await open('blocks');
-    const framed = `['.v-metric', '.v-prog', '.v-tabs', '.v-disc', '.v-diff', '.ds-iui-diff__row'].filter((sel) => {
+    await evalJs(`card('blocks').querySelector('.card-more > summary').click()`);
+    await until('still()');
+    const framed = `['.v-metric', '.v-prog', '.v-tabs', '.card-more', '.dt-sub', '.v-diff', '.ds-iui-diff__row'].filter((sel) => {
       const s = getComputedStyle(card('blocks').querySelector(sel));
       return s.backgroundColor !== 'rgba(0, 0, 0, 0)' || s.paddingLeft !== '0px';
     })`;
     assert.deepEqual(await evalJs(framed), []);
-    assert.notEqual(await evalJs(`getComputedStyle(card('blocks').querySelector('.ds-iui-diff__cell--after')).backgroundColor`), 'rgba(0, 0, 0, 0)');
+    // Neither side of the comparison, nor anything it stands in, nor the text in Details.
+    const grounds = await evalJs(`(() => {
+      const out = [], see = (node) => { const s = getComputedStyle(node); out.push([node.className || node.tagName, s.backgroundColor, s.backgroundImage]); };
+      for (const cell of card('blocks').querySelectorAll('.ds-iui-diff__cell')) for (let n = cell; !n.matches('.rich'); n = n.parentElement) see(n);
+      card('blocks').querySelectorAll('.card-more .dt, .card-more .rich, .card-more .rich > :is(div, p, ul, h5), .card-more .rich li').forEach(see);
+      return { sides: card('blocks').querySelectorAll('.ds-iui-diff__cell--before, .ds-iui-diff__cell--after').length, inDetails: Boolean(card('blocks').querySelector('.card-more .rich')),
+        filled: out.filter(([, colour, image]) => colour !== 'rgba(0, 0, 0, 0)' || image !== 'none') };
+    })()`);
+    assert.deepEqual(grounds, { sides: 2, inDetails: true, filled: [] });
+    // Each side has its name in sight over it, and the new value stands out by its colour and weight.
+    const sides = await evalJs(`['before', 'after'].map((side) => {
+      const cell = card('blocks').querySelector('.ds-iui-diff__cell--' + side), name = cell.querySelector('.ds-iui-diff__cell-tag');
+      const at = name.getBoundingClientRect(), s = getComputedStyle(cell);
+      return { says: cell.innerText, named: at.width > 20 && at.height > 10 && document.elementFromPoint(at.x + 4, at.y + at.height / 2) === name, color: s.color, weight: Number(s.fontWeight) };
+    })`);
+    assert.deepEqual(sides.map((x) => x.named), [true, true]);
+    assert.match(sides[0].says, /Before\s*RSA-256/);
+    assert.match(sides[1].says, /After\s*Ed25519/);
+    assert.notEqual(sides[0].color, sides[1].color);
+    assert.ok(sides[1].weight > sides[0].weight);
+    assert.match(await evalJs(`card('blocks').querySelector('.card-more').innerText`), /Checklist\s*Checked twice/);
     await clean();
   });
 
@@ -134,19 +156,61 @@ describe('Less on the page', () => {
     const { evalJs, until, open, clean } = await decisions(t);
     await open('blocks');
     assert.equal(await evalJs(`card('blocks').querySelectorAll('.suggest-line').length`), 0);
-    assert.deepEqual(await evalJs(`buttons('blocks').map((x) => [x.textContent, x.classList.contains('opt-suggested')])`), [['Switch', false], ['Hold (suggested)', true]]);
-    assert.ok(await evalJs(`buttons('blocks')[1].querySelector('.sr-only').offsetWidth`) <= 1);
-    await evalJs(`buttons('blocks')[1].click()`);
+    assert.deepEqual(await evalJs(`buttons('blocks').map((x) => [x.textContent, x.classList.contains('opt-suggested')])`), [['Hold (suggested)', true], ['Switch', false]]);
+    assert.ok(await evalJs(`buttons('blocks')[0].querySelector('.sr-only').offsetWidth`) <= 1);
+    await evalJs(`buttons('blocks')[0].click()`);
     await until(`!card('blocks')?.classList.contains('is-you')`);
     assert.deepEqual(await evalJs(`posted.map((x) => x.option)`), ['Hold']);
     await clean();
   });
 
-  test('a suggestion in words of its own keeps its line, and then no option is solid', { skip }, async (t) => {
-    const { evalJs, open } = await decisions(t);
+  test('a suggestion in words of its own keeps its line whole, and then no option is marked or moved', { skip }, async (t) => {
+    const { card, evalJs, until, open, clean } = await decisions(t);
+    const told = {
+      reason: ['Monday, when somebody is on call', ['Friday', 'Monday']],
+      either: ['Either, as long as somebody is on call', ['Friday', 'Monday']],
+      negated: ['Not Monday, nobody is on call', ['Friday', 'Monday']],
+      asked: ['Monday? No, Friday', ['Friday', 'Monday']],
+      turned: ['Monday, no. Friday is better.', ['Friday', 'Monday']],
+      target: ['Ship: staging', ['Wait', 'Ship: production']],
+      sort: ['Ship (staging)', ['Wait', 'Ship (production)']],
+      part: ['Ship', ['Wait', 'Ship: production']],
+      signed: ['-5', ['10', '5']],
+      labelled: ['Ship: staging', ['Wait', 'Ship: production (recommended)']],
+      opposite: ['Yes, wait until Monday', ['No, hold', 'Yes, ship']],
+      undone: ['Ship: do not ship yet', ['Hold', 'Ship: staging']],
+      paused: ['Ship: wait', ['Hold', 'Ship: staging']],
+      limited: ['Deploy only after review', ['Hold', 'Deploy']],
+      half: ['Enable', ['Disable cache', 'Enable cache']],
+      // These two do name an option. What follows it could as well take it back, so they are not marked either.
+      because: ['Ship: staging, because it is safer', ['Ship: production', 'Ship: staging']],
+      wide: ['Ship: staging\uff0c\u56e0\u4e3a\u5b89\u5168', ['Ship: production', 'Ship: staging']],
+    };
+    for (const [key, [suggest, options]] of Object.entries(told)) if (key !== 'reason') await card(key, { ask: 'Which one?', suggest, options });
+    await evalJs('poll()');
+    for (const [key, [suggest, options]] of Object.entries(told)) {
+      await until(`card('${key}')`);
+      await open(key);
+      const [line, names, marked] = await evalJs(`[card('${key}').querySelector('.suggest-line').innerText, buttons('${key}').map((x) => x.textContent),
+        card('${key}').querySelectorAll('.opt-suggested').length]`);
+      assert.ok(line.endsWith(suggest), `${key}: ${line}`);
+      assert.deepEqual([names, marked], [options, 0], key);
+    }
+    // The option itself is marked, whatever space, quotes or full stop stand round it.
+    const same = { plain: 'Ship: staging', spaced: '  Ship: staging ', stopped: 'Ship: staging.', closed: 'Ship: staging\u3002', quoted: '"Ship: staging"' };
+    for (const [key, suggest] of Object.entries(same)) await card(key, { ask: 'Which one?', suggest, options: ['Ship: production', 'Ship: staging'] });
+    await evalJs('poll()');
+    for (const key of Object.keys(same)) {
+      await until(`card('${key}')`);
+      await open(key);
+      assert.deepEqual(await evalJs(`[buttons('${key}').map((x) => x.textContent), Boolean(card('${key}').querySelector('.suggest-line'))]`),
+        [['Ship: staging (suggested)', 'Ship: production'], false], key);
+    }
     await open('reason');
-    assert.match(await evalJs(`card('reason').querySelector('.suggest-line').textContent`), /Monday, when somebody is on call/);
-    assert.equal(await evalJs(`card('reason').querySelectorAll('.opt-suggested').length`), 0);
+    await evalJs(`buttons('reason')[1].click()`);
+    await until('posted.length');
+    assert.deepEqual(await evalJs(`posted.map((x) => x.option)`), ['Monday']);
+    await clean();
   });
 
   test('choices compared in the text have one button each, which leaves out only what is said there in the same words', { skip }, async (t) => {
@@ -287,8 +351,8 @@ describe('Less on the page', () => {
       assert.equal(await evalJs('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0);
       await evalJs(`all('#vlist .nav-row, #mobile-views .mview').filter((x) => x.checkVisibility()).find((x) => x.textContent.startsWith('Inbox')).click()`);
       await until(`el('.panel [data-question]')`);
-      const [suggested, now] = await evalJs(`[all('.panel .opt-suggested').length, solid()]`);
-      assert.equal(suggested, 2);
+      const [suggested, now] = await evalJs(`[all('.panel .opt-suggested').map((x) => x.textContent).sort(), solid()]`);
+      assert.deepEqual(suggested, ['Hold (suggested)', 'Release candidate: Watch it for a day (suggested)']);
       assert.ok(now.length <= 1, `the Questions page has ${now}`);
       await clean();
     });
@@ -339,7 +403,13 @@ for (const [width, height] of [[1280, 900], [390, 844]]) {
   test(`at ${width}px the current step is named once, the last answer is plain text and two choices fill the row`, { skip }, async (t) => {
     const { evalJs, until, clean } = await tidy(t, { width, height, mobile: width < 960 });
     await until(`!document.getAnimations().some((a) => a.playState === 'running' && a.effect.getComputedTiming().iterations !== Infinity)`);
-    assert.equal(await evalJs(`el('[data-card="web/steps"] .card-body-wrap').textContent.split('Fix the parser').length - 1`), 1);
+    // In sight once, on the line of progress and in the list of steps it opens.
+    const named = () => evalJs(`el('[data-card="web/steps"] .card-body-wrap').innerText.split('Fix the parser').length - 1`);
+    assert.equal(await named(), 1);
+    await evalJs(`el('[data-card="web/steps"] .steps-box > summary').click()`);
+    await until(`el('[data-card="web/steps"] .steps-list').checkVisibility()`);
+    assert.equal(await named(), 1);
+    assert.match(await evalJs(`el('[data-card="web/steps"] .steps-list').innerText`), /Read the logs/);
     assert.deepEqual(await evalJs(`(() => { const s = getComputedStyle(el('[data-card="web/answered"] .last-ans')); return [s.borderLeftWidth, s.paddingLeft]; })()`), ['0px', '0px']);
     const { row, options } = await evalJs(`(() => { const box = (x) => x.getBoundingClientRect().toJSON(); const v = el('[data-card="web/pair"] .v-opts');
       return { row: box(v), options: [...v.querySelectorAll('.v-opt')].map(box) }; })()`);

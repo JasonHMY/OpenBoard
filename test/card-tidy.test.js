@@ -1,0 +1,744 @@
+// One layout for every open card: only an unanswered decision stands on a warm ground, the suggested option comes first,
+// and whatever is folded away stays within reach, on a phone too. The assertions are about what the owner sees and can
+// press, not about where the page puts it.
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { tsParam } from '../src/db.js';
+import { findChrome, openBoardPage } from './chrome.js';
+import { startBoard } from './helpers.js';
+
+const skip = findChrome() ? false : 'Chrome not found';
+const PHONE = { width: 390, height: 844, mobile: true };
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const probes = `
+  window.card = (key) => el('[data-card="web/' + key + '"]');
+  window.still = () => !document.getAnimations().some((a) => a.playState === 'running' && a.effect.getComputedTiming().iterations !== Infinity);
+  window.shown = (node) => Boolean(node) && !node.closest('[inert]') && node.getBoundingClientRect().height > 0
+    && node.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+  // Whether words of a card are on screen as it stands.
+  window.says = (key, words) => {
+    const walk = document.createTreeWalker(card(key), NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) if (n.textContent.includes(words) && shown(n.parentElement)) return true;
+    return false;
+  };
+  // The next fold or menu of a card that has not been pressed yet. Dialogs are not folds.
+  window.tried = new WeakSet();
+  window.openNext = (key) => {
+    const next = [...card(key).querySelectorAll('details:not([open]) > summary, [aria-expanded="false"]:not([aria-haspopup="dialog"])')]
+      .find((x) => !tried.has(x) && shown(x));
+    if (!next) return false;
+    tried.add(next);
+    next.click();
+    return true;
+  };
+  // The colour behind a card's words: its own ground over whatever it stands on.
+  window.ground = (key) => {
+    const layers = [];
+    for (let n = key === 'question' ? el('[data-question]') : card(key); n; n = n.parentElement) layers.unshift(getComputedStyle(n).backgroundColor);
+    const paint = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d');
+    for (const colour of ['#fff', ...layers]) { paint.fillStyle = colour; paint.fillRect(0, 0, 1, 1); }
+    return [...paint.getImageData(0, 0, 1, 1).data].slice(0, 3);
+  };`;
+
+async function setup(t) {
+  const b = await startBoard({ BOARD_TZ: 'UTC' });
+  t.after(() => b.close());
+  await b.project('web');
+  const token = await b.addAgent('bot', { label: 'Build Bot' });
+  const act = async (action, input) => {
+    const { status, data } = await b.act(token, action, input);
+    assert.equal(status, 200, JSON.stringify(data));
+    return data;
+  };
+  const write = (key, fields) => act('write_card', { project: 'web', key, base: null, title: `Card ${key}`, ...fields });
+  const owner = await b.owner();
+  const state = async () => (await owner('GET', '/owner/state')).data;
+  const stored = async (key) => (await state()).cards.find((c) => c.key === key);
+  const answer = async (key, reply) => {
+    const q = (await state()).questions.find((x) => x.key === key);
+    assert.equal((await owner('POST', '/owner/reply', { question_id: q.id_str, ...reply })).status, 200);
+  };
+  const view = async (size) => {
+    const page = await openBoardPage(t, b, { ...size, before: probes + (size?.before ?? '') });
+    const settled = () => page.until('still()');
+    const open = async (key) => {
+      await page.until(`card('${key}')`);
+      if (!(await page.evalJs(`card('${key}').classList.contains('open')`))) await page.evalJs(`card('${key}').querySelector('.card-top').click()`);
+      // It can be used a frame or two after its last move ends. When frames come late, that shows.
+      await page.until(`card('${key}').classList.contains('open') && still() && !card('${key}').querySelector('.card-body-outer').inert`);
+    };
+    // Opens folds and menus one at a time until the expression holds.
+    const reach = async (key, expr) => {
+      await page.evalJs('tried = new WeakSet()');
+      for (;;) {
+        if (await page.evalJs(`Boolean(${expr})`)) return true;
+        if (!(await page.evalJs(`openNext('${key}')`))) return false;
+        await settled();
+      }
+    };
+    await settled();
+    return { ...page, settled, open, reach };
+  };
+  return { b, act, write, answer, stored, state, view };
+}
+
+const decision = (more = {}) => ({ state: 'you', ask: 'Which way?', suggest: 'Hold', options: ['Switch', 'Wait', 'Hold'], ...more });
+
+describe('One layout for every card', () => {
+  for (const scheme of ['light', 'dark']) {
+    test(`only a decision still unanswered stands on a warm ground (${scheme})`, { skip }, async (t) => {
+      const s = await setup(t);
+      await s.write('pick', decision());
+      await s.write('answered', decision());
+      await s.answer('answered', { option: 'Wait' });
+      await s.write('busy', { state: 'doing' });
+      await s.write('stuck', { state: 'stopped' });
+      await s.write('review', { state: 'done', look: true });
+      await s.act('ask_owner', { project: 'web', question: 'Keep the old logs?', options: ['Keep', 'Delete'] });
+      const page = await s.view();
+      await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+      await page.until(`card('pick') && card('answered') && card('review') && el('[data-question]') && still()`);
+      const grounds = () => page.evalJs(`Object.fromEntries(['pick', 'question', 'answered', 'busy', 'stuck', 'review'].map((k) => [k, ground(k)]))`);
+      const at = await grounds();
+      const warm = ([red, green, blue]) => red > green && green > blue;
+      for (const key of ['pick', 'question']) assert.ok(warm(at[key]), `${key} is warm: ${at[key]}`);
+      for (const key of ['answered', 'stuck', 'review']) assert.deepEqual(at[key], at.busy, `${key} has the plain ground`);
+      assert.notDeepEqual(at.pick, at.busy);
+
+      // Answered on the page, the card gives up its warm ground at once.
+      await page.open('pick');
+      await page.evalJs(`card('pick').querySelector('.opt-btn').click()`);
+      await page.until(`card('pick') && !card('pick').closest('[data-section="you"]') && still()`);
+      assert.deepEqual((await grounds()).pick, at.busy);
+      await page.clean();
+    });
+  }
+
+  test('the suggested option comes first on screen and every button still sends its own words', { skip }, async (t) => {
+    const s = await setup(t);
+    await s.write('pick', decision());
+    const page = await s.view();
+    await page.open('pick');
+    const inOrder = await page.evalJs(`(() => {
+      const buttons = [...card('pick').querySelectorAll('.opt-btn')];
+      const name = (x) => ['Switch', 'Wait', 'Hold'].find((o) => x.textContent.startsWith(o));
+      const at = (x) => x.getBoundingClientRect();
+      return { dom: buttons.map(name), seen: [...buttons].sort((a, b) => at(a).top - at(b).top || at(a).left - at(b).left).map(name),
+        marked: buttons.filter((x) => x.classList.contains('opt-suggested')).map(name) };
+    })()`);
+    assert.deepEqual(inOrder, { dom: ['Hold', 'Switch', 'Wait'], seen: ['Hold', 'Switch', 'Wait'], marked: ['Hold'] });
+    await page.evalJs(`[...card('pick').querySelectorAll('.opt-btn')].find((x) => x.textContent.startsWith('Switch')).click()`);
+    await page.until(`!card('pick')?.closest('[data-section="you"]')`);
+    assert.equal((await s.stored('pick')).last_answer, 'Switch');
+    await page.clean();
+  });
+
+  test('a single key never answers, whether the suggestion is word for word or only close', { skip }, async (t) => {
+    const s = await setup(t);
+    await s.write('exact', decision());
+    await s.write('close', decision({ suggest: 'Hold, until somebody is on call' }));
+    const page = await s.view();
+    for (const key of ['exact', 'close']) {
+      await page.open(key);
+      for (const focus of ['document.activeElement.blur()', `card('${key}').querySelector('.card-top').focus()`]) {
+        await page.evalJs(focus);
+        for (const [name, code, vk] of [['y', 'KeyY', 89], ['Y', 'KeyY', 89], ['1', 'Digit1', 49], ['2', 'Digit2', 50], ['3', 'Digit3', 51]]) {
+          await page.press(name, code, vk);
+        }
+      }
+    }
+    await pause(300);
+    assert.deepEqual((await s.state()).cards.map((c) => c.state), ['you', 'you']);
+    await page.clean();
+  });
+
+  test('a short result and its next step are in sight, and a long card loses none of its words or actions', { skip }, async (t) => {
+    const s = await setup(t);
+    await s.write('short', { state: 'done', look: true, body: 'Result: both formats import.\nNext step: run the nightly job once.' });
+    const note = 'the sample file was read again and every row matched the expected totals.';
+    await s.write('long', { state: 'doing', body: [
+      'Result: the first pass is in.',
+      '', `09:00 First round: ${note}`,
+      '', `10:00 Second round: ${note}`,
+      '', `11:00 Third round: ${note}`, '- Checked the header row', '- Checked the empty file', 'Next step: compare the totals.',
+    ].join('\n'), steps: [{ name: 'Read the file', status: 'done' }, { name: 'Compare totals', status: 'doing' }] });
+    const page = await s.view();
+    await page.open('short');
+    for (const words of ['both formats import', 'run the nightly job once']) assert.ok(await page.evalJs(`says('short', '${words}')`), words);
+    assert.ok(await page.evalJs(`shown(card('short').querySelector('.seen-btn'))`), 'Mark seen needs no unfolding');
+
+    await page.open('long');
+    for (const words of ['the first pass is in', 'First round', 'Second round', 'Third round', 'Checked the empty file', 'compare the totals', 'Compare totals']) {
+      assert.ok(await page.reach('long', `says('long', '${words}')`), `${words} can be reached`);
+    }
+    for (const action of ['close', 'link', 'snooze']) {
+      assert.ok(await page.reach('long', `shown(card('long').querySelector('[data-action="${action}"]'))`), `${action} can be reached`);
+    }
+    await page.evalJs(`card('long').querySelector('[data-action="snooze"]').click()`);
+    for (let i = 0; i < 100 && !(await s.stored('long')).due_at; i += 1) await pause(40);
+    assert.ok((await s.stored('long')).due_at, 'and works from where it is');
+    await page.clean();
+  });
+
+  test('a finished card shows an answer its agent has not fetched without unfolding anything', { skip }, async (t) => {
+    const s = await setup(t);
+    await s.write('ship', decision());
+    await s.answer('ship', { text: 'Wait for the Monday window' });
+    const { card } = await s.act('read_card', { project: 'web', key: 'ship' });
+    await s.write('ship', { base: card.write_base, state: 'done', look: true, body: 'Result: released.' });
+    const page = await s.view();
+    await page.open('ship');
+    assert.ok(await page.evalJs(`says('ship', 'Wait for the Monday window')`));
+    await page.clean();
+  });
+
+  test('on a phone every control of an open card is at least 44px and nothing runs sideways', { skip }, async (t) => {
+    const s = await setup(t);
+    const steps = [{ name: 'Read the file', status: 'done' }, { name: 'Compare totals', status: 'doing' }];
+    await s.write('pick', decision({ body: 'Background: the old format is still in use.', steps, preview_url: 'https://example.com/preview' }));
+    await s.write('review', { state: 'done', look: true, body: 'Result: released.', preview_url: 'https://example.com/report' });
+    await s.write('busy', { state: 'doing', body: 'Result: the first pass is in.', steps });
+    const page = await s.view(PHONE);
+    // Links within a sentence are text, not controls.
+    const small = (key) => page.evalJs(`[...card('${key}').querySelectorAll('button, summary, a[href], [role="button"]')]
+      .filter((x) => shown(x) && !x.closest('.rich'))
+      .filter((x) => { const r = x.getBoundingClientRect(); return r.width < 43.5 || r.height < 43.5; })
+      .map((x) => '${key}: ' + (x.textContent.trim() || x.getAttribute('aria-label')) + ' ' + Math.round(x.getBoundingClientRect().width) + 'x' + Math.round(x.getBoundingClientRect().height))`);
+    const found = new Set();
+    for (const key of ['pick', 'review', 'busy']) {
+      await page.open(key);
+      await page.evalJs('tried = new WeakSet()');
+      do {
+        await page.settled();
+        for (const one of await small(key)) found.add(one);
+        assert.equal(await page.evalJs('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0, key);
+      } while (await page.evalJs(`openNext('${key}')`));
+    }
+    assert.deepEqual([...found], []);
+    await page.clean();
+  });
+
+  // The page's list of answers holds the newest 50 of the whole board only. A card still tells what became of its own.
+  test('an answer older than the newest 50 stays in sight until it has arrived, and one still waiting can be handed over or sent again', { skip }, async (t) => {
+    const s = await setup(t);
+    await s.b.addAgent('helper', { label: 'Helper' });
+    const move = async (key, fields) => {
+      const { card } = await s.act('read_card', { project: 'web', key });
+      await s.write(key, { base: card.write_base, ...fields });
+    };
+    const waiting = { ship: 'Wait for the Monday window', stuck: 'Use the second key', slow: 'Take the small one', refused: 'Take the long way' };
+    for (const [key, text] of Object.entries(waiting)) {
+      await s.write(key, decision());
+      await s.answer(key, { text });
+    }
+    const reply = Object.fromEntries((await s.state()).answered.map((q) => [q.key, q.reply_id_str]));
+    await s.act('ack_replies', { receipts: [{ reply_id: reply.refused, status: 'failed', refusal: 'hook offline' }] });
+    await move('ship', { state: 'done', look: true, body: 'Result: released.' });
+    await move('stuck', { state: 'stopped', body: 'Result: the key is refused.' });
+    // One that has arrived is a record, and goes to Details.
+    await s.write('known', decision());
+    await s.answer('known', { text: 'Keep both' });
+    const known = (await s.state()).answered.find((q) => q.key === 'known').reply_id_str;
+    await s.act('ack_replies', { receipts: [{ reply_id: known, status: 'delivered' }] });
+    await move('known', { state: 'done', look: true, body: 'Result: both are kept.' });
+    // The same on cards in progress and finished, once for each fate.
+    for (const [key, status] of [['doing-in', 'delivered'], ['doing-out', null], ['doing-no', 'failed'], ['done-in', 'delivered'], ['done-out', null], ['done-no', 'failed']]) {
+      await s.write(key, decision());
+      await s.answer(key, { text: `Go with ${key}` });
+      const id = (await s.state()).answered.find((q) => q.key === key).reply_id_str;
+      if (status) await s.act('ack_replies', { receipts: [{ reply_id: id, status, ...(status === 'failed' ? { refusal: 'hook offline' } : {}) }] });
+      await move(key, { state: key.split('-')[0], look: key.startsWith('done'), body: 'Result: the first pass is in.' });
+    }
+    // The board has no record of this answer.
+    await s.write('lost', { state: 'done', look: true, body: 'Result: restored.' });
+    const { pool } = s.b;
+    const at = tsParam(pool, 1);
+    await pool.query(`update cards set last_answer = 'Take the old one', answered_at = ${at} where key = 'lost'`, [new Date(Date.now() - 900_000).toISOString()]);
+    await pool.query(`update messages set created_at = ${at} where kind = 'reply' and body <> 'Keep both'`, [new Date(Date.now() - 600_000).toISOString()]);
+    const past = new Date(Date.now() - 600_000).toISOString(); // the question and its card share the time
+    for (const table of [`messages set answered_at = ${at} where kind = 'question' and card_key <> 'known'`, `cards set answered_at = ${at} where key not in ('known', 'lost')`]) {
+      await pool.query(`update ${table}`, [past]);
+    }
+    await pool.query(`insert into messages (kind, agent_id, project_id, body, answered_at)
+      with recursive n(i) as (select 1 union all select i + 1 from n where i < 49)
+      select 'question', 'bot', (select id from projects where name = 'web'), 'newer ' || i, ${at} from n`, [new Date(Date.now() - 1000).toISOString()]);
+    const { answered } = await s.state();
+    assert.deepEqual([answered.length, answered.filter((q) => q.key).map((q) => q.key)], [50, ['known']]);
+
+    const page = await s.view();
+    for (const [key, text] of Object.entries(waiting)) {
+      await page.open(key);
+      assert.ok(await page.evalJs(`says('${key}', '${text}')`), `${key} shows its answer without unfolding anything`);
+    }
+    // What a card that no longer waits says beside its answer. Nothing where it has arrived.
+    const told = async (keys) => {
+      const out = {};
+      for (const key of keys) {
+        await page.open(key);
+        out[key] = await page.evalJs(`(() => { const late = card('${key}').querySelector('.ans-late'); return late && shown(late) ? late.querySelector('.badge').innerText : ''; })()`);
+      }
+      return out;
+    };
+    const fates = { ship: 'waiting to be fetched', stuck: 'waiting to be fetched', known: '', 'doing-in': '', 'doing-out': 'waiting to be fetched', 'doing-no': 'refused: hook offline',
+      'done-in': '', 'done-out': 'waiting to be fetched', 'done-no': 'refused: hook offline', lost: 'delivery status unknown' };
+    assert.deepEqual(await told(Object.keys(fates)), fates);
+    for (const key of ['doing-in', 'done-in']) assert.ok(await page.reach(key, `says('${key}', 'Go with ${key}')`), `${key} keeps its answer in Details`);
+    await page.evalJs(`el('#lang-side').click()`);
+    await page.until(`document.documentElement.lang.startsWith('zh')`);
+    assert.deepEqual(await told(['lost']), { lost: '\u9001\u8fbe\u72b6\u6001\u672a\u77e5' });
+    await page.evalJs(`el('#lang-side').click()`);
+    await page.until(`document.documentElement.lang === 'en'`);
+    await page.open('known');
+    assert.equal(await page.evalJs(`says('known', 'Keep both')`), false);
+    assert.ok(await page.reach('known', `says('known', 'Keep both')`));
+
+    await page.evalJs(`card('slow').querySelector('[data-reply-reassign]').click()`);
+    await page.until(`el('#reassign-dialog').open`);
+    assert.match(await page.evalJs(`el('#reassign-dialog').innerText`), /Take the small one/);
+    await page.evalJs(`el('#reassign-dialog').close()`);
+    await page.evalJs(`card('refused').querySelector('[data-reply-retry]').click()`);
+    await page.until(`!card('refused').querySelector('[data-reply-retry]')`);
+    const { replies } = await s.act('fetch_replies', {});
+    assert.equal(replies.filter((r) => r.text === waiting.refused).length, 1, 'sent again, it reaches the agent');
+    await page.clean();
+  });
+
+  // A card and a question of its own may be answered with the same words. Each answer has its own delivery.
+  test('a finished card tells what became of its own answer, not of the same words given to another question', { skip }, async (t) => {
+    const s = await setup(t);
+    const { pool } = s.b;
+    const at = tsParam(pool, 1);
+    const finish = async (key) => {
+      const { card } = await s.act('read_card', { project: 'web', key });
+      await s.write(key, { base: card.write_base, state: 'done', look: true, body: 'Result: finished.' });
+    };
+    const replies = async (key, source) => (await s.state()).answered.filter((q) => q.key === key && q.source === source).map((q) => q.reply_id_str);
+    const arrived = (reply_id) => s.act('ack_replies', { receipts: [{ reply_id, status: 'delivered' }] });
+    const askAlso = async (key) => {
+      await s.act('ask_owner', { project: 'web', key, question: 'Another question?' });
+      await s.answer(key, { text: 'Yes' });
+    };
+    for (const key of ['other', 'own', 'old', 'twice']) {
+      await s.write(key, decision());
+      await s.answer(key, { text: 'Yes' });
+    }
+    // Asked again, the card gets the same words a second time. Only the first ones have arrived.
+    await arrived((await replies('twice', 'card_you'))[0]);
+    const { card } = await s.act('read_card', { project: 'web', key: 'twice' });
+    await s.write('twice', { base: card.write_base, ...decision({ ask: 'And now?' }) });
+    await s.answer('twice', { text: 'Yes' });
+    for (const key of ['other', 'own', 'old', 'twice']) await finish(key);
+    for (const key of ['other', 'own', 'old']) await askAlso(key);
+    await arrived((await replies('other', 'ask_owner'))[0]);
+    await arrived((await replies('own', 'card_you'))[0]);
+    await arrived((await replies('old', 'ask_owner'))[0]);
+    // The card's own answer has left the list of the newest 50; the one to the other question has not.
+    const past = new Date(Date.now() - 600_000).toISOString();
+    await pool.query(`update messages set answered_at = ${at} where kind = 'question' and source = 'card_you' and card_key = 'old'`, [past]);
+    await pool.query(`update cards set answered_at = ${at} where key = 'old'`, [past]);
+    await pool.query(`insert into messages (kind, agent_id, project_id, body, answered_at)
+      with recursive n(i) as (select 1 union all select i + 1 from n where i < 43)
+      select 'question', 'bot', (select id from projects where name = 'web'), 'newer ' || i, ${at} from n`, [new Date().toISOString()]);
+    assert.deepEqual([await replies('old', 'card_you'), (await replies('old', 'ask_owner')).length], [[], 1]);
+    assert.deepEqual([(await replies('other', 'card_you')).length, (await replies('twice', 'card_you')).length], [1, 2]);
+
+    const page = await s.view();
+    const seen = async (key) => {
+      await page.open(key);
+      return page.evalJs(`(() => { const late = card('${key}').querySelector('.ans-late'); return late && shown(late) ? late.innerText.replace(/\\s+/g, ' ') : null; })()`);
+    };
+    assert.match(await seen('other') ?? '', /Yes waiting to be fetched$/, 'the other question took the delivery');
+    assert.equal(await seen('own'), null, 'the card\'s own answer has arrived');
+    assert.ok(await page.reach('own', `says('own', 'Yes')`));
+    assert.match(await seen('old') ?? '', /Yes waiting to be fetched$/, 'the answer that left the list took the delivery of the one still in it');
+    assert.match(await seen('twice') ?? '', /Yes waiting to be fetched$/, 'the earlier answer took the delivery');
+    await page.clean();
+  });
+
+  // While a card waits, the agent may write another question on it, or ask a second one and be removed before it is answered.
+  test('an answer stands only under the question it was given to, whatever the card asks by now', { skip }, async (t) => {
+    const s = await setup(t);
+    const owner = await s.b.owner();
+    const again = async (key, fields) => {
+      const { card } = await s.act('read_card', { project: 'web', key });
+      await s.write(key, { base: card.write_base, ...fields });
+    };
+    const first = { ask: 'Deploy to staging?', options: ['Yes', 'No'], suggest: 'No' };
+    const long = `Deploy to staging?\n\n${'Staging holds a copy of last night. '.repeat(12)}\n\nThe last word on staging.`;
+    for (const key of ['same', 'edited', 'revoked', 'lost', 'long']) {
+      await s.write(key, decision({ ...first, ...(key === 'long' ? { ask: long } : {}) }));
+      await s.answer(key, { option: 'Yes' });
+      const { reply_id_str: id } = (await s.state()).answered.find((q) => q.key === key);
+      if (key !== 'same') await s.act('ack_replies', { receipts: [{ reply_id: id, status: 'delivered' }] });
+    }
+    await again('edited', { state: 'waiting', ask: 'Deploy to production?' });
+    await again('lost', { state: 'waiting', ask: 'Deploy to production?' });
+    await again('long', { state: 'waiting', ask: `Deploy to production?\n\n${'Production has no copy. '.repeat(16)}` });
+    await again('revoked', { state: 'you', ask: 'Deploy to production?' });
+    // The board's record no longer fits the answer this card shows.
+    await s.b.pool.query("update cards set last_answer = 'Maybe' where key = 'lost'");
+
+    const page = await s.view();
+    const look = async (key) => {
+      await page.open(key);
+      return page.evalJs(`(() => { const box = card('${key}').querySelector('.decision-box.is-answered');
+        return [box.querySelector('.ask-text')?.innerText ?? null, box.querySelector('.last-ans').innerText]; })()`);
+    };
+    const all = (key) => page.evalJs(`card('${key}').querySelector('.card-body-wrap').textContent`);
+    assert.deepEqual(await look('same'), ['Deploy to staging?', 'Your last answer: Yes']);
+    assert.deepEqual(await look('edited'), ['Deploy to staging?', 'Your last answer: Yes']);
+    assert.deepEqual(await look('lost'), [null, 'Your last answer: Maybe']);
+    assert.deepEqual(await look('long'), ['Deploy to staging?', 'Your last answer: Yes']);
+    assert.ok(await page.reach('long', `says('long', 'The last word on staging')`), 'the rest of the question is in Details');
+    for (const key of ['edited', 'lost', 'long']) assert.doesNotMatch(await all(key), /production/i, key);
+
+    assert.equal((await owner('POST', '/owner/agents/revoke', { id: 'bot' })).status, 200);
+    await page.evalJs('poll()');
+    await page.until(`!card('revoked')?.closest('[data-section="you"]')`);
+    assert.deepEqual(await look('revoked'), ['Deploy to staging?', 'Your last answer: Yes']);
+    assert.doesNotMatch(await all('revoked'), /production/i);
+    await page.clean();
+  });
+
+  test('an answer its agent fetched before it was removed is not said to be unread', { skip }, async (t) => {
+    const s = await setup(t);
+    const owner = await s.b.owner();
+    const finish = async (key) => {
+      const { card } = await s.act('read_card', { project: 'web', key });
+      await s.write(key, { base: card.write_base, state: 'done', look: true, body: 'Result: finished.' });
+    };
+    for (const key of ['picked', 'left']) {
+      await s.write(key, decision());
+      await s.answer(key, { option: 'Wait' });
+      if (key === 'picked') assert.equal((await s.act('fetch_replies', {})).replies.length, 1);
+      await finish(key);
+    }
+    assert.equal((await owner('POST', '/owner/agents/revoke', { id: 'bot' })).status, 200);
+    const page = await s.view();
+    const badge = async (key) => {
+      await page.open(key);
+      return page.evalJs(`card('${key}').querySelector('.ans-late > .badge').innerText`);
+    };
+    assert.deepEqual([await badge('picked'), await badge('left')],
+      ['fetched, not confirmed; the agent was removed, returned to you', 'agent removed before fetching it; returned to you']);
+    await page.evalJs(`el('#lang-side').click()`);
+    await page.until(`document.documentElement.lang.startsWith('zh')`);
+    assert.deepEqual([await badge('picked'), await badge('left')],
+      ['\u5df2\u53d6\u8d70\uff0c\u672a\u786e\u8ba4\uff1bAgent \u5df2\u64a4\u9500\uff0c\u9000\u56de\u7ed9\u4f60', 'Agent \u53d6\u8d70\u524d\u5df2\u64a4\u9500\uff0c\u9000\u56de\u7ed9\u4f60']);
+    await page.clean();
+  });
+
+  test('a copied text has the whole address where the link stood, and its other words as they were', { skip }, async (t) => {
+    const s = await setup(t);
+    const address = (name) => `https://example.com/reports/2026/december/release/${name}`;
+    const short = (name) => `example.com/\u2026/${name} \u2197`;
+    await s.write('pick', decision({
+      ask: `Read ${address('guide%20%20final')} now?`,
+      body: `Shown as ${short('notes.html')} here, it is ${address('notes.html')} and ${address('other.html')} too.\nThe second line.`,
+    }));
+    const page = await s.view();
+    await page.open('pick');
+    // from, to: [selector, text to start or end at]. Returns what is copied, and whether the selection is as it was.
+    const copied = (from, to, back = false) => page.evalJs(`(() => {
+      const at = ([sel, words], end) => {
+        const walk = document.createTreeWalker(card('pick').querySelector(sel), NodeFilter.SHOW_TEXT);
+        const nodes = [];
+        while (walk.nextNode()) nodes.push(walk.currentNode);
+        const node = end ? nodes.findLast((n) => n.data.includes(words)) : nodes.find((n) => n.data.includes(words));
+        return [node, node.data.indexOf(words) + (end ? words.length : 0)];
+      };
+      const [start, end] = [at(${JSON.stringify(from)}, false), at(${JSON.stringify(to)}, true)];
+      const picked = getSelection(), data = new DataTransfer();
+      ${back ? 'picked.setBaseAndExtent(...end, ...start)' : 'picked.setBaseAndExtent(...start, ...end)'};
+      const before = [picked.anchorNode, picked.anchorOffset, picked.focusNode, picked.focusOffset, picked.toString(), card('pick').innerHTML];
+      const kept = start[0].parentElement.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
+      const after = [picked.anchorNode, picked.anchorOffset, picked.focusNode, picked.focusOffset, picked.toString(), card('pick').innerHTML];
+      picked.removeAllRanges();
+      return [kept ? null : data.getData('text/plain'), before.every((x, i) => x === after[i])];
+    })()`);
+    // Two spaces of the name are one on screen.
+    assert.deepEqual(await copied(['.ask-text', 'Read'], ['.ask-text', 'now?']), [`Read ${address('guide%20%20final')} now?`, true]);
+    // The same words in plain text stay.
+    const whole = `Shown as ${short('notes.html')} here, it is ${address('notes.html')} and ${address('other.html')} too.\nThe second line.`;
+    for (const back of [false, true]) {
+      const [text, same] = await copied(['.rich', 'Shown'], ['.rich', 'second line.'], back);
+      assert.equal(text.replace(/\n+/g, '\n'), whole);
+      assert.equal(same, true, 'the selection and the page are as before');
+    }
+    // One link alone, from its first letter to its last; and one that is only half in the selection stays as shown.
+    assert.deepEqual(await copied(['.rich a:nth-of-type(2)', 'example'], ['.rich a:nth-of-type(2)', '\u2197']), [address('other.html'), true]);
+    assert.deepEqual(await copied(['.rich a', 'notes.html'], ['.rich', ' too.']), [`notes.html \u2197 and ${address('other.html')} too.`, true]);
+    assert.deepEqual(await copied(['.rich a', 'example'], ['.rich a', 'example.com']), [null, true]);
+    await page.clean();
+  });
+
+  for (const [width, height] of [[844, 390], [568, 320]]) {
+    test(`on a phone on its side every item of a card's menu can be reached (${width}x${height})`, { skip }, async (t) => {
+      const s = await setup(t);
+      for (let i = 0; i < 10; i += 1) await s.write(`busy-${i}`, { state: 'doing', body: 'Result: the first pass is in.', due_at: '2030-01-05T09:00:00Z' });
+      const page = await s.view({ width, height, mobile: true });
+      await page.open('busy-5');
+      await page.evalJs(`window.menu = () => card('busy-5').querySelector('.card-menu');
+        window.panel = () => menu().querySelector('.ds-menu__panel');
+        // Brings each item to view inside the menu alone, and tells what a finger there would hit and how tall it is.
+        window.reachAll = () => [...menu().querySelectorAll('.ds-menu__item')].map((x) => {
+          panel().scrollTop = x.offsetTop - panel().clientHeight / 2 + x.offsetHeight / 2;
+          const r = x.getBoundingClientRect(), seen = (y) => x.contains(document.elementFromPoint(r.x + r.width / 2, y));
+          return [x.textContent, r.height >= 44, seen(r.top + 2), seen(r.top + r.height / 2), seen(r.bottom - 2)];
+        })`);
+      const all = ['Snooze 24h', 'Cancel reminder', 'Copy link', 'Close card'];
+      const names = await page.evalJs(`[...menu().querySelectorAll('.ds-menu__item')].map((x) => x.textContent)`);
+      assert.equal(names.length, all.length);
+      const bar = await page.evalJs(`el('#top').getBoundingClientRect().bottom`);
+      // Its button right under the bar at the top, halfway, and low on the screen.
+      for (const top of [bar + 4, (bar + height) / 2 - 22, height - 60]) {
+        await page.evalJs(`scrollBy({ top: menu().getBoundingClientRect().top - ${top}, behavior: 'instant' }); menu().querySelector('summary').click()`);
+        await page.until('menu().open');
+        await page.settled();
+        const scrolled = await page.evalJs('scrollY');
+        // One item is cut by the end of the menu, which tells that there is more.
+        assert.equal(await page.evalJs(`(() => { const end = panel().getBoundingClientRect().bottom;
+          return [...menu().querySelectorAll('.ds-menu__item')].some((x) => { const r = x.getBoundingClientRect(); return r.top + 12 <= end && r.bottom - 12 >= end; }); })()`), true, 'there is more');
+        assert.deepEqual(await page.evalJs('reachAll()'), names.map((name) => [name, true, true, true, true]), `button at ${Math.round(top)}`);
+        // Read again, the menu stays where the finger left it.
+        await page.evalJs(`panel().scrollTop = 1e4; window.at = panel().scrollTop; window.was = menu(); poll()`);
+        await page.until('menu() !== was && menu().open');
+        await page.settled();
+        assert.deepEqual(await page.evalJs('[panel().scrollTop === at, scrollY]'), [true, scrolled]);
+        assert.deepEqual(await page.evalJs('reachAll()'), names.map((name) => [name, true, true, true, true]), `read again, button at ${Math.round(top)}`);
+        await page.evalJs(`menu().querySelector('summary').click()`);
+        await page.until('!menu().open');
+      }
+      await page.clean();
+    });
+  }
+
+  test('a server that does not tell of the delivery leaves the page whole', { skip }, async (t) => {
+    const s = await setup(t);
+    await s.write('sent', decision());
+    await s.answer('sent', { text: 'Go with sent' });
+    for (const [key, state] of [['busy', 'doing'], ['past', 'done']]) {
+      await s.write(key, decision());
+      await s.answer(key, { text: `Go with ${key}` });
+      const { card } = await s.act('read_card', { project: 'web', key });
+      await s.write(key, { base: card.write_base, state, look: state === 'done', body: 'Result: the first pass is in.' });
+    }
+    const page = await s.view({ before: `const read = window.fetch;
+      window.fetch = async (url, init) => {
+        const r = await read(url, init);
+        if (!String(url).includes('/owner/state')) return r;
+        const data = await r.json();
+        for (const c of data.cards) delete c.last_reply;
+        window.stripped = true;
+        return Response.json(data);
+      };` });
+    assert.equal(await page.evalJs('stripped'), true);
+    for (const key of ['busy', 'past']) {
+      await page.open(key);
+      assert.ok(await page.evalJs(`says('${key}', 'Go with ${key}') && says('${key}', 'delivery status unknown') && says('${key}', 'the first pass is in')`), key);
+    }
+    await page.open('sent');
+    assert.deepEqual(await page.evalJs(`[says('sent', 'Go with sent'), says('sent', 'Which way?')]`), [true, false], 'the answer stands alone');
+    await page.clean();
+  });
+
+  test('a line that only looks like an option or a title stays on the card', { skip }, async (t) => {
+    const s = await setup(t);
+    // Not a repeat of the option next to it: a sign, a number mark, a bullet, a stop or a capital may be what the line is about.
+    const kept = { minus: ['-5', '5'], plus: ['5', '-5'], hash: ['#5', '5'], head: ['# 5', '5'], item: ['- 5', '5'], stop: ['5.', '5'],
+      more: ['> 5', '5'], asked: ['Ship?', 'Ship'], big: ['GO', 'go'], unit: ['5%', '5'] };
+    // The same words, whatever space stands round them.
+    const same = { plain: '5', spaced: '  5 ' };
+    const rest = 'The old format is still in use.';
+    for (const [key, [line, option]] of Object.entries(kept)) await s.write(key, decision({ body: line, suggest: option, options: [option, '10'] }));
+    for (const [key, line] of Object.entries(same)) await s.write(key, decision({ body: `${line}\n\n${rest}`, suggest: '5', options: ['5', '10'] }));
+    for (const word of ['false', 'null', 'undefined']) await s.write(word, { state: 'doing', body: word });
+    await s.act('ask_owner', { project: 'web', question: `How far?\n\n-5\n\n${'The scale starts at zero. '.repeat(5)}`, options: ['5', '10'] });
+    const page = await s.view();
+    // Its words, in sight or in Details, without those of the question and its buttons.
+    const words = (node) => page.evalJs(`(() => { const copy = ${node}.querySelector('.card-body-wrap').cloneNode(true);
+      copy.querySelectorAll('.decision-box, .card-actions, summary').forEach((x) => x.remove()); return copy.textContent.trim(); })()`);
+    for (const [key, [line]] of Object.entries(kept)) {
+      await page.open(key);
+      assert.equal(await words(`card('${key}')`), line, `${key}: ${line}`);
+    }
+    for (const word of ['false', 'null', 'undefined']) {
+      await page.open(word);
+      assert.equal(await words(`card('${word}')`), word);
+      assert.ok(await page.evalJs(`says('${word}', '${word}')`), word);
+    }
+    await page.evalJs(`unfold('[data-question]')`);
+    await page.until(`el('[data-question] .card-body-wrap')?.textContent && still()`);
+    assert.match(await words(`el('[data-question]')`), /^-5/, 'nor does a question of its own lose one');
+    for (const key of Object.keys(same)) {
+      await page.open(key);
+      assert.equal(await words(`card('${key}')`), rest, `${key}: what is on a button word for word is said once`);
+    }
+    await page.clean();
+  });
+
+  test('on a phone a menu that opened upwards stays on the screen when the board is read again', { skip }, async (t) => {
+    const s = await setup(t);
+    for (let i = 0; i < 16; i += 1) await s.write(`busy-${i}`, { state: 'doing', body: 'Result: the first pass is in.' });
+    const page = await s.view(PHONE);
+    await page.open('busy-8');
+    await page.evalJs(`window.menu = () => card('busy-8').querySelector('.card-menu');
+      scrollBy({ top: menu().getBoundingClientRect().bottom - innerHeight + 90, behavior: 'instant' });
+      menu().querySelector('summary').click()`);
+    await page.settled();
+    const items = () => page.evalJs(`[...menu().querySelectorAll('.ds-menu__item')].map((x) => {
+      const r = x.getBoundingClientRect();
+      return [x.textContent, x.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))]; })`);
+    const all = ['Snooze 24h', 'Copy link', 'Close card'].map((name) => [name, true]);
+    assert.deepEqual(await items(), all);
+    const top = await page.evalJs(`menu().querySelector('.ds-menu__panel').getBoundingClientRect().top`);
+    await page.evalJs(`window.was = menu(); poll()`);
+    await page.until(`menu() !== was && menu().open`);
+    await page.settled();
+    assert.deepEqual(await items(), all, 'every item can still be pressed where it is');
+    assert.equal(await page.evalJs(`menu().querySelector('.ds-menu__panel').getBoundingClientRect().top`), top, 'and has not moved');
+    await page.clean();
+  });
+
+  test('a long address in a question or a suggestion is as short as in the text, and leads and copies to the whole one', { skip }, async (t) => {
+    const s = await setup(t);
+    const address = (name) => `https://example.com/reports/2026/december/release/${name}.html`;
+    const short = (name) => `example.com/\u2026/${name}.html \u2197`;
+    await s.write('pick', decision({ ask: `Is ${address('notes')} ready?`, suggest: `Read ${address('advice')} first`, body: `Background: ${address('body')} has the rest.` }));
+    await s.act('ask_owner', { project: 'web', question: `Keep ${address('logs')} online?`, options: ['Keep', 'Delete'] });
+    await s.write('sent', decision({ ask: `Is ${address('sent')} ready?` }));
+    await s.answer('sent', { option: 'Wait' });
+    const page = await s.view();
+    const links = (node) => page.evalJs(`[...${node}.querySelectorAll('a[href]')].map((a) => [a.textContent, a.href, a.title, a.target, a.rel])`);
+    const link = (name) => [short(name), address(name), address(name), '_blank', 'noopener'];
+    await page.open('pick');
+    assert.deepEqual(await links(`card('pick').querySelector('.ask-text')`), [link('notes')]);
+    assert.deepEqual(await links(`card('pick').querySelector('.suggest-line')`), [link('advice')]);
+    assert.equal(await page.evalJs(`card('pick').querySelector('.ask-text').textContent`), `Is ${short('notes')} ready?`);
+    await page.open('sent');
+    assert.deepEqual(await links(`card('sent').querySelector('.ask-text')`), [link('sent')]);
+    await page.evalJs(`unfold('[data-question]')`);
+    await page.until(`el('[data-question] .ask-text') && still()`);
+    assert.deepEqual(await links(`el('[data-question] .ask-text')`), [link('logs')]);
+    // What is selected and copied has the whole address, in a question and in the text.
+    const copied = (key, from, to = from) => page.evalJs(`(() => {
+      const range = document.createRange(), data = new DataTransfer();
+      range.setStart(card('${key}').querySelector('${from}').firstChild, 0);
+      range.setEndAfter(card('${key}').querySelector('${to}').lastChild);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      const kept = card('${key}').querySelector('${from}').dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
+      getSelection().removeAllRanges();
+      return [kept, data.getData('text/plain')];
+    })()`);
+    await page.open('pick');
+    assert.deepEqual(await copied('pick', '.ask-text'), [false, `Is ${address('notes')} ready?`]);
+    assert.deepEqual(await copied('pick', '.ask-text a'), [false, address('notes')]);
+    await page.reach('pick', `says('pick', 'has the rest')`);
+    assert.deepEqual(await copied('pick', '.rich a'), [false, address('body')]);
+    assert.deepEqual(await copied('pick', '.card-title'), [true, ''], 'the browser copies all else itself');
+    await page.clean();
+  });
+
+  test('a menu pressed again on its way out stays open', { skip }, async (t) => {
+    const s = await setup(t);
+    await s.write('busy', { state: 'doing', body: 'Result: the first pass is in.' });
+    const page = await s.view();
+    await page.open('busy');
+    await page.evalJs(`window.menu = card('busy').querySelector('.card-menu'); menu.querySelector('summary').click()`);
+    await page.settled();
+    await page.evalJs(`menu.querySelector('summary').click()`);
+    assert.equal(await page.evalJs(`menu.hasAttribute('data-closing')`), true);
+    await page.evalJs(`menu.querySelector('summary').click()`);
+    await page.settled();
+    assert.deepEqual(await page.evalJs(`[menu.open, menu.hasAttribute('data-closing'), shown(menu.querySelector('[data-action="link"]'))]`), [true, false, true]);
+    // And a third press puts it away.
+    await page.evalJs(`menu.querySelector('summary').click()`);
+    await page.until('!menu.open');
+    await page.clean();
+  });
+
+  test('closing the hand-over window leaves the focus where the owner has gone since, and gives it back when it is lost', { skip }, async (t) => {
+    const s = await setup(t);
+    await s.b.addAgent('helper', { label: 'Helper' });
+    await s.write('slow', decision());
+    await s.answer('slow', { text: 'Take the small one' });
+    await s.write('busy', { state: 'doing', body: 'Result: the first pass is in.' });
+    const { pool } = s.b;
+    await pool.query(`update messages set created_at = ${tsParam(pool, 1)} where kind = 'reply'`, [new Date(Date.now() - 600_000).toISOString()]);
+    const page = await s.view();
+    await page.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await page.open('slow');
+    await page.open('busy');
+    const show = async () => {
+      await page.evalJs(`card('slow').querySelector('[data-reply-reassign]').focus(); card('slow').querySelector('[data-reply-reassign]').click()`);
+      await page.until(`el('#reassign-dialog').open && still()`);
+    };
+    // The window is told that it has closed only after the owner has gone on.
+    await show();
+    await page.evalJs(`window.menu = card('busy').querySelector('.card-menu'); el('#reassign-dialog').close();
+      menu.querySelector('summary').focus(); menu.querySelector('summary').click()`);
+    await page.until(`!el('#reassign-dialog').childElementCount`);
+    await page.settled();
+    assert.deepEqual(await page.evalJs(`[menu.open, document.activeElement === menu.querySelector('summary')]`), [true, true]);
+    await page.evalJs(`menu.querySelector('summary').click()`);
+    await page.until('!menu.open');
+    // The button that opened it was drawn again meanwhile, and the focus with it is gone.
+    await show();
+    await page.evalJs(`(() => { const old = card('slow').querySelector('[data-reply-reassign]'); old.replaceWith(old.cloneNode(true)); el('#reassign-dialog').close(); })()`);
+    await page.until(`!el('#reassign-dialog').childElementCount`);
+    assert.equal(await page.evalJs(`document.activeElement === card('slow').querySelector('[data-reply-reassign]')`), true);
+    await page.clean();
+  });
+
+  test('the warm ground stays next to the one the owner chose, and words on it are easy to read', { skip }, async (t) => {
+    const s = await setup(t);
+    await s.write('pick', decision({ body: 'Background: the old format is still in use.' }));
+    const page = await s.view();
+    await page.open('pick');
+    for (const [scheme, colour] of [['light', [255, 246, 234]], ['dark', [42, 33, 20]]]) {
+      await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+      await page.until('still()');
+      // Mixed from the managed tokens, which have no colour of their own for it.
+      const at = await page.evalJs(`ground('pick')`);
+      assert.ok(at.every((v, i) => Math.abs(v - colour[i]) <= 6), `${scheme}: ${at} against ${colour}`);
+      const weak = await page.evalJs(`(() => {
+        const paint = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
+        const over = (colours) => { for (const c of colours) { paint.fillStyle = c; paint.fillRect(0, 0, 1, 1); } return [...paint.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+        const light = (rgb) => { const [r, g, b] = rgb.map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+        const out = [];
+        for (const node of card('pick').querySelectorAll('.card-title, .card-sub-row > *, .ask-text, .opt-btn, .soft-btn, .rich > *, summary')) {
+          if (!shown(node) || !node.textContent.trim()) continue;
+          const grounds = ['#fff'];
+          for (let n = node; n; n = n.parentElement) grounds.splice(1, 0, getComputedStyle(n).backgroundColor);
+          const [a, z] = [light(over(grounds)), light(over([...grounds, getComputedStyle(node).color]))].sort((x, y) => y - x);
+          const ratio = (a + 0.05) / (z + 0.05);
+          if (ratio < 4.5) out.push(node.className + ' ' + node.textContent.trim().slice(0, 20) + ' ' + ratio.toFixed(2));
+        }
+        return out;
+      })()`);
+      assert.deepEqual(weak, [], scheme);
+    }
+    await page.clean();
+  });
+
+  for (const size of [{}, PHONE]) {
+    test(`the menu button of a card in a list is not cut off, and bringing it into view moves nothing sideways (${size.width ?? 1280}px)`, { skip }, async (t) => {
+      const s = await setup(t);
+      for (const [key, state] of [['busy', 'doing'], ['next', 'todo'], ['past', 'done']]) await s.write(key, { state, body: 'Result: the first pass is in.' });
+      const page = await s.view(size);
+      for (const key of ['busy', 'next', 'past']) {
+        await page.until(`card('${key}') || el('.done-row, .sec-head [aria-expanded="false"]')`);
+        await page.evalJs(`card('${key}') || all('.done-row, .sec-head [aria-expanded="false"]').forEach((x) => x.click())`);
+        await page.open(key);
+        const at = () => page.evalJs(`card('${key}').querySelector('.dot').getBoundingClientRect().left`);
+        const before = await at();
+        // As assistive technology does. A box that cuts off the button would scroll to show it.
+        await page.evalJs(`card('${key}').querySelector('.card-menu > summary').scrollIntoView({ block: 'center' })`);
+        assert.deepEqual([await at(), await page.evalJs(`card('${key}').scrollLeft`)], [before, 0], key);
+      }
+      await page.clean();
+    });
+  }
+});

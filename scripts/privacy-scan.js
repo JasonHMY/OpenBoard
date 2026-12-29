@@ -30,6 +30,10 @@ export const ALLOW_PNG = new Map([
   ['docs/assets/hero-light.png', { width: 1600, height: 900 }],
   ['docs/assets/features-dark.png', { width: 1600, height: 680 }],
   ['docs/assets/features-light.png', { width: 1600, height: 680 }],
+  ['docs/assets/hero-dark.zh-CN.png', { width: 1600, height: 900 }],
+  ['docs/assets/hero-light.zh-CN.png', { width: 1600, height: 900 }],
+  ['docs/assets/features-dark.zh-CN.png', { width: 1600, height: 680 }],
+  ['docs/assets/features-light.zh-CN.png', { width: 1600, height: 680 }],
 ]);
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
