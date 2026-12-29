@@ -112,10 +112,12 @@ describe('Batch 4D: Zero-write bin/board detect, --preset defaults & agent setup
     fs.mkdirSync(path.join(fakeHome, '.claude'));
     fs.mkdirSync(path.join(fakeHome, '.codex'));
     fs.mkdirSync(path.join(fakeHome, '.openbot'));
+    const inherited = { ...process.env };
+    for (const name of ['CLAUDECODE', 'CODEX_THREAD_ID', 'GEMINI_CLI', 'CURSOR_AGENT']) delete inherited[name];
     const withClients = spawnSync('/bin/bash', [BOARD_BIN, 'detect', '--json'], {
       cwd: sandbox,
       env: {
-        ...process.env,
+        ...inherited,
         HOME: fakeHome,
         BOARD_HOME: fakeBoardHome,
         BOARD_DOCKER: 'nonexistent-docker-binary',
@@ -127,7 +129,7 @@ describe('Batch 4D: Zero-write bin/board detect, --preset defaults & agent setup
     const data2 = JSON.parse(withClients.stdout);
     assert.equal(data2.node24, true);
     assert.deepEqual(data2.clients, ['claude-code', 'codex', 'cursor', 'gemini-cli', 't3', 'openbot']);
-    assert.equal(data2.recommended_preset, 'claude-code');
+    assert.equal(data2.recommended_preset, 'generic');
     assert.equal(data2.recommended_channel, 'pull');
     assert.equal(fs.existsSync(fakeBoardHome), false);
 
@@ -188,6 +190,63 @@ describe('Batch 4D: Zero-write bin/board detect, --preset defaults & agent setup
     assert.equal(calls.length, 2);
     assert.match(calls[0], /^version --format /);
     assert.match(calls[1], /^compose version --short$/);
+  });
+
+  test('bin/board detect recommends the running client, never the first installed one', (t) => {
+    const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-detect-run-'));
+    t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+    const apps = path.join(sandbox, 'apps');
+    fs.mkdirSync(path.join(apps, 'T3 Code.app'), { recursive: true });
+    const home = (name, ...dirs) => {
+      const dir = path.join(sandbox, name);
+      for (const d of ['', ...dirs]) fs.mkdirSync(path.join(dir, d), { recursive: true });
+      return dir;
+    };
+    const empty = home('empty');
+    const two = home('two', '.claude', '.codex');
+    const one = home('one', '.cursor');
+    const none = path.join(sandbox, 'no-apps');
+    const detect = (HOME, BOARD_DETECT_APPS_DIR, extra = {}, args = ['--json']) => {
+      const r = spawnSync('/bin/bash', [BOARD_BIN, 'detect', ...args], {
+        cwd: sandbox,
+        env: { PATH: '/usr/bin:/bin', HOME, BOARD_DETECT_APPS_DIR, BOARD_DOCKER: 'nonexistent-docker-binary', ...extra },
+        encoding: 'utf8',
+      });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout;
+    };
+    const preset = (...args) => JSON.parse(detect(...args)).recommended_preset;
+
+    // T3 Code is a host for other clients. Finding only its app says nothing about which one is running.
+    assert.deepEqual(JSON.parse(detect(empty, apps)).clients, ['t3']);
+    assert.equal(preset(empty, apps), 'generic');
+    assert.match(detect(empty, apps, {}, []), /recommended preset: generic .*AGENT_INSTALL\.md/);
+    // Each client's own shell marker names it, installed or not.
+    for (const [env, expected] of [
+      [{ CLAUDECODE: '1' }, 'claude-code'],
+      [{ CODEX_THREAD_ID: 'example-thread' }, 'codex'],
+      [{ GEMINI_CLI: '1' }, 'gemini-cli'],
+      [{ CURSOR_AGENT: '1' }, 'cursor'],
+    ]) {
+      assert.equal(preset(empty, apps, env), expected);
+      assert.equal(preset(two, apps, env), expected);
+    }
+    // Several installed clients and no marker: the guide decides.
+    assert.equal(preset(two, none), 'generic');
+    // Nested clients inherit each other's markers, so two markers prove nothing.
+    assert.equal(preset(two, apps, { CLAUDECODE: '1', CODEX_THREAD_ID: 'example-thread' }), 'generic');
+    assert.equal(preset(one, none, { CLAUDECODE: '1', GEMINI_CLI: '1' }), 'generic');
+    // One installed client keeps the previous recommendation.
+    assert.equal(preset(one, none), 'cursor');
+    // Settings and credentials are not markers, and their values are never printed.
+    const out = detect(empty, apps, {
+      CLAUDECODE: '0', CODEX_HOME: '/example', T3CODE_THREAD_ID: 'private-value',
+      ANTHROPIC_API_KEY: 'private-value', GEMINI_API_KEY: 'private-value',
+    });
+    assert.equal(JSON.parse(out).recommended_preset, 'generic');
+    assert.doesNotMatch(out, /private-value|\/example/);
+    assert.doesNotMatch(detect(empty, apps, { CODEX_THREAD_ID: 'private-value' }), /private-value/);
+    assert.deepEqual(fs.readdirSync(empty), []);
   });
 
   test('--preset applies safe defaults on agent add/join, allows explicit overrides, and rejects unknown presets', async (t) => {

@@ -31,7 +31,22 @@ function freePort() {
   });
 }
 
-async function openBrowser(api, url, env) {
+// A failed launch leaves the board as it is. Say what exists and how the owner gets in, never the link itself.
+function openFailed(url, command, agent, status) {
+  return [
+    'Could not open the browser for --open. This is not a failed install. The private board is running at ' + url + '.',
+    ...(status === 'waiting' ? ['The agent ' + agent + ' and the card "Your first task" are saved. It is waiting for the owner\'s answer and nothing is delivered yet.'] : []),
+    ...(status === 'delivered' ? ['The welcome answer was already received.'] : []),
+    'Do not reinstall or remove anything.',
+    'With a desktop, the owner can run:',
+    '  ' + command + ' open',
+    'Without a desktop, only the owner runs this, in a private terminal on this computer. It prints a sign-in secret, so agents must not run it or read its output:',
+    '  ' + command + ' login-link',
+    ...(status === 'waiting' ? ['Then receive the answer with:', '  ' + command + ' first-run --wait'] : []),
+  ].join('\n');
+}
+
+async function openBrowser(api, url, env, command, agent, status) {
   const link = await api.admin('POST', '/admin/login-links', {});
   const prefix = url + '/login#t=';
   if (!link.url?.startsWith(prefix) || !isSecretShape(link.url.slice(prefix.length), 'wbl')) {
@@ -40,9 +55,9 @@ async function openBrowser(api, url, env) {
   // The owner signs in on their desktop. Never echo launcher diagnostics or fetch the link here.
   const desktop = { ...env, HOME: env.BOARD_DESKTOP_HOME || env.HOME };
   delete desktop.XDG_CONFIG_HOME;
-  const command = process.platform === 'darwin' ? 'open' : 'xdg-open';
-  const result = spawnSync(command, [link.url], { env: desktop, stdio: 'ignore', timeout: 15000 });
-  if (result.status !== 0) throw new Error('Could not open the browser. Retry first-run --open on the local desktop.');
+  const launcher = process.platform === 'darwin' ? 'open' : 'xdg-open';
+  const result = spawnSync(launcher, [link.url], { env: desktop, stdio: 'ignore', timeout: 15000 });
+  if (result.status !== 0) throw new Error(openFailed(url, command, agent, status));
 }
 
 // fetch_replies claims every returned item, even unrelated tasks. The answer comes from
@@ -202,7 +217,7 @@ export async function firstRun(s, flags, options) {
   }
 }
 
-async function runOnce(s, flags, { openOnly, applyPreset, connect, notice }, session) {
+async function runOnce(s, flags, { openOnly, applyPreset, command, connect, notice }, session) {
   const { signal } = session;
   const { root, home, env } = s;
   const dir = env.BOARD_WORKSPACE;
@@ -273,7 +288,7 @@ async function runOnce(s, flags, { openOnly, applyPreset, connect, notice }, ses
     }
     if (!saved.instance) save({ instance: info.board_instance_id });
     if (openOnly) {
-      await openBrowser(api, url, env);
+      await openBrowser(api, url, env, command);
       return { status: 'opened', url };
     }
     if (!saved.registered) await api.admin('POST', '/admin/projects', { name: project });
@@ -283,7 +298,7 @@ async function runOnce(s, flags, { openOnly, applyPreset, connect, notice }, ses
     session.instance = saved.instance;
     session.question = saved.question;
     if (flags.open) {
-      try { await openBrowser(api, url, env); }
+      try { await openBrowser(api, url, env, command, preset, result.status); }
       catch (error) {
         if (!result.answer) throw error;
         result.browser = 'failed';

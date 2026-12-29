@@ -1358,6 +1358,7 @@ export async function main(argv, env = process.env) {
       const result = await firstRun(s, flags, {
         openOnly: cmd === 'open',
         applyPreset,
+        command: boardCommand(s),
         notice: err,
         waiting: (seconds) => err(`Waiting for your answer to "Your first task" in the browser (up to ${seconds}s). Ctrl+C to pause.`),
         connect(signal) {

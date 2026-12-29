@@ -230,6 +230,43 @@ test('a failed browser handoff, changed identity or reduced access never replace
   assert.equal(fs.existsSync(path.join(cwd, 'project', 'CLAUDE.md')), true);
 });
 
+test('a headless --open says what is already saved and how the owner finishes', async (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.cwd, 'headless'), '');
+  const r = await f.cli('first-run', '--preset', 'gemini-cli', '--open', '--wait');
+  assert.equal(r.code, 2);
+  assert.equal(r.out, '');
+  assert.match(r.err, /browser.*--open/i);
+  assert.match(r.err, /board is running at http:\/\/127\.0\.0\.1:\d+/);
+  assert.match(r.err, /agent gemini-cli.*"Your first task".*saved/);
+  assert.match(r.err, /waiting for the owner.*nothing is delivered/i);
+  assert.match(r.err, /do not reinstall/i);
+  assert.match(r.err, /agents must not run/i);
+  const command = (name) => r.err.match(new RegExp('^ +(.+ --workspace .+ ' + name + ')$', 'm'))?.[1];
+  for (const name of ['open', 'login-link', 'first-run --wait']) assert.ok(command(name), 'missing command: ' + name);
+  // The printed commands work from another directory. The sign-in link is checked without showing it.
+  const shell = (line) => run('/bin/sh', ['-c', line], { cwd: f.env.HOME, env: f.env });
+  const link = await shell(command('login-link'));
+  assert.equal(link.code, 0);
+  assert.ok(/\/login#t=wbl_/.test(link.out), 'the owner command must print a sign-in link');
+  const [q] = await f.json('questions', '--json');
+  const reopened = await f.cli('open');
+  assert.equal(reopened.code, 2);
+  assert.match(reopened.err, /browser.*board is running/is);
+  assert.match(reopened.err, /login-link$/m);
+  assert.doesNotMatch(reopened.err, /is saved|nothing is delivered/);
+  await f.ok('reply', q.id_str, 'Example answer');
+  const received = await shell(command('first-run --wait'));
+  assert.equal(received.code, 0, received.err);
+  assert.equal(JSON.parse(received.out).status, 'delivered');
+  // Once received, a failed reopen must not claim the card is still waiting.
+  const again = await f.cli('first-run', '--open');
+  assert.equal(again.code, 2);
+  assert.match(again.err, /already received/i);
+  assert.doesNotMatch(again.err, /waiting for the owner|nothing is delivered|first-run --wait/i);
+  assert.equal((await f.json('audit', '--json')).filter((e) => e.action === 'card.write').length, 1);
+});
+
 test('busy port, legacy or mixed installations and unrelated files are left alone', async (t) => {
   const { cwd, home, cli } = fixture(t);
   const held = await reservePort();
