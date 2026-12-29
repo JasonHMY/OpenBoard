@@ -133,8 +133,10 @@ describe('Batch 3C-1: Preview Drawer allowlist, dynamic frame-src CSP & sandbox 
     });
 
     const link = (await board.admin('POST', '/admin/login-links', {})).data.url;
-    const cdp = await openCdp(chromeBin, tempDir('pv-chrome'), ['--ignore-certificate-errors']);
+    const cdp = await openCdp(chromeBin, tempDir('pv-chrome'));
     t.after(() => cdp.close());
+    // The preview server's certificate is its own: this page alone accepts it.
+    await cdp.send('Security.setIgnoreCertificateErrors', { ignore: true });
 
     const consoleErrors = [];
     const pageErrors = [];

@@ -1,36 +1,90 @@
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const CHROME_PATHS = [
-  process.env.CHROME_BIN,
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   '/usr/bin/google-chrome',
   '/usr/bin/chromium',
   '/usr/bin/chromium-browser',
-].filter(Boolean);
+];
+
+// Playwright's headless shell, the newest build first. It is much lighter than the desktop browser.
+function findShell() {
+  const root = process.env.PLAYWRIGHT_BROWSERS_PATH
+    || path.join(os.homedir(), process.platform === 'darwin' ? 'Library/Caches' : '.cache', 'ms-playwright');
+  let found = [];
+  try { found = fs.globSync('chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell', { cwd: root }); } catch { /* none */ }
+  return found.sort((a, b) => b.localeCompare(a, 'en', { numeric: true })).map((file) => path.join(root, file))[0];
+}
 
 export function findChrome() {
-  return CHROME_PATHS.find((p) => fs.existsSync(p)) ?? null;
+  const chosen = process.env.CHROME_BIN;
+  if (chosen && fs.existsSync(chosen)) return chosen;
+  // GitHub's checks keep the browser they always had.
+  return (!process.env.GITHUB_ACTIONS && findShell()) || (CHROME_PATHS.find((p) => fs.existsSync(p)) ?? null);
 }
 
 // Keep a test browser off the system keychain and background network services, and turn off Chrome's own crash
 // reporter. The operating system can still write a report if the browser crashes.
 const ISOLATION = ['--use-mock-keychain', '--password-store=basic', '--disable-breakpad', '--disable-background-networking'];
 
-// A browser that failed once is not launched again by this process: one fault must not become a pile of crashes.
-const broken = new Map();
+// How long a browser has to start, and to open a page.
+const START_MS = 20000;
 
 // How long a browser asked to quit has before it is killed.
 const QUIT_MS = 3000;
 
-export async function openCdp(chromeBin, userDataDir, extra = [], { startMs = 20000 } = {}) {
-  if (broken.has(chromeBin)) throw new Error(`Not launching Chrome again after: ${broken.get(chromeBin)}`);
+// How many browsers one run may lose in use before it stops launching them: one fault must not become a pile of crashes.
+const SHARED_LAUNCHES = 3;
+
+// The system clipboard is one for the whole machine, whatever context a page is in. Each test page gets its own.
+const CLIPBOARD = `{ let text = '';
+  const own = { writeText: async (value) => { text = String(value); }, readText: async () => text };
+  Object.defineProperty(Navigator.prototype, 'clipboard', { configurable: true, get() { return window.isSecureContext ? own : undefined; } }); }`;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const alive = (pid) => {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+};
+const read = (file) => {
+  try { return fs.readFileSync(file, 'utf8'); } catch { return null; }
+};
+
+// What went wrong with one browser, and the calls waiting on it. The first fault fails every waiting and later call.
+// The message says what happened and where; the browser's own output can carry secrets and is never read.
+function tracker(chromeBin, profile, onFail = () => {}) {
+  let failure = null;
+  const pending = new Map();
+  const track = {
+    pending,
+    closing: false,
+    get failure() { return failure; },
+    fail(what) {
+      if (failure) return;
+      failure = new Error(`Chrome ${what} (binary: ${chromeBin}, profile: ${profile})`);
+      onFail(what, failure.message);
+      for (const p of pending.values()) p.reject(failure);
+      pending.clear();
+    },
+    refused: () => failure ?? new Error('Chrome was closed before it answered'),
+  };
+  return track;
+}
+
+// Starts a browser process. Only quit() speaks over the pipe. Chrome also quits when the pipe closes, so a process
+// that is killed leaves no browser behind.
+function spawnChrome(chromeBin, profile, extra, track) {
   // Chrome picks the debugging port itself and writes it here, so nothing else can take it first.
-  const portFile = path.join(userDataDir, 'DevToolsActivePort');
+  const portFile = path.join(profile, 'DevToolsActivePort');
   fs.rmSync(portFile, { force: true });
   const proc = spawn(chromeBin, [
     '--headless=new',
+    // Desktop Chrome gives a sandboxed frame a process, and a debugging target, of its own. The shell needs telling.
+    ...(path.basename(chromeBin) === 'chrome-headless-shell' ? ['--site-per-process'] : []),
     // The Linux CI runner cannot use the sandbox. CI is also set by task runners elsewhere, where it stays on.
     ...(process.env.CI && process.platform === 'linux' ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
     '--no-first-run',
@@ -40,74 +94,70 @@ export async function openCdp(chromeBin, userDataDir, extra = [], { startMs = 20
     ...ISOLATION,
     '--remote-debugging-port=0',
     '--remote-debugging-pipe',
-    `--user-data-dir=${userDataDir}`,
+    `--user-data-dir=${profile}`,
     'about:blank',
-  // Only close() speaks over the pipe. Chrome quits when it closes, so a test run killed halfway leaves no browser behind.
   ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   for (const pipe of proc.stdio.slice(3)) {
     pipe.on('error', () => {});
     pipe.unref();
   }
 
-  // The first thing that goes wrong fails every waiting and later call. The message says what happened and where;
-  // the browser's own output can carry secrets and is never read.
-  let failure = null;
-  let closing = false;
   let forced = false;
-  const pending = new Map();
-  const fail = (what) => {
-    if (failure) return;
-    failure = new Error(`Chrome ${what} (binary: ${chromeBin}, profile: ${userDataDir})`);
-    broken.set(chromeBin, failure.message);
-    for (const p of pending.values()) p.reject(failure);
-    pending.clear();
-  };
   const gone = new Promise((resolve) => {
     proc.once('error', (error) => {
-      fail(`could not start: ${error.code}`);
+      track.fail(`could not start: ${error.code}`);
       resolve();
     });
     proc.once('exit', (code, signal) => {
-      // close() expects a clean exit, or its own kill; any other end is a failure.
-      if (!(closing && (code === 0 || (forced && signal === 'SIGKILL')))) fail(`exited unexpectedly with ${signal ?? `code ${code}`}`);
+      // quit() expects a clean exit, or its own kill; any other end is a failure.
+      if (!(track.closing && (code === 0 || (forced && signal === 'SIGKILL')))) track.fail(`exited unexpectedly with ${signal ?? `code ${code}`}`);
       resolve();
     });
   });
+  // Asked to quit, it can take its child processes down itself. Killing it outright can orphan them.
+  const quit = async () => {
+    track.closing = true;
+    proc.stdio[3].end(`${JSON.stringify({ id: 1, method: 'Browser.close' })}\0`);
+    const force = setTimeout(() => {
+      forced = true;
+      proc.kill('SIGKILL');
+    }, QUIT_MS);
+    await gone;
+    clearTimeout(force);
+  };
+  // Asks `find` for an address, with the port and browser path Chrome wrote, until it has one or the start fails.
+  const listening = async (find) => {
+    let url = null;
+    while (!track.failure && !url) {
+      try {
+        url = await find(...fs.readFileSync(portFile, 'utf8').split('\n'));
+      } catch { /* wait */ }
+      if (!url) await Promise.race([gone, sleep(100)]);
+    }
+    return url;
+  };
+  return { proc, gone, quit, listening };
+}
 
-  // One deadline covers the whole start, so a browser that stops answering part way does not hold the run.
-  const late = setTimeout(() => fail(`did not become ready within ${startMs / 1000} seconds`), startMs);
-  let wsUrl = null;
-  while (!failure && !wsUrl) {
-    try {
-      const [port] = fs.readFileSync(portFile, 'utf8').split('\n');
-      const list = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1000) })).json();
-      wsUrl = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl)?.webSocketDebuggerUrl ?? null;
-    } catch { /* wait */ }
-    await Promise.race([gone, new Promise((r) => setTimeout(r, 100))]);
-  }
-  if (failure) {
-    clearTimeout(late);
-    proc.kill('SIGKILL');
-    throw failure;
-  }
+let nextId = 1;
 
-  const ws = new WebSocket(wsUrl);
+// One debugging connection. `dropped` says why the other end let go, when that was not our doing.
+function connect(url, track, dropped) {
+  const ws = new WebSocket(url);
   // Whether a lost connection was our doing is settled as it happens: close() may begin before it is reported.
-  // A dying browser drops the connection first; give its exit a moment, as that says more.
+  let ended = false;
   let lost = null;
   ws.addEventListener('close', () => {
-    if (closing) return;
-    lost = Promise.race([gone, new Promise((r) => setTimeout(r, 500))]).then(() => fail('closed its debugging connection'));
+    if (!ended && !track.closing) lost = dropped();
   });
 
-  let nextId = 1;
   const listeners = new Map();
   ws.addEventListener('message', (ev) => {
     const msg = JSON.parse(String(ev.data));
     if (msg.id) {
-      const p = pending.get(msg.id);
+      const p = track.pending.get(msg.id);
       if (p) {
-        pending.delete(msg.id);
+        track.pending.delete(msg.id);
         if (msg.error) p.reject(new Error(msg.error.message));
         else p.resolve(msg.result);
       }
@@ -116,11 +166,10 @@ export async function openCdp(chromeBin, userDataDir, extra = [], { startMs = 20
     }
   });
 
-  const refused = () => failure ?? new Error('Chrome was closed before it answered');
   const send = (method, params = {}) => new Promise((resolve, reject) => {
-    if (failure || closing) return reject(refused());
+    if (track.failure || track.closing || ended) return reject(track.refused());
     const id = nextId++;
-    pending.set(id, { resolve, reject });
+    track.pending.set(id, { resolve, reject });
     ws.send(JSON.stringify({ id, method, params }));
   });
   const on = (method, fn) => {
@@ -134,44 +183,248 @@ export async function openCdp(chromeBin, userDataDir, extra = [], { startMs = 20
     }
     return res.result?.value;
   };
+  const opened = () => new Promise((resolve, reject) => {
+    const key = Symbol('open');
+    if (track.failure) return reject(track.failure);
+    track.pending.set(key, { reject });
+    ws.addEventListener('open', () => {
+      track.pending.delete(key);
+      resolve();
+    }, { once: true });
+  });
+  const end = () => {
+    ended = true;
+    try { ws.close(); } catch { /* ignore */ }
+  };
+  return { send, on, evalJs, opened, end, lost: () => lost };
+}
+
+// --- A browser of one's own ---
+
+// A browser that failed once is not launched again by this process.
+const broken = new Map();
+
+async function openOwn(chromeBin, userDataDir, extra, startMs) {
+  if (broken.has(chromeBin)) throw new Error(`Not launching Chrome again after: ${broken.get(chromeBin)}`);
+  const track = tracker(chromeBin, userDataDir, (what, message) => broken.set(chromeBin, message));
+  const chrome = spawnChrome(chromeBin, userDataDir, extra, track);
+
+  // One deadline covers the whole start, so a browser that stops answering part way does not hold the run.
+  const late = setTimeout(() => track.fail(`did not become ready within ${startMs / 1000} seconds`), startMs);
+  const wsUrl = await chrome.listening(async (port) => {
+    const list = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1000) })).json();
+    return (list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl)?.webSocketDebuggerUrl) ?? null;
+  });
+  if (track.failure) {
+    clearTimeout(late);
+    chrome.proc.kill('SIGKILL');
+    throw track.failure;
+  }
+
+  // A dying browser drops the connection first; give its exit a moment, as that says more.
+  const page = connect(wsUrl, track, () => Promise.race([chrome.gone, sleep(500)]).then(() => track.fail('closed its debugging connection')));
   // Throws what went wrong, so a browser lost after the last call still fails the test.
   const close = async () => {
     // Let a loss that has already happened show itself before our own closing begins.
-    await new Promise((r) => setTimeout(r, 50));
-    closing = true;
-    try { ws.close(); } catch { /* ignore */ }
-    // Ask it to quit, so that it can take its child processes down itself. Killing it outright can orphan them.
-    proc.stdio[3].end(`${JSON.stringify({ id: 1, method: 'Browser.close' })}\0`);
-    const force = setTimeout(() => {
-      forced = true;
-      proc.kill('SIGKILL');
-    }, QUIT_MS);
-    await gone;
-    clearTimeout(force);
-    await lost;
-    for (const p of pending.values()) p.reject(refused());
-    pending.clear();
-    if (failure) throw failure;
+    await sleep(50);
+    track.closing = true;
+    page.end();
+    await chrome.quit();
+    await page.lost();
+    for (const p of track.pending.values()) p.reject(track.refused());
+    track.pending.clear();
+    if (track.failure) throw track.failure;
   };
   // A crashed tab leaves the browser running and its calls unanswered.
-  on('Inspector.targetCrashed', () => fail('tab crashed'));
+  page.on('Inspector.targetCrashed', () => track.fail('tab crashed'));
   try {
-    await new Promise((resolve, reject) => {
-      pending.set(0, { reject });
-      if (failure) reject(failure);
-      ws.addEventListener('open', () => {
-        pending.delete(0);
-        resolve();
-      }, { once: true });
-    });
-    await send('Inspector.enable');
+    await page.opened();
+    await page.send('Inspector.enable');
   } catch (error) {
-    proc.kill('SIGKILL');
+    chrome.proc.kill('SIGKILL');
     throw error;
   } finally {
     clearTimeout(late);
   }
-  return { send, on, evalJs, close, pid: proc.pid };
+  return { send: page.send, on: page.on, evalJs: page.evalJs, close, pid: chrome.proc.pid };
+}
+
+// --- The browser a run shares ---
+//
+// `node --test` runs each file in a process of its own, so the shared browser is held by a small keeper process that
+// outlives them. It quits the browser when the run's process is gone, however that happened. Every page still gets a
+// browser context of its own: no sign-in, storage, cache, window size or touch setting passes from one to the next.
+
+// A file run by `node --test` shares with its siblings; a script run by hand shares only with itself.
+const runOwner = () => (process.env.NODE_TEST_CONTEXT ? process.ppid : process.pid);
+
+export const sharedHome = (chromeBin, owner = runOwner()) => path.join(os.tmpdir(),
+  `openboard-browser-${owner}-${crypto.createHash('sha256').update(chromeBin).digest('hex').slice(0, 8)}`);
+
+// The name can be guessed, so the directory must be this user's own and closed to everyone else.
+export function ownHome(home) {
+  try { fs.mkdirSync(home, { mode: 0o700 }); } catch { /* there already, or cannot be */ }
+  const at = fs.lstatSync(home, { throwIfNoEntry: false });
+  return Boolean(at?.isDirectory() && at.uid === process.getuid?.() && !(at.mode & 0o077));
+}
+
+// Holds one browser for `owner`. Each launch has a numbered directory under `home`; making it claims the launch.
+async function keep(chromeBin, home, number, owner) {
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  const dir = path.join(home, number);
+  try {
+    fs.mkdirSync(dir, { mode: 0o700 });
+  } catch (error) {
+    if (error.code === 'EEXIST') return; // another keeper has it
+    throw error;
+  }
+  fs.writeFileSync(path.join(dir, 'keeper'), String(process.pid));
+  const say = (state) => {
+    fs.writeFileSync(path.join(dir, 'state.tmp'), JSON.stringify(state));
+    fs.renameSync(path.join(dir, 'state.tmp'), path.join(dir, 'state.json'));
+  };
+  const profile = path.join(dir, 'profile');
+  fs.mkdirSync(profile);
+
+  let ready = false;
+  // A browser that never started will not start next time either.
+  const track = tracker(chromeBin, profile, (what) => say({ failed: what, final: !ready }));
+  const chrome = spawnChrome(chromeBin, profile, [], track);
+  const over = new Promise((resolve) => {
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, resolve);
+    const watch = setInterval(() => {
+      if (alive(owner)) return;
+      clearInterval(watch);
+      resolve();
+    }, 200);
+  });
+  const late = setTimeout(() => track.fail(`did not become ready within ${START_MS / 1000} seconds`), START_MS);
+  const url = await chrome.listening((port, browser) => browser && `ws://127.0.0.1:${port}${browser}`);
+  clearTimeout(late);
+  if (track.failure) chrome.proc.kill('SIGKILL');
+  else {
+    ready = true;
+    say({ url, pid: chrome.proc.pid });
+  }
+  // The record of a lost browser stays until the run is over: later files read it.
+  await over;
+  if (!track.failure) await chrome.quit();
+  const drop = (what) => fs.rmSync(what, { recursive: true, force: true, maxRetries: 5 });
+  drop(dir);
+  // Launches whose keeper was killed could not tidy up after themselves.
+  try {
+    for (const other of fs.readdirSync(home)) {
+      const pid = Number(read(path.join(home, other, 'keeper')));
+      if (pid && !alive(pid)) drop(path.join(home, other));
+    }
+    fs.rmdirSync(home);
+  } catch { /* another keeper is still tidying, or has finished */ }
+}
+
+// The address of the run's browser, starting one if there is none or the last one was lost.
+async function sharedBrowser(chromeBin, startMs, owner) {
+  const home = sharedHome(chromeBin, owner);
+  const deadline = Date.now() + startMs;
+  let asked = 0;
+  while (Date.now() < deadline) {
+    let number = 0;
+    try { number = Math.max(0, ...fs.readdirSync(home).map(Number)); } catch { /* none yet */ }
+    const dir = path.join(home, String(number));
+    const keeper = Number(read(path.join(dir, 'keeper')));
+    const state = JSON.parse(read(path.join(dir, 'state.json')) ?? 'null');
+    const lost = state?.failed ?? (keeper && !alive(keeper) ? 'lost its keeper' : null);
+    if (lost && (state?.final || number >= SHARED_LAUNCHES)) {
+      const what = `Chrome ${lost} (binary: ${chromeBin}, profile: ${path.join(dir, 'profile')})`;
+      throw new Error(number === asked ? what : `Not launching Chrome again after: ${what}`);
+    }
+    if (state?.url && !lost) {
+      return { url: state.url, pid: state.pid, state: path.join(dir, 'state.json'), profile: path.join(dir, 'profile') };
+    }
+    const wanted = !number || lost ? number + 1 : 0;
+    if (wanted > asked) {
+      asked = wanted;
+      spawn(process.execPath, [fileURLToPath(import.meta.url), KEEP, chromeBin, home, String(wanted), String(owner)],
+        { detached: true, stdio: 'ignore' }).unref();
+    }
+    await sleep(20);
+  }
+  throw new Error(`Chrome did not become ready within ${startMs / 1000} seconds (binary: ${chromeBin}, shared by this run)`);
+}
+
+async function openShared(chromeBin, startMs, owner) {
+  const found = await sharedBrowser(chromeBin, startMs, owner);
+  const track = tracker(chromeBin, found.profile);
+  // What became of the browser is what its keeper saw; give it a moment to write that down.
+  const dropped = async () => {
+    let failed = null;
+    for (let i = 0; i < 50 && !failed; i += 1) {
+      failed = JSON.parse(read(found.state) ?? 'null')?.failed;
+      if (!failed) await sleep(20);
+    }
+    track.fail(failed ? `${failed}, taking the browser this run shares` : 'closed its debugging connection');
+  };
+  const browser = connect(found.url, track, dropped);
+  let page = null;
+  let context = null;
+  let closed = false;
+  // Dropping the context closes every tab the test opened and forgets what they stored.
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    await sleep(50);
+    await Promise.all([browser.lost(), page?.lost()]);
+    page?.end();
+    // A browser that stops answering must not hold the test for ever.
+    const stuck = setTimeout(() => track.fail(`did not close a page within ${START_MS / 1000} seconds`), START_MS);
+    try {
+      if (context && !track.failure) await browser.send('Target.disposeBrowserContext', { browserContextId: context });
+    } finally {
+      clearTimeout(stuck);
+      // A context not disposed above goes with this connection.
+      browser.end();
+      for (const p of track.pending.values()) p.reject(track.refused());
+      track.pending.clear();
+      track.closing = true;
+    }
+    if (track.failure) throw track.failure;
+  };
+  const late = setTimeout(() => track.fail(`did not open a page within ${startMs / 1000} seconds`), startMs);
+  try {
+    await browser.opened();
+    ({ browserContextId: context } = await browser.send('Target.createBrowserContext', { disposeOnDetach: true }));
+    const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank', browserContextId: context });
+    page = connect(new URL(`/devtools/page/${targetId}`, found.url).href, track, dropped);
+    page.on('Inspector.targetCrashed', () => track.fail('tab crashed'));
+    await page.opened();
+    await page.send('Inspector.enable');
+  } catch (error) {
+    await close().catch(() => {});
+    throw error;
+  } finally {
+    clearTimeout(late);
+  }
+  return { send: page.send, on: page.on, evalJs: page.evalJs, close, pid: found.pid };
+}
+
+// A page in a browser. Pages of the machine's test browser share one process for the whole run, each in a context of
+// its own, and `userDataDir` is then unused. Special flags, a start limit, another binary or `shared: false` get a
+// browser of their own. GitHub's checks give every page its own browser, as before.
+// `owner` is the process a shared browser lives as long as.
+export async function openCdp(chromeBin, userDataDir, extra = [], { startMs, shared, owner = runOwner() } = {}) {
+  const real = chromeBin === findChrome();
+  shared ??= real && !extra.length && startMs === undefined && !process.env.GITHUB_ACTIONS;
+  shared &&= ownHome(sharedHome(chromeBin, owner));
+  const page = shared ? await openShared(chromeBin, startMs ?? START_MS, owner) : await openOwn(chromeBin, userDataDir, extra, startMs ?? START_MS);
+  if (real) {
+    try {
+      await page.send('Page.enable');
+      await page.send('Page.addScriptToEvaluateOnNewDocument', { source: CLIPBOARD });
+    } catch (error) {
+      await page.close().catch(() => {});
+      throw error;
+    }
+  }
+  return page;
 }
 
 // The owner's page of a test board, signed in, or its demo. Waits for the first section.
@@ -227,5 +480,26 @@ export async function openBoardPage(t, b, { width = 1280, height = 900, mobile =
   // A test that breaks signing in or the first read may get no section. It waits for what became of them: the board, the
   // word that it could not be read, or why signing in failed.
   await until(before.includes('/owner/state') ? `el('.focus-col') || el('#load-error:not([hidden])') || el('.sign-in-box .error-text')` : `el('.focus-col .sec')`);
-  return { ...cdp, until, press, resize, clean, errors };
+  // The owner looks elsewhere, and returns when the returned function is called. The window is minimised: another tab
+  // in front hides this one in desktop Chrome, but not in the headless shell, where each tab has a window of its own.
+  // Back in front, it also has the focus again, which desktop Chrome does not give a window for being restored.
+  const away = async () => {
+    const { windowId } = await cdp.send('Browser.getWindowForTarget');
+    const window = (windowState) => cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState } });
+    await window('minimized');
+    await until(`document.visibilityState === 'hidden'`);
+    return async () => {
+      await window('normal');
+      await cdp.send('Page.bringToFront');
+      await until(`document.visibilityState === 'visible'`);
+    };
+  };
+  return { ...cdp, until, press, resize, clean, errors, away };
+}
+
+const KEEP = '--keep-shared-browser';
+if (process.argv[2] === KEEP && process.argv[1] === fileURLToPath(import.meta.url)) {
+  const [chromeBin, home, number, owner] = process.argv.slice(3);
+  await keep(chromeBin, home, number, Number(owner));
+  process.exit(0);
 }
