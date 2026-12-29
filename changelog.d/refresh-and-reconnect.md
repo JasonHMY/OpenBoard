@@ -1,3 +1,4 @@
 - Fixed: Answering several decisions one after another reads the board once, after the last Undo window closes; a refused answer is still checked at once.
 - Fixed: The board reads again as soon as its tab is shown or the network returns, instead of waiting for the next refresh or for a request that will never be answered.
 - Fixed: An answer or Undo that gets no response is given up after 15 seconds with a message, instead of leaving the buttons locked.
+- Fixed: A board read that hears nothing for 8 seconds says so and is asked again beside the first, so the board catches up without waiting out the 60 second limit.

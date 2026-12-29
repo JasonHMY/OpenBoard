@@ -106,38 +106,106 @@ test('coming back to the page reads at once, in place of a read that never answe
   await s.clean();
 });
 
-// The stubbed read above never leaves the page. This one does, and the server keeps silent: the browser lets a second
-// request for the same address wait behind the first unless the page asks it not to.
-test('a read the server never answers does not hold back the one that replaces it', { skip }, async (t) => {
+// The stubbed read above never leaves the page. These go out for real, through a relay that can keep silent about a
+// board read (net.silent = how many) or answer it late (net.lag). The page's 8 s and 10 s waits run ten times faster.
+async function behindRelay(t) {
+  const net = { silent: 0, lag: 0, asked: 0 };
   let board;
-  let silent = 0;
-  const proxy = http.createServer((req, res) => {
-    if (silent > 0 && req.url.startsWith('/owner/state')) { silent -= 1; return; }
-    const up = http.request(new URL(req.url, board.base), { method: req.method, headers: req.headers }, (answer) => {
-      res.writeHead(answer.statusCode, answer.headers);
-      answer.pipe(res);
-    });
-    req.pipe(up);
+  const relay = http.createServer((req, res) => {
+    const read = req.url.startsWith('/owner/state');
+    if (read) net.asked += 1;
+    if (read && net.silent > 0) { net.silent -= 1; return; }
+    setTimeout(() => {
+      const up = http.request(new URL(req.url, board.base), { method: req.method, headers: req.headers }, (answer) => {
+        res.writeHead(answer.statusCode, answer.headers);
+        answer.pipe(res);
+      });
+      up.on('error', () => res.destroy()); // a late read can find the board already closed
+      req.pipe(up);
+    }, read ? net.lag : 0);
   });
   const held = await reservePort();
   const { port } = held.address();
-  await new Promise((resolve) => proxy.listen(held, resolve));
-  t.after(() => { proxy.closeAllConnections(); proxy.close(); });
+  await new Promise((resolve) => relay.listen(held, resolve));
+  t.after(() => { relay.closeAllConnections(); relay.close(); });
   board = await startBoard({ BOARD_TZ: 'UTC', BOARD_PUBLIC_URL: `http://127.0.0.1:${port}` });
   t.after(() => board.close());
   await board.project('app');
   const token = await board.addAgent('bot', { label: 'Build Bot' });
   const write = (key) => board.act(token, 'write_card', { project: 'app', key, base: null, title: key, state: 'you', ask: `${key}?`, options: ['Yes', 'No'] });
   await write('one');
-  const { evalJs, until, clean } = await openBoardPage(t, board);
-  silent = 1;
-  await evalJs('poll(); true');
-  await write('newer');
+  const page = await openBoardPage(t, board, { before: `
+    const later = window.setTimeout.bind(window);
+    window.setTimeout = (run, ms, ...more) => later(run, ms === 8000 ? 800 : ms === 10000 ? 1000 : ms, ...more);
+    window.said = false;
+    new MutationObserver(() => { if (document.querySelector('#load-error')?.hidden === false) window.said = true; })
+      .observe(document, { subtree: true, attributes: true, attributeFilter: ['hidden'] });` });
+  net.asked = 0;
+  return { ...page, net, write };
+}
+const noticed = `!el('#load-error').hidden`;
+
+test('a read the server never answers does not hold back the one that replaces it', { skip }, async (t) => {
+  const s = await behindRelay(t);
+  s.net.silent = 1;
+  await s.evalJs('poll(); true');
+  await s.write('newer');
   const from = Date.now();
-  await evalJs(`window.dispatchEvent(new Event('online'))`);
-  await until(card('newer'));
-  assert.ok(Date.now() - from < 3000, `at once: ${Date.now() - from} ms`);
-  await clean();
+  await s.evalJs(`window.dispatchEvent(new Event('online'))`);
+  await s.until(card('newer'));
+  assert.ok(Date.now() - from < 700, `at once, not after the wait: ${Date.now() - from} ms`);
+  await s.clean();
+});
+
+test('a read that hears nothing is said, and asked again beside it until one is answered', { skip }, async (t) => {
+  const s = await behindRelay(t);
+  await s.send('Emulation.setFocusEmulationEnabled', { enabled: true }); // so that leaving the field is heard
+  await s.evalJs(`{ const box = unfold('[data-card="app/one"]').querySelector('textarea');
+    box.focus(); box.value = 'half an answer'; box.dispatchEvent(new Event('input')); }`);
+  s.net.silent = 3;
+  await s.write('newer');
+  // No event of any kind: the page is in front and believes it is online.
+  await s.evalJs('poll(); true');
+  await s.until(noticed);
+  assert.equal(await s.evalJs(`el('#load-error span').textContent`), STRINGS.en.loadFailed);
+  await s.until(`el('#load-error').hidden`);
+  assert.equal(s.net.asked, 4, 'the first, and one more for each wait');
+  assert.deepEqual(await s.evalJs('[document.activeElement.tagName, document.activeElement.value]'), ['TEXTAREA', 'half an answer']);
+  await pause(1500);
+  assert.equal(s.net.asked, 4, 'nothing more once answered');
+  await s.evalJs('document.activeElement.blur()');
+  await s.until(card('newer'));
+  assert.equal(await s.evalJs(`${card('one')}.querySelector('textarea').value`), 'half an answer');
+  await s.clean();
+});
+
+test('a read on coming back that hears nothing is said too, and the news still arrives', { skip }, async (t) => {
+  const s = await behindRelay(t);
+  const own = (await s.send('Target.getTargets')).targetInfos.find((x) => x.type === 'page').targetId;
+  const { targetId } = await s.send('Target.createTarget', { url: 'about:blank' });
+  await s.send('Target.activateTarget', { targetId });
+  await s.until(`document.visibilityState === 'hidden'`);
+  await s.write('newer');
+  s.net.silent = 1;
+  await s.send('Target.activateTarget', { targetId: own });
+  // The second asking is answered at once, so the line shows only for a moment here.
+  await s.until(`window.said && ${card('newer')} && el('#load-error').hidden`);
+  await s.clean();
+});
+
+test('a slow answer is taken, not cut off by the asking again, and a short wait says nothing', { skip }, async (t) => {
+  const s = await behindRelay(t);
+  s.net.lag = 300;
+  await s.write('soon');
+  await s.evalJs('poll()');
+  await s.until(card('soon'));
+  assert.deepEqual([await s.evalJs('window.said'), s.net.asked], [false, 1]);
+  s.net.lag = 2500;
+  await s.write('newer');
+  await s.evalJs('poll(); true');
+  await s.until(noticed);
+  await s.until(`${card('newer')} && el('#load-error').hidden`);
+  await s.clean();
 });
 
 test('coming back keeps the words being typed, and the news follows when the field is left', { skip }, async (t) => {
@@ -212,5 +280,47 @@ test('an Undo the network never carries is given up and said', { skip }, async (
   await s.evalJs(`el('.ds-toast-stack__action').click()`);
   await s.until(`${pill}.includes(${JSON.stringify(STRINGS.en.ownerWriteFailed)})`);
   await s.until(`${section('one')} === 'waiting'`);
+  await s.clean();
+});
+
+test('an answer that arrives after its Undo time, the last of several, is checked at once', { skip }, async (t) => {
+  const s = await open(t, ['one', 'late']);
+  // The board saves it in time; the page hears of it after the five seconds are over.
+  await s.evalJs(`window.lag = 0; { const real = window.fetch; window.fetch = async (url, init) => {
+    const lag = window.lag;
+    const res = await real(url, init);
+    await new Promise((r) => setTimeout(r, url === '/owner/reply' ? lag : 0));
+    return res; }; }`);
+  await s.evalJs(answer('one'));
+  await s.until(`all('.ds-toast-stack__item').length === 1`);
+  await s.evalJs(`window.reads = 0; window.lag = 5800; ${answer('late')}`);
+  await pause(5400);
+  assert.equal(await s.evalJs('window.reads'), 0, 'the last one is still on its way');
+  await s.until(`${pill}.includes(${JSON.stringify(STRINGS.en.undoExpired)})`);
+  await s.until('window.reads === 1');
+  await s.clean();
+});
+
+test('a Try again replaced while reading a later page does not leave the header syncing', { skip }, async (t) => {
+  const s = await open(t, ['one']);
+  const owner = await s.b.owner();
+  for (const text of ['Pick up order', 'Water the plants']) {
+    assert.equal((await owner('POST', '/owner/task', { project: 'app', text })).status, 200);
+  }
+  // One task to a page, as the server itself pages them. window.hold keeps the next later page unanswered.
+  await s.evalJs(`window.hold = false; { const real = window.fetch; window.fetch = (url, init) => {
+    if (!String(url).startsWith('/owner/state')) return real(url, init);
+    if (window.hold && url.includes('tasks_after')) { window.hold = false; window.held = true; return new Promise(() => {}); }
+    return real(url + (url.includes('?') ? '&' : '?') + 'tasks_limit=1', init); }; }`);
+  await s.evalJs(`el('[data-nav-key="view:questions"]').click(); poll()`);
+  const more = `all('#main button').find((x) => x.textContent === ${JSON.stringify(STRINGS.en.loadMore)})`;
+  await s.until(more);
+  await s.evalJs(`${more}.click()`);
+  await s.until(`!(${more})`);
+  await s.evalJs('window.hold = true');
+  await s.press('r', 'KeyR', 82);
+  await s.until(`window.held && ${pill}.includes(${JSON.stringify(STRINGS.en.syncing)})`);
+  await s.evalJs(`window.dispatchEvent(new Event('online'))`);
+  await s.until(`${pill}.includes(${JSON.stringify(STRINGS.en.synced)})`);
   await s.clean();
 });

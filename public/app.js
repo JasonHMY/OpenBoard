@@ -500,7 +500,40 @@ function keepSession(value) {
   } catch { /* ignore */ }
 }
 
-async function api(pathname, body, { keepalive = false } = {}) {
+// A board read that hears nothing may be on a connection that died without a word. The page then says so and asks again
+// beside it, once for each wait. Whichever is answered first is taken, so a board that is only slow still loads.
+const UNHEARD_MS = 8_000;
+const ASK_AGAIN_MS = 10_000;
+function askBoard(pathname, init, unheard) {
+  return new Promise((resolve, reject) => {
+    const first = new AbortController();
+    let other = null;
+    let timer = null;
+    const ask = (controller) => {
+      setTimeout(() => controller.abort(), 60_000); // for the answer and its body
+      return fetch(pathname, { ...init, signal: controller.signal });
+    };
+    let done = false;
+    const finish = (settle, value, loser) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      loser?.abort();
+      settle(value);
+    };
+    const again = () => {
+      other?.abort();
+      if (!unheard()) { first.abort(); return; } // a newer read has taken its place
+      other = new AbortController();
+      ask(other).then((res) => finish(resolve, res, first), () => {});
+      timer = setTimeout(again, ASK_AGAIN_MS);
+    };
+    timer = setTimeout(again, UNHEARD_MS);
+    ask(first).then((res) => finish(resolve, res, other), (error) => finish(reject, error, other));
+  });
+}
+
+async function api(pathname, body, { keepalive = false, unheard } = {}) {
   if (IS_DEMO) {
     return demoStore.handle(pathname, body);
   }
@@ -523,7 +556,7 @@ async function api(pathname, body, { keepalive = false } = {}) {
   }
   let res, data;
   try {
-    res = await fetch(pathname, init);
+    res = await (unheard ? askBoard(pathname, init, unheard) : fetch(pathname, init));
     data = await res.json();
   } catch { /* Keep a refusal status even when its explanation was lost. */ }
   if (res && !res.ok) return { status: res.status, data: data ?? {} };
@@ -915,6 +948,7 @@ function sayReplied(entries, message, longest) {
   if (left <= 0) {
     settleReplies(entries);
     showStatusError(t('undoExpired'));
+    readAfterReplies();
     return;
   }
   let deadline;
@@ -1572,20 +1606,26 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
     pillApi?.busy(t('syncing'));
   }
   const asked = new Set(keptCards.keys());
+  // Nothing heard yet: the line the page already has says so. False once a newer read has taken this one's place.
+  const unheard = () => {
+    if (seq !== loadSeq || reqEpoch !== sessionEpoch) return false;
+    markRead('board', false);
+    return true;
+  };
   let res;
   try {
-    res = await api(statePath());
+    res = await api(statePath(), undefined, { unheard });
   } catch {
     res = { status: 0 }; // told below, as an answer that is no use
   }
   if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
-  syncAsked = false;
   const { status, data } = res;
   if (status === 401) {
     handleUnauthorized(reqEpoch);
     return;
   }
   if (status !== 200) {
+    syncAsked = false;
     markRead('board', false);
     if (reportFailure) showStatusError(t('loadFailed'));
     if (forceRender || !ui.data) render();
@@ -1598,13 +1638,15 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
   const targetPages = preservePages ? Math.max(1, ui.taskPagesLoaded) : 1;
   let pagesFetched = 1;
   while (pagesFetched < targetPages && hasMore && nextAfter) {
-    const nextRes = await api(`/owner/state?tasks_after=${encodeURIComponent(nextAfter)}`).catch(() => ({ status: 0 }));
+    const nextRes = await api(`/owner/state?tasks_after=${encodeURIComponent(nextAfter)}`, undefined, { unheard })
+      .catch(() => ({ status: 0 }));
     if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
     if (nextRes.status === 401) {
       handleUnauthorized(reqEpoch);
       return;
     }
     if (nextRes.status !== 200) {
+      syncAsked = false;
       markRead('board', false);
       if (reportFailure) showStatusError(t('loadFailed'));
       return;
@@ -1622,6 +1664,7 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
     if (!chunk.length) break;
   }
   if (reqEpoch !== sessionEpoch || seq !== loadSeq) return;
+  syncAsked = false;
   markRead('board', true);
   ui.error = null;
   data.has_more_open_tasks = hasMore;
