@@ -766,14 +766,19 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
                   from cards c join projects p on p.id = c.project_id
                   order by c.updated_at desc, c.id desc limit ${STATE_CARDS}`),
       pool.query(OPEN_QUESTIONS_SQL),
+      // The newest 50, and older ones to independent questions: never fetched by an agent that is still there, or refused
+      // or in doubt, which can be sent again.
       pool.query(`select q.id, q.source, q.card_id, q.agent_id, a.label as agent_label, a.revoked_at as agent_revoked_at, p.name as project,
                          q.card_key as key, q.body, q.options, q.created_at, q.answered_at, q.withdrawn_at, q.superseded_by,
                          r.id as reply_id, r.body as reply, r.reply_kind, r.fetched_at, r.acked_at, r.receipt, r.refusal,
                          r.withdrawn_at as reply_withdrawn_at, r.hold_until as reply_hold_until
                   from messages q join agents a on a.id = q.agent_id join projects p on p.id = q.project_id
                   left join messages r on r.question_id = q.id and r.cancelled_at is null and r.superseded_by is null
-                  where q.kind = 'question' and (q.answered_at is not null or q.withdrawn_at is not null)
-                  order by coalesce(q.answered_at, q.withdrawn_at) desc limit 50`),
+                  where q.id in (select id from messages where kind = 'question' and (answered_at is not null or withdrawn_at is not null)
+                                 order by coalesce(answered_at, withdrawn_at) desc limit 50)
+                    or (q.source = 'ask_owner' and r.id is not null and a.revoked_at is null
+                        and (r.fetched_at is null or r.receipt in ('failed', 'checking')))
+                  order by coalesce(q.answered_at, q.withdrawn_at) desc`),
       pool.query(cardReplySql()),
       pool.query(`select t.id, t.agent_id, a.label as agent_label, a.revoked_at as agent_revoked_at, p.name as project,
                          t.card_key as key, t.body, t.created_at, t.fetched_at, t.acked_at, t.receipt, t.refusal, t.withdrawn_at

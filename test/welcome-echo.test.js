@@ -59,13 +59,18 @@ async function newCard({ b }, id, fields = {}) {
 }
 const close = async ({ owner }, key) => assert.equal((await owner('POST', '/owner/card/close', { project: 'general', key })).status, 200);
 
-// Enough later answers that the answered list, which holds the newest 50, no longer has any of the first cards'.
+const arrived = (b, agent) => b.pool.query(
+  "update messages set fetched_at = now(), acked_at = now(), receipt = 'delivered' where kind = 'reply' and agent_id = $1", [agent]);
+
+// Enough later answers that the answered list, which holds the newest 50 once they have arrived, no longer has any of the
+// first cards'.
 async function pushOut({ b, state, reply }) {
   const token = await b.addAgent('filler', { permissions: { v: 1, projects: ['general'], actions: '*' } });
   for (let i = 0; i <= 50; i += 1) {
     assert.equal((await b.act(token, 'ask_owner', { project: 'general', question: `Later question ${i}` })).status, 200);
   }
   for (let i = 0; i <= 50; i += 1) await reply((q) => q.body === `Later question ${i}`, { text: 'Fine' });
+  await arrived(b, 'filler');
   const { answered: list } = await state();
   assert.deepEqual([list.length, list.filter((q) => q.key?.startsWith('welcome-')).length], [50, 0]);
 }

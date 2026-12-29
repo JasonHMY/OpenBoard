@@ -280,8 +280,9 @@ The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`)
 - `GET /owner/state`: board snapshot including `projects`, `cards` (the newest 1000, and `has_older_cards` says there
   may be older ones; each with computed `reply_issue`, `pending_undo`, and `agent_stale`: the holder was removed, or
   has been silent for two hours while the card is `doing` or while it has not fetched an owner reply on a `waiting`
-  card; `unclaimed_reply` and `last_reply`, below), open `questions`, recent `answered` (with `superseded_by` and
-  `hold_until`), paginated `open_tasks` (`tasks_after` / `tasks_limit`), `recent_tasks`, `agents` (each with `access`)
+  card; `unclaimed_reply` and `last_reply`, below), open `questions`, `answered` (the 50 answered or closed last, and
+  older ones as below; with `superseded_by` and `hold_until`), paginated `open_tasks` (`tasks_after` / `tasks_limit`),
+  `recent_tasks`, `agents` (each with `access`)
   and `access_changes` (the latest 30 switch changes, each with what `undo` would restore, or `null`). Repeat
   `keep=project/key` (up to 50) to have `cards` carry those cards as well, however old they are.
 - `POST /owner/agents/access` (`{"id", "switch": "read"|"write", "on", "hours"?, "until"?}`), `POST
@@ -308,11 +309,21 @@ The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`)
   `checking`, or returned replies (`409` guards: `already_handled`, `already_delivered`, `not_retryable`,
   `agent_revoked`, `question_superseded`, `card_state_changed`). The third action, `reassign`, is below.
 
+#### Older answers the owner still has something to do with
+
+Beyond the newest 50, `answered` keeps a reply to an independent question (`ask_owner`), given to an agent that has not
+been removed, while either holds:
+
+- the agent has never fetched it;
+- its receipt is `failed` or `checking`. It can be sent again or reopened at any time.
+
+A reply that was fetched but never acknowledged is not kept. Nor is the old one after a retry or a reopen.
+
 #### What became of the last answer
 
 A card keeps the owner's last answer as `last_answer`. `last_reply`, in `cards` of both `/owner/state` and
-`/owner/search`, says what became of it, however many answers came after it (`answered` holds the newest 50 of the whole
-board):
+`/owner/search`, says what became of it, however many answers came after it (`answered` leaves most
+older ones out):
 
 ```json
 {
