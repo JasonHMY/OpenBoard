@@ -1,0 +1,1 @@
+- Added: If an agent has not picked up your reply, you can give the card, question and answer to another eligible agent. The reminder appears after two minutes by default. Set replyReminderSeconds in settings.json to change the delay.

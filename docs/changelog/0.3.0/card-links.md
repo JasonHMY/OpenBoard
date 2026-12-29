@@ -1,0 +1,1 @@
+- Added: Choose "Copy link" on an open card to return to it directly. Sign in first if prompted.

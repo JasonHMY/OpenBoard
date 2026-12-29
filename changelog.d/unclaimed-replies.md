@@ -1,1 +1,0 @@
-- Added: A card says when its agent has not fetched your answer in time (replyReminderSeconds in settings.json, default 120), and you can confirm handing the answer, question and card to another allowed agent.
