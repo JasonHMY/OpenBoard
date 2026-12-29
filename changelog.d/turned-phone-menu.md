@@ -1,0 +1,1 @@
+- Fixed: Turning a phone while a card's menu is open keeps the menu on the screen, with every item in reach. It could run off the screen until the next refresh, about ten seconds.

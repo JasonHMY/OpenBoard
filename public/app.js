@@ -3452,12 +3452,16 @@ function cardActions(c, { open = false } = {}) {
 
 // It opens upwards where there is no room under it. Drawn again while open, it only turns when it no longer fits. On a
 // screen too low for either it stands beside its button, between the bar at the top and New task, and scrolls: half
-// an item shows at its end, to tell that there is more.
-function placeMenu(menu, up = false) {
-  const { top, bottom } = menu.getBoundingClientRect();
+// an item shows at its end, to tell that there is more. With `reveal`, a button that is off the screen is brought back first.
+function placeMenu(menu, up = false, { reveal = false } = {}) {
   const height = 44 * menu.querySelectorAll('.ds-menu__item').length + 40;
   const bar = getComputedStyle($('top')).position === 'sticky' ? $('top').getBoundingClientRect().bottom : 0;
   const end = innerHeight - 64;
+  if (reveal) {
+    const at = menu.getBoundingClientRect();
+    scrollBy({ top: Math.min(at.top - bar, 0) || Math.max(at.bottom - end, 0), behavior: 'instant' });
+  }
+  const { top, bottom } = menu.getBoundingClientRect();
   const fits = { up: top - bar >= height, down: end - bottom >= height };
   menu.classList.toggle('is-up', fits.up && (up || !fits.down));
   menu.classList.toggle('is-side', !fits.up && !fits.down);
@@ -3477,6 +3481,32 @@ for (const type of ['pointerdown', 'focusin']) {
     if (type === 'pointerdown' || menu.contains(ev.relatedTarget)) closeMenu(menu);
   });
 }
+// Turning a phone moves the card, and what had room may have none now. An open menu is placed again whenever the window
+// gets another size. The page is scrolled to its button only when the device itself tells of a turn and the window has its
+// new width, whichever comes first, and once for both. No other change of size may take the page from who is scrolling it.
+const TURN_MS = 1000; // a word of a turn and a new width further apart have nothing to do with each other
+const turn = { told: -Infinity, sized: -Infinity };
+let windowWidth = innerWidth;
+function noteTurn(part) {
+  const now = performance.now();
+  const other = part === 'told' ? 'sized' : 'told';
+  const whole = now - turn[other] < TURN_MS;
+  turn[other] = -Infinity;
+  turn[part] = whole || !openCardMenu() ? -Infinity : now;
+  // two frames on, the page is laid out for its new size
+  if (whole) requestAnimationFrame(() => requestAnimationFrame(() => replaceMenu(true)));
+}
+function replaceMenu(reveal) {
+  const menu = openCardMenu();
+  if (menu) placeMenu(menu, menu.classList.contains('is-up'), { reveal });
+}
+window.addEventListener('resize', () => {
+  if (innerWidth !== windowWidth) noteTurn('sized');
+  windowWidth = innerWidth;
+  replaceMenu(false);
+});
+if (screen.orientation?.addEventListener) screen.orientation.addEventListener('change', () => noteTurn('told'));
+else window.addEventListener('orientationchange', () => noteTurn('told'));
 document.addEventListener('click', (ev) => {
   const menu = ev.target.closest?.('.card-menu');
   if (!menu) return;

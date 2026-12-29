@@ -83,6 +83,22 @@ async function setup(t) {
   return { b, act, write, answer, stored, state, view };
 }
 
+// The menu of a card. reachAll brings each item to view inside the menu alone, and tells what a finger there would hit and
+// how tall it is.
+const itemsOf = (key) => `window.menu = () => card('${key}').querySelector('.card-menu');
+  window.panel = () => menu().querySelector('.ds-menu__panel');
+  window.reachAll = () => [...menu().querySelectorAll('.ds-menu__item')].map((x) => {
+    panel().scrollTop = x.offsetTop - panel().clientHeight / 2 + x.offsetHeight / 2;
+    const r = x.getBoundingClientRect(), seen = (y) => x.contains(document.elementFromPoint(r.x + r.width / 2, y));
+    return [x.textContent, r.height >= 44, seen(r.top + 2), seen(r.top + r.height / 2), seen(r.bottom - 2)];
+  })`;
+
+// The size of a phone's window and which way the device says it is held, together or one at a time.
+const hold = (page, [width, height], way) => page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true,
+  screenOrientation: way === 'landscape' ? { type: 'landscapePrimary', angle: 90 } : { type: 'portraitPrimary', angle: 0 } });
+const HIGH = [390, 844];
+const WIDE = [844, 390];
+
 const decision = (more = {}) => ({ state: 'you', ask: 'Which way?', suggest: 'Hold', options: ['Switch', 'Wait', 'Hold'], ...more });
 
 describe('One layout for every card', () => {
@@ -479,14 +495,7 @@ describe('One layout for every card', () => {
       for (let i = 0; i < 10; i += 1) await s.write(`busy-${i}`, { state: 'doing', body: 'Result: the first pass is in.', due_at: '2030-01-05T09:00:00Z' });
       const page = await s.view({ width, height, mobile: true });
       await page.open('busy-5');
-      await page.evalJs(`window.menu = () => card('busy-5').querySelector('.card-menu');
-        window.panel = () => menu().querySelector('.ds-menu__panel');
-        // Brings each item to view inside the menu alone, and tells what a finger there would hit and how tall it is.
-        window.reachAll = () => [...menu().querySelectorAll('.ds-menu__item')].map((x) => {
-          panel().scrollTop = x.offsetTop - panel().clientHeight / 2 + x.offsetHeight / 2;
-          const r = x.getBoundingClientRect(), seen = (y) => x.contains(document.elementFromPoint(r.x + r.width / 2, y));
-          return [x.textContent, r.height >= 44, seen(r.top + 2), seen(r.top + r.height / 2), seen(r.bottom - 2)];
-        })`);
+      await page.evalJs(itemsOf('busy-5'));
       const all = ['Snooze 24h', 'Cancel reminder', 'Copy link', 'Close card'];
       const names = await page.evalJs(`[...menu().querySelectorAll('.ds-menu__item')].map((x) => x.textContent)`);
       assert.equal(names.length, all.length);
@@ -509,6 +518,174 @@ describe('One layout for every card', () => {
         assert.deepEqual(await page.evalJs('reachAll()'), names.map((name) => [name, true, true, true, true]), `read again, button at ${Math.round(top)}`);
         await page.evalJs(`menu().querySelector('summary').click()`);
         await page.until('!menu().open');
+      }
+      await page.clean();
+    });
+  }
+
+  test('turning a phone while a card\'s menu is open leaves the menu on the screen, with every item in reach', { skip }, async (t) => {
+    const s = await setup(t);
+    for (let i = 0; i < 24; i += 1) await s.write(`busy-${i}`, { state: 'doing', body: 'Result: the first pass is in.', due_at: '2030-01-05T09:00:00Z' });
+    const page = await s.view(PHONE);
+    await page.open('busy-12');
+    await page.evalJs(`${itemsOf('busy-12')};
+      window.frames = (n = 4) => new Promise((done) => { const next = () => (n-- ? requestAnimationFrame(next) : done()); next(); });`);
+    const names = await page.evalJs(`[...menu().querySelectorAll('.ds-menu__item')].map((x) => x.textContent)`);
+    assert.equal(names.length, 4);
+    const turn = async (width, height) => {
+      await hold(page, [width, height], width > height ? 'landscape' : 'portrait');
+      await page.until(`innerWidth === ${width} && screen.orientation.type.startsWith('${width > height ? 'landscape' : 'portrait'}')`);
+      await page.evalJs('frames()');
+      await page.settled();
+    };
+    // Under the bar at the top, halfway, and low on the screen, where it opens upwards.
+    for (const share of [0.1, 0.5, 0.92]) {
+      await page.evalJs(`scrollBy({ top: menu().getBoundingClientRect().top - ${share} * innerHeight, behavior: 'instant' }); menu().querySelector('summary').click()`);
+      await page.until('menu().open');
+      await page.settled();
+      await page.evalJs('window.was = menu()');
+      for (const [width, height] of [[844, 390], [390, 844]]) {
+        await turn(width, height);
+        const where = `button at ${share}, turned to ${width}x${height}`;
+        assert.deepEqual(await page.evalJs('[menu() === was, menu().open]'), [true, true], 'not read again');
+        const { top, bottom, left, right } = await page.evalJs('panel().getBoundingClientRect().toJSON()');
+        assert.ok(top >= 0 && bottom <= height && left >= 0 && right <= width, `${where}: ${JSON.stringify([left, top, right, bottom])}`);
+        assert.deepEqual(await page.evalJs('reachAll()'), names.map((name) => [name, true, true, true, true]), where);
+        assert.equal(await page.evalJs(`(() => { const r = menu().getBoundingClientRect(); return menu().contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); })()`), true, `${where}: its button is in sight`);
+      }
+      await page.evalJs(`menu().querySelector('summary').click()`);
+      await page.until('!menu().open');
+    }
+    await page.clean();
+  });
+
+  for (const [order, turn] of [
+    ['before its new size', async (page, size, way, was) => { await hold(page, was, way); return () => hold(page, size, way); }],
+    ['after its new size', async (page, size, way, was, from) => { await hold(page, size, from); return () => hold(page, size, way); }],
+  ]) {
+    test(`a phone that tells of its turn ${order} brings the page to the button of an open menu once for each turn`, { skip }, async (t) => {
+      const s = await setup(t);
+      for (let i = 0; i < 24; i += 1) await s.write(`busy-${i}`, { state: 'doing', body: 'Result: the first pass is in.', due_at: '2030-01-05T09:00:00Z' });
+      const page = await s.view(PHONE);
+      await hold(page, HIGH, 'portrait');
+      await page.open('busy-12');
+      await page.evalJs(`${itemsOf('busy-12')};
+        window.heard = [];
+        addEventListener('resize', () => heard.push('size'));
+        screen.orientation.addEventListener('change', () => heard.push('turn'));
+        window.frames = (n = 4) => new Promise((done) => { const next = () => (n-- ? requestAnimationFrame(next) : done()); next(); });
+        // Whether the whole button lies clear of the bar at the top and of New task.
+        window.inSight = () => { const r = menu().getBoundingClientRect(); return r.top >= el('#top').getBoundingClientRect().bottom - 1 && r.bottom <= innerHeight - 63; };
+        scrollBy({ top: menu().getBoundingClientRect().top - 740, behavior: 'instant' });
+        menu().querySelector('summary').click()`);
+      await page.until('menu().open');
+      await page.settled();
+      for (const [size, way, was, from] of [[WIDE, 'landscape', HIGH, 'portrait'], [HIGH, 'portrait', WIDE, 'landscape']]) {
+        await page.evalJs('heard = []');
+        const rest = await turn(page, size, way, was, from);
+        await page.until('heard.length === 1');
+        await page.evalJs('frames()');
+        await rest();
+        await page.until('heard.length === 2');
+        assert.deepEqual(await page.evalJs('heard'), order === 'before its new size' ? ['turn', 'size'] : ['size', 'turn']);
+        await page.evalJs('frames()');
+        assert.deepEqual(await page.evalJs('[menu().open, inSight()]'), [true, true], `turned to ${way}`);
+        assert.ok((await page.evalJs('reachAll()')).every(([, ...ok]) => ok.every(Boolean)), 'every item in reach');
+        // Once: the owner scrolls on, a bar takes some of the height, and the page stays.
+        await page.evalJs(`heard = []; scrollBy({ top: 450, behavior: 'instant' })`);
+        const at = await page.evalJs('scrollY');
+        assert.equal(await page.evalJs('inSight()'), false);
+        await hold(page, [size[0], size[1] - 54], way);
+        await page.until('heard.length');
+        await page.evalJs('frames()');
+        assert.equal(await page.evalJs('scrollY'), at, `scrolled on after ${way}`);
+        await hold(page, size, way);
+        await page.until('heard.length === 2');
+        await page.evalJs('frames()');
+        await page.evalJs(`scrollBy({ top: menu().getBoundingClientRect().top - (innerHeight - 110), behavior: 'instant' })`);
+      }
+      await page.clean();
+    });
+  }
+
+  // The bar of the browser that goes away, a keyboard, a window dragged smaller and a pinch are no turning of the phone.
+  for (const [what, size, change] of [
+    ['the browser\'s own bar comes back under a finger that scrolls', PHONE, { height: 790, finger: true }],
+    ['a keyboard takes half the screen', PHONE, { height: 370 }],
+    ['a window on a computer is made narrower', {}, { width: 700 }],
+    ['the page is pinched larger', PHONE, { scale: 2 }],
+    ['a keyboard comes up under a finger in a window that was made wider before', PHONE, { before: [430, 844], height: 360, finger: true }],
+    ['a keyboard comes up under a finger after the phone was turned with no menu open', PHONE, { before: WIDE, height: 250, finger: true }],
+    ['a window on a tablet is dragged from high to wide', PHONE, { width: 900 }],
+    ['the phone tells of a turn, but its window keeps its width', PHONE, { height: 790, told: true }],
+  ]) {
+    test(`with a card's menu open the page stays where the owner scrolled it when ${what}`, { skip }, async (t) => {
+      const s = await setup(t);
+      for (let i = 0; i < 24; i += 1) await s.write(`busy-${i}`, { state: 'doing', body: 'Result: the first pass is in.', due_at: '2030-01-05T09:00:00Z' });
+      const page = await s.view(size);
+      if (size.mobile) await hold(page, HIGH, 'portrait');
+      if (change.before) {
+        await hold(page, change.before, change.before === WIDE ? 'landscape' : 'portrait');
+        await page.until(`innerWidth === ${change.before[0]}`);
+      }
+      await page.open('busy-12');
+      await page.evalJs(`${itemsOf('busy-12')};
+        window.told = 0; window.moves = 0;
+        addEventListener('resize', () => { told += 1; });
+        addEventListener('touchmove', (ev) => { moves += ev.isTrusted; }, { passive: true });
+        window.frames = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        scrollBy({ top: menu().getBoundingClientRect().top - Math.min(350, innerHeight - 110), behavior: 'instant' });
+        menu().querySelector('summary').click()`);
+      await page.until('menu().open');
+      await page.settled();
+      const start = await page.evalJs('scrollY');
+      const touch = (type, touchPoints = []) => page.send('Input.dispatchTouchEvent', { type, touchPoints });
+      if (change.finger) {
+        const { x, y } = await page.evalJs(`menu().querySelector('summary').getBoundingClientRect().toJSON()`);
+        await touch('touchStart', [{ x: x + 16, y: y + 18 }]);
+        for (let up = 25; up <= 350; up += 25) {
+          await touch('touchMove', [{ x: x + 16, y: y + 18 - up }]);
+          await page.evalJs('frames()');
+        }
+        await page.until(`moves === 14 && scrollY > ${start} && menu().getBoundingClientRect().bottom < 165`);
+      } else await page.evalJs(`scrollBy({ top: 450, behavior: 'instant' })`);
+      await page.evalJs('frames()');
+      const { bottom } = await page.evalJs('menu().getBoundingClientRect().toJSON()');
+      assert.ok(bottom < 165, `its button is out of sight: ${bottom}`);
+      const at = await page.evalJs('scrollY');
+      if (change.scale) {
+        await page.send('Emulation.setPageScaleFactor', { pageScaleFactor: change.scale });
+        await page.until(`visualViewport.scale === ${change.scale}`);
+      } else {
+        const to = [change.width ?? change.before?.[0] ?? size.width, change.height ?? size.height ?? 900];
+        if (change.told) {
+          await page.evalJs(`window.turns = 0; screen.orientation.addEventListener('change', () => { turns += 1; })`);
+          await hold(page, HIGH, 'landscape');
+          await page.until('turns === 1');
+        }
+        if (size.mobile) await hold(page, to, change.told || change.before === WIDE ? 'landscape' : 'portrait');
+        else await page.resize(...to, false);
+        await page.until('told');
+      }
+      await page.evalJs('frames()');
+      await page.evalJs('frames()');
+      assert.equal(await page.evalJs('menu().open'), true);
+      // A new width sets the lines anew, so there it is the button that tells: it is not brought back.
+      if (change.width) assert.ok(await page.evalJs('menu().getBoundingClientRect().bottom') < 165, 'pulled back to the menu');
+      else assert.equal(await page.evalJs('scrollY'), at);
+      if (change.told) {
+        // Long after, the window gets another width. That word of the device was for no turn.
+        await page.evalJs(`(() => { const now = performance.now.bind(performance); performance.now = () => now() + 60_000; told = 0; })()`);
+        await hold(page, [600, 790], 'landscape');
+        await page.until('told');
+        await page.evalJs('frames()');
+        await page.evalJs('frames()');
+        assert.ok(await page.evalJs('menu().getBoundingClientRect().bottom') < 165, 'pulled back to the menu');
+      }
+      if (change.finger) {
+        await touch('touchEnd');
+        await page.evalJs('frames()');
+        assert.equal(await page.evalJs('scrollY'), at, 'nor when the finger is lifted');
       }
       await page.clean();
     });
