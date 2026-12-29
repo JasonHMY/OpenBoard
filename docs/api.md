@@ -311,13 +311,19 @@ The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`)
 
 #### Older answers the owner still has something to do with
 
-Beyond the newest 50, `answered` keeps a reply to an independent question (`ask_owner`), given to an agent that has not
-been removed, while either holds:
+Beyond the newest 50, `answered` keeps a reply of an agent that has not been removed while either holds:
 
 - the agent has never fetched it;
-- its receipt is `failed` or `checking`. It can be sent again or reopened at any time.
+- its receipt is `failed` or `checking`, and it answers an independent question or a card that is not `done` and still
+  held by that agent.
 
-A reply that was fetched but never acknowledged is not kept. Nor is the old one after a retry or a reopen.
+A `failed` or `checking` reply to an independent question can be sent again or reopened at any time. One of a card can be
+only while the card is `waiting` for that same agent: while it asks something new (`you`), or is `doing`, `queued`,
+`todo` or `stopped`, the reply stays listed but `POST /owner/reply/retry` answers `409 card_state_changed`. A card that
+is `done` or held by another agent has nothing to send it again for, so it is not kept.
+
+A reply that was fetched but never acknowledged is not kept. Nor is the old one after a retry, a reopen or a
+reassignment, nor the last answer of a card that is not asking again, which `last_reply` tells of.
 
 #### What became of the last answer
 

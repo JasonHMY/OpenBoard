@@ -317,6 +317,56 @@ describe('Answers that have not arrived', () => {
     assert.equal(JSON.stringify(after).length, JSON.stringify(before).length);
   });
 
+  test('one a card got before its last question stays in the list while its agent has the card, and can be sent again', async (t) => {
+    const s = await setup(t);
+    const ask = (key, n, agent) => s.write(key, { state: 'you', ask: `${key} asks ${n}?` }, agent);
+    const answer = async (key, n, fate) => {
+      const id = await s.reply(key, { text: `${n} ${key}` });
+      if (fate) await s.receipt(id, fate);
+      return id;
+    };
+    const id = {};
+    const first = async (key, fate = 'failed') => { await ask(key, 1); id[key] = await answer(key, 1, fate); };
+    // It asks again.
+    for (const [key, fate] of [['asks', 'failed'], ['unsure', 'checking'], ['unread', null], ['fine', 'delivered']]) { await first(key, fate); await ask(key, 2); }
+    // It has the next answer as well.
+    for (const state of ['waiting', 'doing', 'done']) {
+      await first(state);
+      await ask(state, 2);
+      await answer(state, 2, 'delivered');
+      if (state !== 'waiting') await s.write(state, { state });
+    }
+    // The next answer was taken back, or opened again.
+    await first('undone');
+    await ask('undone', 2);
+    const held = await s.reply('undone', { undo_window_ms: 15000 });
+    assert.equal((await s.owner('POST', '/owner/reply/undo', { reply_id: held })).status, 200);
+    await first('reopened');
+    await ask('reopened', 2);
+    assert.equal((await s.owner('POST', '/owner/reply/retry', { reply_id: await answer('reopened', 2, 'failed'), action: 'reopen' })).status, 200);
+    // Another agent took the card over, and this one asks nothing new.
+    await first('taken');
+    await ask('taken', 2, 'helper');
+    await first('last');
+    await s.write('last', { state: 'doing' });
+
+    const kept = ['asks', 'doing', 'reopened', 'undone', 'unread', 'unsure', 'waiting'];
+    await s.bury(kept.map((key) => id[key]));
+    const list = await listed(s);
+    assert.deepEqual(Object.fromEntries(Object.entries(list).map(([key, r]) => [key, r[0]])), Object.fromEntries(kept.map((key) => [key, id[key]])));
+    assert.equal((await s.last('last')).receipt, 'failed', 'the card tells of its last answer itself');
+
+    // What is left out could not have been sent again, and what stays not while the card asks something new or is at work.
+    const retry = async (key) => (await s.owner('POST', '/owner/reply/retry', { reply_id: id[key], action: 'retry' }));
+    for (const key of ['done', 'taken', 'asks', 'doing']) assert.equal((await retry(key)).data.error, 'card_state_changed', key);
+    // It can be once the card waits for the agent.
+    assert.equal((await retry('waiting')).status, 200);
+    await answer('asks', 2, 'delivered');
+    const again = await retry('asks');
+    assert.equal(again.status, 200, JSON.stringify(again.data));
+    assert.deepEqual((await listed(s)).asks, [again.data.reply_id_str, ...FATES.queued]);
+  });
+
   test('the questions page shows it and sends it again', { skip }, async (t) => {
     const s = await setup(t);
     await s.write('busy', { state: 'doing' });

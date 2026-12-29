@@ -1,0 +1,2 @@
+- Fixed: For a card, that page keeps an earlier answer once the card has asked something new; the card shows its latest answer itself. One that was not picked up stays while its agent has not been removed.
+- Fixed: Such an earlier answer that was refused or marked for checking stays only while the same agent has the unfinished card, and can be sent again once the card waits for that agent.

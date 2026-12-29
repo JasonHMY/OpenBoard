@@ -266,6 +266,7 @@ describe('The first card is echoed in the page language', { skip }, () => {
     await newCard(first, 'bare', { state: 'done', ask: undefined, options: undefined });
     const reused = await newCard(first, 'reused');
     await reply((q) => q.key === 'welcome-reused', { option: en.welcomeTour });
+    await arrived(b, 'reused');
     const next = await b.addAgent('next', { permissions: { v: 1, projects: ['general'], actions: '*' } });
     const { card } = (await b.act(reused, 'read_card', { project: 'general', key: 'welcome-reused' })).data;
     const asked = await b.act(next, 'write_card', { project: 'general', key: card.key, base: card.write_base, state: 'you', ask: 'Which page?' });
