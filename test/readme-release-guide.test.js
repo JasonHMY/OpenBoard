@@ -8,15 +8,15 @@ import { REPO } from './helpers.js';
 
 const read = (rel) => fs.readFileSync(path.join(REPO, rel), 'utf8');
 
-const EXPECTED_EN_FIRST_LINE =
-  '> Use the current OpenBoard checkout or clone https://github.com/JasonHMY/OpenBoard if absent, ' +
+const EXPECTED_EN_PROMPT =
+  'Use the current OpenBoard checkout or clone https://github.com/JasonHMY/OpenBoard if absent, ' +
   'then follow AGENT_INSTALL.md to install or resume in a private folder with its own HOME, BOARD_HOME, ' +
   'port and scratch project instructions, keep my data, leave global settings, existing projects and ' +
   'startup services alone, open the owner page in my local browser without showing credentials or ' +
   'answering for me, and post one welcome card and acknowledge only my reply to it.';
 
-const EXPECTED_ZH_FIRST_LINE =
-  '> \u8bf7\u4f18\u5148\u7528\u5f53\u524d\u7684 OpenBoard \u6e90\u7801\uff0c\u6ca1\u6709\u5c31\u4ece ' +
+const EXPECTED_ZH_PROMPT =
+  '\u8bf7\u4f18\u5148\u7528\u5f53\u524d\u7684 OpenBoard \u6e90\u7801\uff0c\u6ca1\u6709\u5c31\u4ece ' +
   'https://github.com/JasonHMY/OpenBoard \u4e0b\u8f7d\uff0c\u6309 AGENT_INSTALL.md \u5728\u72ec\u7acb\u76ee\u5f55' +
   '\u5b89\u88c5\u6216\u7eed\u7528\uff0c\u9694\u79bb HOME\u3001BOARD_HOME \u548c\u7aef\u53e3\uff0c\u53ea\u5199' +
   '\u4e34\u65f6\u9879\u76ee\u8bf4\u660e\uff0c\u4fdd\u7559\u6570\u636e\uff0c\u4e0d\u6539\u5168\u5c40\u6216\u73b0\u6709' +
@@ -45,11 +45,27 @@ function headingAnchors(text) {
 }
 
 describe('README release guide alignment', () => {
-  test('English and Chinese READMEs keep verbatim first-line agent prompts with real repo URL and entry', () => {
+  test('both READMEs say what OpenBoard is, show it, then give the verbatim agent prompt to copy', () => {
+    const squash = (s) => s.replace(/\s+/g, '');
+    for (const [file, prompt, heading] of [['README.md', EXPECTED_EN_PROMPT, 'Quick Start'],
+      ['README.zh-CN.md', EXPECTED_ZH_PROMPT, '\u5feb\u901f\u5f00\u59cb']]) {
+      const text = read(file);
+      const block = /```text\n([\s\S]*?)\n```/.exec(section(file, heading));
+      assert.ok(block, `${file} needs a copyable prompt under ${heading}`);
+      if (file === 'README.md') assert.equal(block[1].replace(/\n/g, ' '), prompt);
+      assert.equal(squash(block[1]), squash(prompt), `${file} prompt wording`);
+      assert.equal(squash(text).split(squash(prompt)).length, 2, `${file} must give the prompt once`);
+      // GitHub does not wrap code blocks: 32 columns fit beside the copy button on a phone,
+      // and a CJK character takes 1.7. Only the repository URL may scroll.
+      for (const line of block[1].split('\n').filter((l) => !/^https:\S+$/.test(l))) {
+        const columns = [...line].reduce((sum, ch) => sum + (ch > '\u2e7f' ? 1.7 : 1), 0);
+        assert.ok(columns <= 32.5, `${file} prompt line is too wide for a phone: ${line}`);
+      }
+      const order = ['<h1>OpenBoard</h1>', '<p><strong>', 'docs/assets/hero-light.png', `\n## ${heading}\n`, block[1], 'mkdir -m 700']
+        .map((mark) => text.indexOf(mark));
+      assert.ok(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1])), `${file} order: ${order}`);
+    }
     const en = read('README.md');
-    const zh = read('README.zh-CN.md');
-    assert.equal(en.split('\n')[0], EXPECTED_EN_FIRST_LINE);
-    assert.equal(zh.split('\n')[0], EXPECTED_ZH_FIRST_LINE);
 
     // README.md stays pure ASCII except the single controlled Chinese language-switcher link.
     const enStripped = en.replace(/<a href="\.\/README\.zh-CN\.md">\u7b80\u4f53\u4e2d\u6587<\/a>/, '');
@@ -108,6 +124,20 @@ describe('README release guide alignment', () => {
     for (const m of installDoc.matchAll(/\(README\.md#([^)]+)\)/g)) {
       assert.equal(enAnchors.has(m[1]), true, `README.md missing anchor #${m[1]} referenced by AGENT_INSTALL.md`);
     }
+  });
+
+  test('manual install points first-card readers to Option A and does not promise a page without a desktop', () => {
+    for (const [file, heading, anchor, empty] of [
+      ['README.md', 'Manual Install', '(#option-a-local-board-in-a-private-folder)', /a new board is empty/],
+      ['README.zh-CN.md', '\u624b\u52a8\u5b89\u88c5', '(#\u65b9\u6848-a\u5728\u72ec\u7acb\u76ee\u5f55\u5b89\u88c5\u672c\u673a\u7248)', /\u65b0\u770b\u677f\u662f\u7a7a\u7684/]]) {
+      const manual = section(file, heading);
+      const up = manual.indexOf('(`./bin/board up`)') + manual.indexOf('\uff08`./bin/board up`\uff09') + 1;
+      const at = manual.indexOf(anchor);
+      assert.ok(at >= 0 && at < up, `${file} must name Option A before manual host mode`);
+      assert.match(manual.slice(up).split('\n')[0], empty, file);
+      assert.equal(read(file).split('(AGENT_INSTALL.md#recovery)').length, 3, `${file} needs both recovery links`);
+    }
+    assert.ok(headingAnchors(read('AGENT_INSTALL.md')).has('recovery'));
   });
 
   test('inline customization JSON examples in both READMEs pass src/settings.js validation', (t) => {

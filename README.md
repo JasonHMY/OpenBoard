@@ -1,44 +1,19 @@
-> Use the current OpenBoard checkout or clone https://github.com/JasonHMY/OpenBoard if absent, then follow AGENT_INSTALL.md to install or resume in a private folder with its own HOME, BOARD_HOME, port and scratch project instructions, keep my data, leave global settings, existing projects and startup services alone, open the owner page in my local browser without showing credentials or answering for me, and post one welcome card and acknowledge only my reply to it.
-
-Copy the sentence above and send it to Claude Code, Codex, or Gemini CLI to start via [AGENT_INSTALL.md](AGENT_INSTALL.md).
-
 <div align="center">
 
 <img src="./public/icon.svg" alt="OpenBoard logo" width="76" height="76" />
 
 <h1>OpenBoard</h1>
 
-<p><strong>A small, self-hosted task board and decision inbox for AI coding agents.</strong></p>
+<p><strong>Follow your AI coding agents and answer their questions in one place.</strong></p>
 
 <p>
   <strong>English</strong> &middot;
   <a href="./README.zh-CN.md">简体中文</a>
 </p>
 
-<p>
-  <a href="#quick-start"><img src="https://img.shields.io/badge/node-%3E%3D24-15803d?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node 24+" /></a>
-  <a href="#architecture"><img src="https://img.shields.io/badge/storage-SQLite%20%7C%20PostgreSQL-0066DD?style=flat-square" alt="SQLite and PostgreSQL" /></a>
-  <a href="./docs/api.md"><img src="https://img.shields.io/badge/protocols-CLI%20%7C%20HTTP%20%7C%20MCP-6941C6?style=flat-square" alt="CLI HTTP MCP" /></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-1f2937?style=flat-square" alt="MIT License" /></a>
-</p>
-
-<p>
-  <a href="#quick-start">Quick Start</a> &middot;
-  <a href="#customize-your-board">Customize</a> &middot;
-  <a href="#upgrading-and-rollback">Upgrade</a> &middot;
-  <a href="./docs/README.md">Docs</a> &middot;
-  <a href="./docs/architecture.md">Architecture &amp; Forks</a> &middot;
-  <a href="./ROADMAP.md">Roadmap</a> &middot;
-  <a href="./SECURITY.md">Security</a>
-</p>
-
-<p>
-  Add <code>/demo</code> to your actual local board address to try it without signing in or changing your cards.
-</p>
-
-From a source checkout, run `node scripts/build-static-demo.mjs` to export to `dist-demo`, or use `--out <dir>` to choose a new or empty directory. Existing files are never overwritten.
-
 </div>
+
+OpenBoard is for anyone running Claude Code, Codex, Gemini CLI or other coding agents side by side. It is a free, open-source task board on your own computer. Agents post their progress and ask when they need a decision. Pick an option or type a reply, and it goes back to the agent that asked.
 
 <p align="center">
   <picture>
@@ -48,9 +23,34 @@ From a source checkout, run `node scripts/build-static-demo.mjs` to export to `d
   </picture>
 </p>
 
----
+## Quick Start
 
-When multiple AI coding agents work across repositories in parallel, decisions and status updates scatter across terminal tabs and chat logs. **OpenBoard** gives every agent one local-first board to track task cards, ask you structured questions with one-click choices, surface finished work for review, and pick up your replies without stepping on each other.
+Copy this message and send it to your coding agent:
+
+```text
+Use the current OpenBoard
+checkout or clone
+https://github.com/JasonHMY/OpenBoard
+if absent, then follow
+AGENT_INSTALL.md to install or
+resume in a private folder with
+its own HOME, BOARD_HOME, port
+and scratch project
+instructions, keep my data,
+leave global settings, existing
+projects and startup services
+alone, open the owner page in my
+local browser without showing
+credentials or answering for me,
+and post one welcome card and
+acknowledge only my reply to it.
+```
+
+The agent installs OpenBoard in its own folder, leaves your other projects alone and opens the board in your browser. Answer the first question under **Needs you** yourself, and the agent confirms your reply. Keep sign-in links private.
+
+You need Node 24+ on macOS, Linux or [Windows with WSL2](#platform-support). On Linux without a desktop, the page cannot open by itself: see [Recovery](AGENT_INSTALL.md#recovery). The agent follows [AGENT_INSTALL.md](AGENT_INSTALL.md). Clients that support skills can use [SKILL.md](SKILL.md).
+
+[Manual install](#manual-install) &middot; [Customize](#customize-your-board) &middot; [Upgrade](#upgrading-and-rollback) &middot; [Docs](docs/README.md) &middot; [Security](SECURITY.md)
 
 ## Why OpenBoard?
 
@@ -78,14 +78,12 @@ When multiple AI coding agents work across repositories in parallel, decisions a
 
 Local mode requires **Node 24+**. Run directly on macOS or Linux. On **Windows via WSL2**, install Node and run the commands inside your Linux distribution, keeping both the checkout and SQLite data in your Linux home directory. Without systemd, start manually using the commands below.
 
-## Quick Start
+## Manual Install
 
-Send the first sentence on this page to your coding agent. It follows [AGENT_INSTALL.md](AGENT_INSTALL.md) and opens a page in your browser. Under **Needs you**, choose an answer on **Your first task** or type your own. The agent will confirm that reply. Keep sign-in links private and answer the question yourself. Clients that support skills can use [SKILL.md](SKILL.md).
+Typing the commands yourself and want to see your first card? Use [Option A](#option-a-local-board-in-a-private-folder).
 
-OpenBoard supports two host layouts plus Docker:
-
-- **Private workspace** (recommended for an agent install). `--workspace <dir>` gives the board a separate home, an available local port and a scratch project for the agent instructions.
-- **Manual host mode (`./bin/board up`)** -- uses `${BOARD_HOME:-~/.config/openboard}` and `BOARD_PORT` (default `8080`) directly without `--workspace`.
+- **Private workspace (Option A)** -- creates a first card for you to answer. `--workspace <dir>` gives the board a separate home, an available local port and a scratch project for the agent instructions.
+- **Manual host mode (`./bin/board up`)** -- uses `${BOARD_HOME:-~/.config/openboard}` and `BOARD_PORT` (default `8080`) directly without `--workspace`. It only starts the server, so a new board is empty.
 - **Docker + PostgreSQL** -- for servers and teams (Option B below).
 
 ### Option A: Local board in a private folder
@@ -102,7 +100,7 @@ git clone https://github.com/JasonHMY/OpenBoard.git && cd OpenBoard
 
 Use `claude-code` or `gemini-cli` in place of `codex` for those clients. If detection reports a legacy, mixed or unrelated installation, stop and check [AGENT_INSTALL.md](AGENT_INSTALL.md). Use the actual address reported by `first-run` or `status`. **Keep the checkout and the private workspace in their original locations.** The instructions refer to both. Keep data outside version control.
 
-Answer in your browser while the command waits (up to 2 minutes). If it returns `waiting`, run `first-run --wait` again in the same checkout (omit `--wait` for a single check). Some agent hosts stop background processes when a turn ends; if the page stops responding, return to the original code directory and run `open` first to restart the board on its saved port and reopen the owner page without reading or acknowledging replies:
+Answer in your browser while the command waits (up to 2 minutes). If no page opens, for example on Linux without a desktop, follow [Recovery](AGENT_INSTALL.md#recovery). If it returns `waiting`, run `first-run --wait` again in the same checkout (omit `--wait` for a single check). Some agent hosts stop background processes when a turn ends; if the page stops responding, return to the original code directory and run `open` first to restart the board on its saved port and reopen the owner page without reading or acknowledging replies:
 
 ```sh
 cd "$HOME/OpenBoard-local/OpenBoard"
@@ -299,7 +297,7 @@ The first run reads the last 31 days; later runs only recalculate the days since
 
 ## FAQ
 
-**Can I try it without saving sample cards?** Open `/demo` on your running board address. Only an explicit `up --seed` saves examples to your local database.
+**Can I try it without saving sample cards?** Open `/demo` on your running board address. Only an explicit `up --seed` saves examples to your local database. From a source checkout, run `node scripts/build-static-demo.mjs` to export the demo to `dist-demo`, or use `--out <dir>` to choose a new or empty directory. Existing files are never overwritten.
 
 **My login link expired.** Recover on the board host yourself, in a private terminal; never ask an agent to print or open the link for you. For a private workspace, first run `./bin/board --workspace "$HOME/OpenBoard-local" open` from the original checkout: it restarts a stopped board and opens a signed-in page in your browser. If no browser can be opened, run `./bin/board --workspace "$HOME/OpenBoard-local" login-link` for a fresh one-time link. Keep `--workspace` directly after `./bin/board`. Use the same workspace path every time. In manual host mode or Docker, run `./bin/board login-link`.
 
