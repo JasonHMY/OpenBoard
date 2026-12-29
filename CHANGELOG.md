@@ -9,6 +9,23 @@ Contributors add fragment files under `changelog.d/` instead of editing this fil
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
+### Changed
+
+- Open both READMEs with what OpenBoard is, who it is for and a screenshot, then give the agent install message as a copyable block with short lines for phones.
+- The README screenshots show the new card layout, and the Chinese README now shows the board in Chinese.
+- Every open card now reads in the same order: the question and its buttons, up to three things to know, one line of progress, then Details. Older progress, folded parts and long blocks are in Details.
+- Snooze, resume, copy link and close moved into a menu at the end of the open card.
+- Only a card that waits for your answer keeps a light orange ground.
+- The option that a suggestion names word for word comes first. Any other suggestion keeps its own line under the buttons, and no option is marked.
+- On a card that no longer waits, an answer stays in sight, with its delivery, until it has reached its agent, however many answers came after it. `/owner/state` and `/owner/search` give each card this as `last_reply`.
+- A long web address in a card is shortened to its site and last part. Pressed or copied, it is the whole address.
+
+### Fixed
+
+- A reply or task that its agent had fetched before it was removed is no longer said to be unread.
+
 ## [0.3.0] - 2026-12-29
 
 ### Added

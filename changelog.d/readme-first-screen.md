@@ -1,1 +1,0 @@
-- Changed: Open both READMEs with what OpenBoard is, who it is for and a screenshot, then give the agent install message as a copyable block that fits on a phone.
