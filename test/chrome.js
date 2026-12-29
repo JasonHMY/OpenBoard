@@ -215,8 +215,9 @@ export async function openBoardPage(t, b, { width = 1280, height = 900, mobile =
     }
     throw new Error(`Timed out: ${expr}\n${errors.join('\n')}`);
   };
-  const press = async (key, code = key, windowsVirtualKeyCode = 0) => {
-    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode });
+  // text: what the key types. Without it Enter ('\r') is only told to the page and presses no button.
+  const press = async (key, code = key, windowsVirtualKeyCode = 0, text = undefined) => {
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode, text });
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode });
   };
   const clean = async () => {

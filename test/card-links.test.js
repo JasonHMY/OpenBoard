@@ -48,6 +48,10 @@ async function open(t, b, options = {}) {
   };
 }
 const copyButton = (id) => `el('[data-card="${id}"] [data-action="link"]')`;
+const menuButton = (id) => `el('[data-card="${id}"] .card-menu > summary')`;
+// The menu stands open and still, or is gone.
+const menuIs = (id, open) => `(() => { const m = ${menuButton(id)}.parentElement; return m.open === ${open} && !m.hasAttribute('data-closing')
+  && !m.getAnimations({ subtree: true }).some((a) => a.playState === 'running'); })()`;
 
 describe('A card has its own address', () => {
   test('every open card copies an address that holds the board and the card, and nothing else', { skip }, async (t) => {
@@ -58,23 +62,38 @@ describe('A card has its own address', () => {
     await evalJs(`history.replaceState(null, '', '/?from=mail#t=not-a-real-token')`);
     await evalJs(`unfold('[data-card="web/busy"]')`);
     await until(`!el('[data-card="web/busy"] .card-body-outer').inert`);
-    await evalJs(`${copyButton('web/busy')}.focus()`);
-    await press('Enter', 'Enter', 13);
-    await evalJs(`${copyButton('web/busy')}.click()`);
-    await until(`copied.length`);
-    assert.equal(await evalJs(`copied.at(-1)`), `${b.base}/#card=web/busy`);
+    // With the keyboard alone: the menu's button, down to Copy link, and Enter.
+    const focused = (id) => evalJs(`document.activeElement === ${id}`);
+    const enter = () => press('Enter', 'Enter', 13, '\r');
+    const copyByKeys = async (id, tabs) => {
+      const before = await evalJs('copied.length');
+      await evalJs(`${menuButton(id)}.focus()`);
+      await enter();
+      await until(menuIs(id, true));
+      for (let i = 0; i < tabs; i += 1) await press('Tab', 'Tab', 9);
+      assert.equal(await focused(copyButton(id)), true, `${id}: Copy link has the keyboard`);
+      await enter();
+      await until(`copied.length > ${before}`);
+      // Pressed, the menu folds away and the keyboard is back on its button.
+      await until(menuIs(id, false));
+      assert.equal(await focused(menuButton(id)), true);
+      assert.deepEqual(await evalJs(`copied.slice(${before})`), [`${b.base}/#card=${id}`], 'copied once');
+    };
+    await copyByKeys('web/busy', 2);
     await until(`el('#async-pill').textContent.includes('Link copied')`);
 
     // A finished card can only be copied from.
     await evalJs(`unfold('[data-card="web/ship.v2_final"]')`);
+    await until(`!el('[data-card="web/ship.v2_final"] .card-body-outer').inert`);
     assert.deepEqual(await evalJs(`all('[data-card="web/ship.v2_final"] .card-actions button').map((x) => x.textContent)`), ['Copy link']);
-    await evalJs(`${copyButton('web/ship.v2_final')}.click()`);
-    assert.equal(await evalJs(`copied.at(-1)`), `${b.base}/#card=web/ship.v2_final`);
-    // A refresh keeps the keyboard on the button.
+    await copyByKeys('web/ship.v2_final', 1);
+    // A refresh keeps the menu open and the keyboard on the button.
+    await evalJs(`${menuButton('web/busy')}.click()`);
+    await until(menuIs('web/busy', true));
     await evalJs(`${copyButton('web/busy')}.focus()`);
     await evalJs(`poll()`);
     await evalJs(`new Promise((r) => setTimeout(r, 100))`);
-    assert.equal(await evalJs(`document.activeElement === ${copyButton('web/busy')}`), true);
+    assert.equal(await evalJs(`document.activeElement === ${copyButton('web/busy')} && document.activeElement.checkVisibility()`), true);
     await clean();
   });
 
@@ -292,12 +311,20 @@ describe('A card has its own address', () => {
     await shown('web/busy');
     for (const [label, said] of [['Copy link', 'Link copied'], ['\u590d\u5236\u7f51\u5740', '\u7f51\u5740\u5df2\u590d\u5236']]) {
       if (said !== 'Link copied') await evalJs(`el('#lang-top').click()`);
-      const [x, y, height, text] = await evalJs(`(() => { const x = ${copyButton('web/busy')}; x.scrollIntoView({ block: 'center' });
-        const r = x.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2, r.height, x.textContent]; })()`);
-      assert.ok(height >= 44, `${height}`);
-      assert.equal(text, label);
-      await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
-      await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      // Touched where it stands, with nothing over it.
+      const touch = async (button) => {
+        const [x, y, width, height, text, clear] = await evalJs(`(() => { const x = ${button}; x.scrollIntoView({ block: 'center' });
+          const r = x.getBoundingClientRect(), at = [r.x + r.width / 2, r.y + r.height / 2];
+          return [...at, r.width, r.height, x.textContent, x.contains(document.elementFromPoint(...at))]; })()`);
+        assert.ok(width >= 44 && height >= 44 && clear, `${button}: ${[width, height, clear]}`);
+        await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+        await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        return text;
+      };
+      await until(menuIs('web/busy', false));
+      await touch(menuButton('web/busy'));
+      await until(menuIs('web/busy', true));
+      assert.equal(await touch(copyButton('web/busy')), label);
       await until(`el('#async-pill').textContent.includes(${JSON.stringify(said)})`);
       assert.equal(await evalJs(`document.documentElement.scrollWidth`), 390);
     }

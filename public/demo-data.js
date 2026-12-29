@@ -1022,7 +1022,16 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
               .map((x) => x.id),
           };
         }
-        return { ...c, agent_stale: agentStale, reply_issue: replyIssue, pending_undo: pendingUndo, unclaimed_reply: unclaimedReply };
+        const lastReply = latestR && latestR.reply === c.last_answer ? {
+          reply_id: latestR.reply_id,
+          reply_id_str: latestR.reply_id_str,
+          receipt: latestR.receipt,
+          refusal: latestR.refusal,
+          fetched_at: latestR.fetched_at,
+          reply_withdrawn_at: latestR.reply_withdrawn_at,
+          question: latestR.body,
+        } : null;
+        return { ...c, agent_stale: agentStale, reply_issue: replyIssue, pending_undo: pendingUndo, unclaimed_reply: unclaimedReply, last_reply: lastReply };
       });
 
       return {

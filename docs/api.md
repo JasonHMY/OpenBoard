@@ -280,7 +280,7 @@ The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`)
 - `GET /owner/state`: board snapshot including `projects`, `cards` (the newest 1000, and `has_older_cards` says there
   may be older ones; each with computed `reply_issue`, `pending_undo`, and `agent_stale`: the holder was removed, or
   has been silent for two hours while the card is `doing` or while it has not fetched an owner reply on a `waiting`
-  card; and `unclaimed_reply`, below), open `questions`, recent `answered` (with `superseded_by` and
+  card; `unclaimed_reply` and `last_reply`, below), open `questions`, recent `answered` (with `superseded_by` and
   `hold_until`), paginated `open_tasks` (`tasks_after` / `tasks_limit`), `recent_tasks`, `agents` (each with `access`)
   and `access_changes` (the latest 30 switch changes, each with what `undo` would restore, or `null`). Repeat
   `keep=project/key` (up to 50) to have `cards` carry those cards as well, however old they are.
@@ -307,6 +307,26 @@ The page uses `/owner/*` with an owner session (`Authorization: Bearer wbs_...`)
   decision (`action: "reopen"`, cancels the failed reply and returns a `waiting` card to `you`) for `failed`,
   `checking`, or returned replies (`409` guards: `already_handled`, `already_delivered`, `not_retryable`,
   `agent_revoked`, `question_superseded`, `card_state_changed`). The third action, `reassign`, is below.
+
+#### What became of the last answer
+
+A card keeps the owner's last answer as `last_answer`. `last_reply`, in `cards` of both `/owner/state` and
+`/owner/search`, says what became of it, however many answers came after it (`answered` holds the newest 50 of the whole
+board):
+
+```json
+{
+  "reply_id": 42, "reply_id_str": "42", "receipt": "delivered", "refusal": null,
+  "fetched_at": "...", "reply_withdrawn_at": null, "question": "Ship today?"
+}
+```
+
+The fields mean what they mean in `answered`: `receipt` is `delivered`, `checking`, `failed` or `null` (no receipt yet).
+`reply_withdrawn_at` is set when the agent was removed before it confirmed the reply; if `fetched_at` is set as well, the
+agent had fetched it and may have acted on it. `question` is the question the answer was given to, which the card's `ask`
+may no longer be. A reply that was sent again or handed over is the new one. `last_reply` is `null` when the card has no
+answer, or when no single record of the board fits the one it shows. An answer to an independent question about the card (`ask_owner`) never counts. Agents do not get this
+field.
 
 #### Replies nobody fetched
 
