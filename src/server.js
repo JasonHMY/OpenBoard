@@ -695,7 +695,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
                   order by c.updated_at desc, c.id desc limit ${STATE_CARDS}`),
       pool.query(OPEN_QUESTIONS_SQL),
       pool.query(`select q.id, q.source, q.card_id, q.agent_id, a.label as agent_label, a.revoked_at as agent_revoked_at, p.name as project,
-                         q.card_key as key, q.body, q.created_at, q.answered_at, q.withdrawn_at, q.superseded_by,
+                         q.card_key as key, q.body, q.options, q.created_at, q.answered_at, q.withdrawn_at, q.superseded_by,
                          r.id as reply_id, r.body as reply, r.reply_kind, r.fetched_at, r.acked_at, r.receipt, r.refusal,
                          r.withdrawn_at as reply_withdrawn_at, r.hold_until as reply_hold_until
                   from messages q join agents a on a.id = q.agent_id join projects p on p.id = q.project_id

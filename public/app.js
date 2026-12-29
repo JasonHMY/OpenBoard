@@ -141,15 +141,20 @@ const fill = (key, values) => t(key).replace(/\{(\w+)\}/g, (_, name) => values[n
 const tKnown = (key) => (key ? (STRINGS[ui.lang]?.[key] ?? STRINGS.en[key] ?? '') : '');
 const $ = (id) => document.getElementById(id);
 // The card first-run makes (src/first-run.js) is stored in English. The page shows its title, and its own question and
-// options, in the page's language only while they are exactly as written. Nothing stored or sent changes.
+// options, in the page's language only where they are exactly as written. Nothing stored or sent changes.
 const WELCOME = new Map(['welcomeAsk', 'welcomeTour', 'welcomeCustomize'].map((key) => [STRINGS.en[key], key]));
 const welcomeWord = (text) => (WELCOME.has(text) ? t(WELCOME.get(text)) : text);
 const welcomeOptions = (options) => JSON.stringify(options) === JSON.stringify([STRINGS.en.welcomeTour, STRINGS.en.welcomeCustomize]);
-const isWelcomeCard = (c) => c?.project === 'general' && c.key === `welcome-${c.holder}`
-  && c.title === STRINGS.en.welcomeTitle && c.ask === STRINGS.en.welcomeAsk && welcomeOptions(c.options);
+// Closing a card clears its question and options; its title is still the first card's.
+const isWelcomeCard = (c) => c?.project === 'general' && c.key === `welcome-${c.holder}` && c.title === STRINGS.en.welcomeTitle
+  && ((c.ask === STRINGS.en.welcomeAsk && welcomeOptions(c.options)) || (c.state === 'done' && !c.ask && !c.options));
 const cardTitle = (c) => isWelcomeCard(c) ? t('welcomeTitle') : c.title;
-const isWelcomeQuestion = (q) => q?.source === 'card_you' && q.body === STRINGS.en.welcomeAsk && welcomeOptions(q.options)
-  && isWelcomeCard(ui.data?.cards.find((c) => c.project === q.project && c.key === q.key));
+// An answered question is told by itself: its card may have moved on.
+const isWelcomeQuestion = (q) => q?.source === 'card_you' && q.project === 'general' && q.key === `welcome-${q.agent_id}`
+  && q.body === STRINGS.en.welcomeAsk && welcomeOptions(q.options);
+const shownWord = (q, text) => (isWelcomeQuestion(q) ? welcomeWord(text) : text);
+// A reply is one of the first card's words only when its option was pressed; typed words stay as typed.
+const shownReply = (q) => (q.reply_kind === 'option' ? shownWord(q, q.reply) : q.reply);
 
 const currentLocale = () => (ui.lang === 'zh' ? 'zh-CN' : 'en-US');
 const prefersReducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
@@ -877,7 +882,7 @@ function labelReplyUndo(entries) {
     // Independent questions can share a card, and different cards can share a title.
     const title = q.key && aboutCard(q);
     const repeated = ui.data.cards.some(c => c.project === q.project && c.key !== q.key && cardTitle(c) === title);
-    const question = entries.length === 1 || !title || repeated ? q.body : '';
+    const question = entries.length === 1 || !title || repeated ? shownWord(q, q.body) : '';
     return [question, projectLabel(q.project), title].filter(Boolean).join(' / ');
   }).filter(Boolean);
   if (!names.length) return;
@@ -1029,7 +1034,7 @@ async function queueReplyWithUndo({ q, payload, answerPreview, buttonEl, cardEl 
   const label = buttonEl ? [...buttonEl.childNodes] : [];
   if (buttonEl) {
     buttonEl.classList.add('is-confirmed');
-    if (payload.option) buttonEl.textContent = `\u2713 ${isWelcomeQuestion(q) ? welcomeWord(payload.option) : payload.option}`;
+    if (payload.option) buttonEl.textContent = `\u2713 ${shownWord(q, payload.option)}`;
   }
   const restoreDraftOnFailure = () => {
     pendingReplies.delete(qKey);
@@ -1099,7 +1104,7 @@ async function queueReplyWithUndo({ q, payload, answerPreview, buttonEl, cardEl 
 
     if (!loggingOut) {
       render({ animateFlip: true });
-      sayReplied([entry], payload.option ? fill('repliedChoice', { choice: payload.option }) : t('repliedText'), UNDO_WINDOW_MS);
+      sayReplied([entry], payload.option ? fill('repliedChoice', { choice: shownWord(q, payload.option) }) : t('repliedText'), UNDO_WINDOW_MS);
     }
     return true;
   })();
@@ -2346,8 +2351,7 @@ function renderDecisionBox(c, q, cardEl, compared = []) {
   const qKey = qIdStr(q);
 
   const box = h('div', { class: 'decision-box', 'data-qkey': qKey || '' });
-  const welcome = isWelcomeQuestion(q);
-  const shown = (text) => (welcome ? welcomeWord(text) : text);
+  const shown = (text) => shownWord(q, text);
   if (askText) box.append(h('div', { class: 'ask-text' }, saidText(shown(askText), c.project)));
   // A suggestion that is one of the options is said by that option's own button.
   const suggested = qKey ? suggestedOption({ suggest: suggestText, options }) : null;
@@ -2696,7 +2700,7 @@ function cardActions(c) {
     button.addEventListener('click', () => {
       if (ownerWrites.has(cardId(c))) return;
       if (undoPending(c)) { showStatusError(t('pending_undo')); return; }
-      if (confirmKey && !window.confirm(t(confirmKey) + '\n' + c.title)) return;
+      if (confirmKey && !window.confirm(t(confirmKey) + '\n' + cardTitle(c))) return;
       const payload = { project, key, version };
       const closing = action === 'close';
       if (!closing) payload.due_at = action === 'resume' ? null : new Date(Date.now() + 86400000).toISOString();
@@ -2710,6 +2714,14 @@ function cardActions(c) {
   }
   add('close', 'cardClose', 'confirmClose');
   return h('div', { class: 'task-actions card-actions' }, ...controls);
+}
+
+// A card keeps the words of its last answer, not how it was given: the reply just sent or the answered list knows that.
+function lastAnswer(c) {
+  const sent = [...pendingReplies.values()].find((e) => e.cardId === cardId(c) && (e.payload.option ?? e.payload.text));
+  if (sent) return sent.payload.option ? shownWord(sent.questionSnapshot, c.last_answer) : c.last_answer;
+  const q = ui.data.answered.find((a) => a.reply_id && a.source === 'card_you' && cardId(a) === cardId(c));
+  return q?.reply === c.last_answer ? shownReply(q) : c.last_answer;
 }
 
 function populateCardBody(entry, c, { isYou, q }) {
@@ -2735,7 +2747,7 @@ function populateCardBody(entry, c, { isYou, q }) {
   if (c.body) nodes.push(...cardBodyNodes(c, isYou, isYou && Boolean(q)));
   if (c.steps?.length) nodes.push(renderStepsBox(c.steps, c.project));
   if (c.last_answer && !isYou) {
-    nodes.push(h('div', { class: 'last-ans', text: `${t('lastAnswerLabel')}: ${c.last_answer}` }));
+    nodes.push(h('div', { class: 'last-ans', text: `${t('lastAnswerLabel')}: ${lastAnswer(c)}` }));
   }
   if (isYou) {
     // A choice compared in the text and offered below as a button is pressed there only.
@@ -3004,7 +3016,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
       type: 'button',
       class: 'ghost-btn',
       'data-card-undo': '1',
-      'aria-label': `${t('undo')} ${projectLabel(c.project)} / ${c.title}`,
+      'aria-label': `${t('undo')} ${projectLabel(c.project)} / ${cardTitle(c)}`,
       text: t('undo'),
       onclick: (ev) => {
         ev.stopPropagation();
@@ -3048,7 +3060,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
         type: 'button',
         class: 'ghost-btn',
         'data-reply-retry': issue.reply_id_str,
-        'aria-label': `${t('replyRetry')} ${projectLabel(c.project)} / ${c.title}`,
+        'aria-label': `${t('replyRetry')} ${projectLabel(c.project)} / ${cardTitle(c)}`,
         text: t('replyRetry'),
         onclick: (ev) => {
           ev.stopPropagation();
@@ -3059,7 +3071,7 @@ function ensureCardNode(c, { section, inCalm = false, showProject = false, displ
         type: 'button',
         class: 'ghost-btn',
         'data-reply-reopen': issue.reply_id_str,
-        'aria-label': `${t('replyReopen')} ${projectLabel(c.project)} / ${c.title}`,
+        'aria-label': `${t('replyReopen')} ${projectLabel(c.project)} / ${cardTitle(c)}`,
         text: t('replyReopen'),
         onclick: (ev) => {
           ev.stopPropagation();
@@ -4134,8 +4146,8 @@ function answeredRow(q) {
     h('div', { class: 'q-meta' },
       metaLine(q),
       receiptBadge(q)),
-    h('div', { class: 'q-body' }, saidText(q.body, q.project)),
-    q.reply_id ? h('div', { class: 'q-reply', text: q.reply }) : null,
+    h('div', { class: 'q-body' }, saidText(shownWord(q, q.body), q.project)),
+    q.reply_id ? h('div', { class: 'q-reply', text: shownReply(q) }) : null,
     answeredRowActions(q));
 }
 
