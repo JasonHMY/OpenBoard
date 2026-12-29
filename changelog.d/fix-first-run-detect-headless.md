@@ -1,2 +1,0 @@
-- Fixed: detect recommends the client that is running it, and generic when that is unclear, instead of the first installed client or T3 Code.
-- Fixed: A failed browser launch in first-run or open now says what is already saved and how the owner signs in and resumes.

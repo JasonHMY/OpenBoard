@@ -1,0 +1,4 @@
+- Fixed: When you answer several cards in a row, the board checks the replies together after the last Undo window closes. It still checks a rejected reply immediately.
+- Fixed: The board refreshes when you return to the tab or reconnect, even if an earlier request is still pending.
+- Fixed: If a reply or Undo gets no response for 15 seconds, the controls become available again and the page prompts you to check the result.
+- Fixed: If a board download stalls for 8 seconds, the page warns you and tries another read. A slow download can still finish.

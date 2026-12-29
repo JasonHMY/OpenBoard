@@ -9,6 +9,18 @@ Contributors add fragment files under `changelog.d/` instead of editing this fil
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-29
+
+### Fixed
+
+- On the Chinese page, the welcome card, Undo notice and answer history now show the selected option in Chinese. Agents still receive the original value. Typed replies stay as written.
+- The detect command uses the active client when it can identify one. If several clients are installed and none is clearly active, it recommends the generic preset.
+- If the browser cannot open, the first-run and open commands explain what was saved and how to sign in and continue.
+- When you answer several cards in a row, the board checks the replies together after the last Undo window closes. It still checks a rejected reply immediately.
+- The board refreshes when you return to the tab or reconnect, even if an earlier request is still pending.
+- If a reply or Undo gets no response for 15 seconds, the controls become available again and the page prompts you to check the result.
+- If a board download stalls for 8 seconds, the page warns you and tries another read. A slow download can still finish.
+
 ## [0.2.1] - 2026-12-29
 
 ### Changed

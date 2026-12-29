@@ -1,1 +1,0 @@
-- Fixed: After the first card is answered, the Chinese page keeps its title, question and chosen option in Chinese in the undo notice, the card's last answer and the answered list. Stored and sent values stay English, and typed replies are shown as written.
