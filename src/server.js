@@ -58,7 +58,7 @@ const overdue = (since, seconds, nowMs) => nowMs - new Date(since).getTime() >= 
 // The owner's replies to waiting cards, newest first; `only` narrows the cards.
 const cardReplySql = (only = '') => `select q.card_id, q.id as question_id, q.agent_id, a.revoked_at as agent_revoked_at,
   r.id as reply_id, r.receipt, r.refusal, r.withdrawn_at, r.hold_until, r.fetched_at, r.acked_at,
-  r.created_at as reply_created_at
+  r.created_at as reply_created_at, q.body as question, r.body as text
   from messages q
   join cards c on c.id = q.card_id
   join messages r on r.question_id = q.id and r.cancelled_at is null and r.superseded_by is null
@@ -157,6 +157,9 @@ function withCardStatus(rows, agents, replies, firstCards, reminderSeconds) {
           question_id_str: formatWireIdStr(latestR.question_id),
           agent_id: latestR.agent_id,
           waiting_since: since,
+          // What the next agent will fetch. The card's own question may have changed since the owner answered.
+          question: latestR.question,
+          text: latestR.text,
           eligible_agents: agents
             .filter((a) => !a.revoked_at && a.id !== latestR.agent_id && canHoldCard(a.permissions, c.project))
             .map((a) => a.id),

@@ -167,6 +167,57 @@ describe('unclaimed owner replies', { timeout: 120000 }, () => {
     assert.equal(found.unclaimed_reply.reply_id_str, id);
   });
 
+  test('the owner is shown the question and reply the next agent gets, not what the card asks now', async (t) => {
+    const s = await setup(t);
+    // May take a card over, but may not read it: the confirmation is all the owner can judge this handover by.
+    const blind = await s.board.addAgent('agent-blind', {
+      permissions: { v: 1, projects: ['Beta'], actions: ['write_card', 'ask_owner', 'fetch_replies', 'ack_replies'] },
+    });
+    const made = await s.board.act(s.tokens['agent-a'], 'write_card', {
+      project: 'Beta', key: 'colour', base: null, title: 'colour', state: 'you', ask: 'Blue?\n  Sky  blue?', options: ['Yes', 'No'],
+    });
+    assert.equal(made.status, 200, JSON.stringify(made.data));
+    const q = (await s.state()).questions.find((x) => x.key === 'colour');
+    const out = await s.owner('POST', '/owner/reply', { question_id: q.id_str, text: 'Yes,\n  but  later' });
+    assert.equal(out.status, 200, JSON.stringify(out.data));
+    const id = out.data.reply_id_str;
+    await s.age(id, 600);
+    const read = await s.board.act(s.tokens['agent-a'], 'read_card', { project: 'Beta', key: 'colour' });
+    const changed = await s.board.act(s.tokens['agent-a'], 'write_card', {
+      project: 'Beta', key: 'colour', base: read.data.card.write_base, ask: 'Green?',
+    });
+    assert.equal(changed.status, 200, JSON.stringify(changed.data));
+    const asked = { question: 'Blue?\n  Sky  blue?', text: 'Yes,\n  but  later' };
+    const carried = ({ unclaimed_reply: u }) => ({ question: u.question, text: u.text });
+    const card = await s.card('colour');
+    assert.equal(card.ask, 'Green?');
+    assert.deepEqual(carried(card), asked);
+
+    // Older than both the card snapshot and the 50 answered questions the page lists.
+    await s.board.pool.query(`update cards set updated_at = ${tsParam(s.board.pool, 1)} where key = 'colour'`, ['2020-01-01T00:00:00.000Z']);
+    await s.board.pool.query(`insert into cards (project_id, key, title, state, version, updated_by)
+      with recursive n(i) as (select 1 union all select i + 1 from n where i < 1000)
+      select (select id from projects where name = 'Beta'), 'filler-' || i, 'filler', 'done', 1, 'owner' from n`);
+    await s.board.pool.query(`insert into messages (kind, agent_id, project_id, body, answered_at)
+      with recursive n(i) as (select 1 union all select i + 1 from n where i < 50)
+      select 'question', 'agent-a', (select id from projects where name = 'Beta'), 'newer ' || i, ${tsParam(s.board.pool, 1)} from n`,
+    [new Date(Date.now() + 60_000).toISOString()]);
+    const state = await s.state();
+    assert.equal(state.answered.some((x) => x.key === 'colour'), false);
+    assert.equal(state.cards.some((c) => c.key === 'colour'), false);
+    const [found] = (await s.owner('GET', '/owner/search?query=colour')).data.cards;
+    assert.deepEqual(carried(found), asked);
+    const kept = (await s.owner('GET', '/owner/state?keep=Beta/colour')).data.cards.find((c) => c.key === 'colour');
+    assert.deepEqual(carried(kept), asked);
+
+    assert.equal((await s.reassign(id, 'agent-blind')).status, 200);
+    const got = (await s.board.act(blind, 'fetch_replies')).data.replies;
+    assert.deepEqual(got.map(({ question, text }) => ({ question, text })), [asked]);
+    await s.board.act(blind, 'ack_replies', { receipts: [{ reply_id: got[0].reply_id_str, status: 'delivered' }] });
+    assert.deepEqual((await s.board.act(blind, 'fetch_replies')).data.replies, []);
+    assert.deepEqual(await s.fetchAs('agent-a'), []);
+  });
+
   test('settings.json sets the reminder time within bounds', async (t) => {
     for (const bad of [29, 86401, 120.5, '600', null, true]) {
       const parsed = parseSettings({ replyReminderSeconds: bad });
@@ -514,6 +565,7 @@ describe('unclaimed owner replies', { timeout: 120000 }, () => {
     const [card] = shown;
     const info = card.unclaimed_reply;
     assert.deepEqual([card.state, card.holder, info.agent_id], ['waiting', 'codex-worker', 'codex-worker']);
+    assert.deepEqual([info.question, info.text], ['How long should request logs be kept?', 'Keep 30 days']);
     assert.ok(info.eligible_agents.includes('claude-code'));
     assert.ok(!info.eligible_agents.includes('codex-worker') && !info.eligible_agents.includes('legacy-bot'));
     const hand = (agent_id, reply_id = info.reply_id_str) => store.handle('/owner/reply/retry', { action: 'reassign', reply_id, agent_id });

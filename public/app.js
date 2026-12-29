@@ -935,8 +935,8 @@ function openReassign(c) {
     h('label', { class: 'reassign-to' }, h('span', { text: t('taskReassign') }),
       h('select', { class: 'task-select', 'aria-describedby': 'reassign-what', onchange: () => { sayReassign(''); syncReassign(); } })),
     h('div', { id: 'reassign-what', 'aria-live': 'polite' }, h('p'), h('p')),
-    h('dl', {}, about('replyReassignCard', `${projectLabel(c.project)} / ${cardTitle(c)}`), about('replyReassignQuestion', c.ask),
-      about('replyReassignAnswer', c.last_answer)),
+    h('dl', {}, about('replyReassignCard', `${projectLabel(c.project)} / ${cardTitle(c)}`), about('replyReassignQuestion', c.unclaimed_reply.question),
+      about('replyReassignAnswer', c.unclaimed_reply.text)),
     h('p', { class: 'form-err', role: 'alert' }),
     h('button', { type: 'submit', class: 'pri-btn' })));
   reassignDialog.querySelector('[type="submit"]').style.overflowWrap = 'anywhere'; // an id may be one long word

@@ -318,9 +318,13 @@ neither fetched nor acknowledged the reply for `replyReminderSeconds` (default 1
 ```json
 {
   "reply_id": 42, "reply_id_str": "42", "question_id": 41, "question_id_str": "41",
-  "agent_id": "claude-code", "waiting_since": "...", "eligible_agents": ["codex"]
+  "agent_id": "claude-code", "waiting_since": "...", "question": "Ship today?", "text": "Yes",
+  "eligible_agents": ["codex"]
 }
 ```
+
+`question` and `text` are exactly what the next agent gets from `fetch_replies`. The page shows these before the owner
+confirms, not the card's `ask`, which the holding agent may have changed since the owner answered.
 
 Nothing moves on its own. The owner may hand the reply to another agent:
 `POST /owner/reply/retry` with `{"action": "reassign", "reply_id", "agent_id"}`. The agent must be live, allowed the

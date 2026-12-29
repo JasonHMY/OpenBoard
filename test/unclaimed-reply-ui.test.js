@@ -54,7 +54,7 @@ const server = `
       for (const c of data.cards) {
         c.pending_undo = null;
         c.unclaimed_reply = window.late && c.key === 'ship' ? {
-          reply_id: 71, reply_id_str: '71', agent_id: 'bot',
+          reply_id: 71, reply_id_str: '71', agent_id: 'bot', question: 'Ship ship today?', text: 'Yes',
           eligible_agents: window.eligible.filter((id) => data.agents.some((a) => a.id === id)),
         } : null;
       }
@@ -150,6 +150,37 @@ describe('An answer nobody has picked up', () => {
     await evalJs(`${go}.click()`);
     await until(`${err}.textContent === ${JSON.stringify(EN.replyReassignGone)} && ${go}.disabled`);
     assert.deepEqual(await got(ada), [['ship', 'Yes']]);
+    await clean();
+  });
+
+  test('the list to confirm shows what was answered, even after the card asks something else', { skip }, async (t) => {
+    const { b, token } = await board(t, { others: [] });
+    // May take the card over, but may not read it.
+    const max = await b.addAgent('max', {
+      label: 'Max', permissions: { v: 1, projects: ['web'], actions: ['write_card', 'ask_owner', 'fetch_replies', 'ack_replies'] },
+    });
+    const { rows } = await b.pool.query("select id from messages where kind = 'reply' and card_key = 'ship'");
+    await b.pool.query(`update messages set created_at = ${tsParam(b.pool, 2)} where id = cast($1 as bigint)`,
+      [rows[0].id, new Date(Date.now() - 300_000).toISOString()]);
+    const read = await b.act(token, 'read_card', { project: 'web', key: 'ship' });
+    const changed = await b.act(token, 'write_card', {
+      project: 'web', key: 'ship', base: read.data.card.write_base, ask: 'Drop the database today?',
+    });
+    assert.equal(changed.status, 200, JSON.stringify(changed.data));
+
+    const { evalJs, until, clean } = await openBoardPage(t, b);
+    await until(open);
+    await evalJs(`${open}.click()`);
+    await evalJs(choose('max'));
+    const shown = await evalJs(`all('#reassign-dialog dd').map((d) => d.textContent)`);
+    assert.deepEqual(shown.slice(1), ['Ship ship today?', 'Yes']);
+    await evalJs(`${go}.click()`);
+    await until(`!${dialog}.open && !${open}`);
+    const got = (await b.act(max, 'fetch_replies')).data.replies;
+    assert.deepEqual(got.map((r) => [r.question, r.text]), [shown.slice(1)]);
+    await b.act(max, 'ack_replies', { receipts: [{ reply_id: got[0].reply_id_str, status: 'delivered' }] });
+    assert.deepEqual((await b.act(max, 'fetch_replies')).data.replies, []);
+    assert.deepEqual((await b.act(token, 'fetch_replies')).data.replies.map((r) => r.key), ['calm']);
     await clean();
   });
 

@@ -1015,6 +1015,8 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
             question_id_str: latestR.id_str,
             agent_id: latestR.agent_id,
             waiting_since: waitingSince(latestR),
+            question: latestR.body,
+            text: latestR.reply,
             eligible_agents: db.agents
               .filter((x) => !x.revoked_at && x.id !== latestR.agent_id && canHoldCard(x, c.project))
               .map((x) => x.id),
