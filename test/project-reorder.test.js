@@ -40,7 +40,7 @@ async function setup(t, { names = NAMES, motion = 'no-preference', ...view } = {
   await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: motion }] });
   const { send, evalJs } = page;
   const mouse = (type, [x, y]) => send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });
-  const finger = (type, at) => send('Input.dispatchTouchEvent', { type, touchPoints: at ? [{ x: at[0], y: at[1] }] : [] });
+  const finger = (type, at, timestamp) => send('Input.dispatchTouchEvent', { type, touchPoints: at ? [{ x: at[0], y: at[1] }] : [], timestamp });
   // From one row to another row's place and a little past its middle. The button stays down.
   const carry = async (from, to, { press = (at) => mouse('mousePressed', at), move = (at) => mouse('mouseMoved', at), grab = `mid(${from})` } = {}) => {
     const a = await evalJs(grab), b = await evalJs(`mid(${to})`);
@@ -297,22 +297,39 @@ describe('projects are put in order by hand', () => {
     const top = () => p.evalJs(`el('#projects-dialog').scrollTop`);
     const grab = `mid(editRow('project-03').querySelector('.proj-slug'))`;
     const move = (at) => p.finger('touchMove', at);
-    await p.carry('x', `editRow('project-01')`, { grab, move, press: (at) => p.finger('touchStart', at) });
+    // The swipe leaves the list coasting, and the browser says when it has come to rest. For the finger put down
+    // before that, gaps and controls are taken out of its way, so that wherever it lands it is on a row.
+    const bare = (on) => p.evalJs(`el('#projects-list').style.gap = '${on ? '0' : ''}';
+      all('#projects-list :is(button, input, label)').forEach((e) => { e.style.pointerEvents = '${on ? 'none' : ''}'; })`);
+    await p.evalJs(`el('#projects-dialog').addEventListener('scrollend', () => { window.rested = true; });
+      document.addEventListener('touchstart', (e) => { window.landed = [e.cancelable, Boolean(e.target.closest('.proj-edit-row'))]; })`);
+    await bare(true);
+    // Its events carry their own times, 8 ms apart: on a busy machine the swipe is as quick, and the list coasts.
+    const [column] = await p.evalJs(grab);
+    let time = Date.now() / 1000;
+    const flick = (type) => (at) => p.finger(type, at, (time += 0.008));
+    await p.carry('x', `editRow('project-01')`, { grab, press: flick('touchStart'), move: flick('touchMove') });
+    await flick('touchEnd')();
+    await p.finger('touchStart', [column, 500]);
+    await pause(450);
+    assert.deepEqual(await p.evalJs('landed'), [false, true], 'the finger came down on a row of a coasting list');
+    assert.equal(await p.evalJs(`Boolean(el('.sorting-row'))`), false, 'a coasting list gives up no row');
     await p.finger('touchEnd');
-    await pause(500);
+    await p.until('window.rested');
+    await bare(false);
     assert.ok(await top() > 40, 'the swipe scrolled');
     assert.deepEqual(await p.evalJs('[sent.length, dialogRows()]'), [0, names]);
 
-    await p.evalJs(`el('#projects-dialog').scrollTop = 0`);
+    // Part way down, where the list could follow a finger either way.
+    await p.evalJs(`el('#projects-dialog').scrollTop = 400`);
     await pause(100);
-    const at = await p.evalJs(grab);
+    const at = await p.evalJs(`mid(editRow('project-05').querySelector('.proj-slug'))`);
     await p.finger('touchStart', at);
     await pause(450);
     assert.equal(await p.evalJs(`Boolean(el('.sorting-row'))`), true);
-    const held = await top();
     await move([at[0], at[1] + 20]);
     await pause(60);
-    assert.equal(await top(), held, 'nothing scrolls under the row in hand');
+    assert.equal(await top(), 400, 'nothing scrolls under the row in hand');
     for (let y = at[1] + 20; y < 815; y += 30) { await move([at[0], y]); await pause(8); }
     await p.until(`el('#projects-dialog').scrollTop > 1500`);
     await p.finger('touchCancel');
@@ -321,10 +338,11 @@ describe('projects are put in order by hand', () => {
 
     await p.evalJs(`el('#projects-dialog').scrollTop = 0`);
     await pause(100);
-    await p.finger('touchStart', at);
+    const third = await p.evalJs(grab);
+    await p.finger('touchStart', third);
     await pause(450);
     const end = await p.evalJs(`mid(editRow('project-01'))`);
-    for (let i = 1; i <= 10; i += 1) { await move([at[0], at[1] + (end[1] - 6 - at[1]) * i / 10]); await pause(8); }
+    for (let i = 1; i <= 10; i += 1) { await move([third[0], third[1] + (end[1] - 6 - third[1]) * i / 10]); await pause(8); }
     await p.finger('touchEnd');
     await p.until(`sent.length === 1 && still()`);
     assert.deepEqual(await p.evalJs('dialogRows().slice(0, 3)'), ['project-03', 'project-01', 'project-02']);

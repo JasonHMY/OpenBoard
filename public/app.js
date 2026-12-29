@@ -2471,6 +2471,8 @@ function sortByHand(list, scroller, skip = null) {
     drag = { list, scroller, row, id: ev.pointerId, touch: ev.pointerType !== 'mouse', x: ev.clientX, y: ev.clientY, x0: ev.clientX, y0: ev.clientY, up: false };
     if (drag.touch) drag.timer = setTimeout(pickUp, HOLD_MS);
   });
+  // A finger on a list that is still coasting cannot be kept from scrolling it, so it picks nothing up.
+  list.addEventListener('touchstart', (ev) => { if (!ev.cancelable && !drag?.up) letGo(false); }, { passive: true });
   // In place before the finger lands: a listener added later could no longer keep the page from scrolling.
   list.addEventListener('touchmove', (ev) => { if (drag?.up) ev.preventDefault(); }, { passive: false });
   list.addEventListener('contextmenu', (ev) => { if (drag?.touch) ev.preventDefault(); });
