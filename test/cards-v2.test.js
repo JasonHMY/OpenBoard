@@ -5,7 +5,7 @@ import path from 'node:path';
 import { describe, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { loadConfig } from '../src/config.js';
-import { REPO, listenApp, startBoard, tempDir } from './helpers.js';
+import { REPO, createTestDatabase, listenApp, startBoard, tempDir } from './helpers.js';
 
 describe('Batch 2B: cards v2 fields, card_you lifecycle, permissions & anti-leak', () => {
   test('enforces ask_owner + fetch_replies + ack_replies + project permissions before creating or keeping a you card', async (t) => {
@@ -201,7 +201,14 @@ describe('Batch 2B: cards v2 fields, card_you lifecycle, permissions & anti-leak
   });
 
   test('rollback drill: v2-read-baseline (f015c0a) reads all 2B cards, blocks all 4 writes onto you cards, answers cleanly, and re-upgrades with zero loss', { skip: !process.env.WBCORE_TEST_PG ? 'PostgreSQL-only historical rollback drill' : false }, async (t) => {
-    const board2b = await startBoard();
+    // The database belongs to the whole rollback drill, across server restarts.
+    const db = await createTestDatabase();
+    let active;
+    t.after(async () => {
+      try { await active?.close(); } finally { await db.drop(); }
+    });
+    const board2b = await startBoard({ DATABASE_URL: db.url });
+    active = board2b;
     await board2b.project('app');
     const tokA = await board2b.addAgent('agent-a');
     const tokB = await board2b.addAgent('agent-b');
@@ -225,6 +232,7 @@ describe('Batch 2B: cards v2 fields, card_you lifecycle, permissions & anti-leak
     const adminKey = board2b.adminKey;
     const youBase = cYou.data.card.write_base;
     await board2b.close();
+    active = null;
 
     // Extract actual v2-read-baseline code into an isolated temp dir and boot it against the SAME database.
     const rbDir = tempDir('rollback-2a2');
@@ -235,7 +243,7 @@ describe('Batch 2B: cards v2 fields, card_you lifecycle, permissions & anti-leak
     const { createApp: createBaselineApp } = await import(pathToFileURL(path.join(rbDir, 'src/server.js')).href);
     const { app: rbApp, port } = await listenApp((held) => createBaselineApp(
       loadConfig({ DATABASE_URL: dbUrl, BOARD_ADMIN_KEY: adminKey, BOARD_PORT: String(held) }), { log: () => {} }));
-    t.after(async () => { await rbApp.close(); });
+    active = rbApp;
     const rbBase = `http://127.0.0.1:${port}`;
 
     const rbAct = async (tok, name, input) => {

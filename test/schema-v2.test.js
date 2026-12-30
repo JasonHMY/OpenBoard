@@ -1,33 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import crypto from 'node:crypto';
 import { describe, test } from 'node:test';
-import { createPool, getBoardInstanceId, migrate } from '../src/db.js';
-import { REPO, requireCluster } from './helpers.js';
+import { getBoardInstanceId, migrate } from '../src/db.js';
+import { REPO, freshDatabase } from './helpers.js';
 
 const CLUSTER = process.env.WBCORE_TEST_PG;
 const V1_COMMIT = 'cb999ac';
-
-async function freshDatabase(t, { icuLocale = null } = {}) {
-  requireCluster();
-  const { default: pg } = await import('pg');
-  const dbName = `s2_${crypto.randomBytes(6).toString('hex')}`;
-  const root = new pg.Client({ connectionString: CLUSTER });
-  await root.connect();
-  if (icuLocale) {
-    await root.query(
-      `create database ${dbName} template template0 encoding 'UTF8' locale_provider icu icu_locale '${icuLocale}'`,
-    );
-  } else {
-    await root.query(`create database ${dbName}`);
-  }
-  await root.end();
-  const url = new URL(CLUSTER);
-  url.pathname = `/${dbName}`;
-  const pool = createPool(url.toString());
-  t.after(async () => { await pool.end(); });
-  return pool;
-}
 
 describe('schema v2 idempotent migration', { skip: !CLUSTER ? 'PostgreSQL-only migration test' : false }, () => {
   test('fresh database initializes board_meta UUID, v2 columns, named validated constraints and partial unique index', async (t) => {
