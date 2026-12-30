@@ -334,6 +334,9 @@ test('the example preview shows, scrolls and closes on a phone', { skip }, async
     return [innerWidth, innerHeight, r.width > 0 && r.top >= 0 && r.bottom <= innerHeight]; })()`);
   assert.deepEqual([wide, title], [390, true]);
   assert.ok(high > 400, `the frame fills the screen below its bar (${high})`);
+  // A loaded out-of-process frame can still be waiting for its first painted surface.
+  // Until then the parent can receive the whole swipe instead of the preview.
+  await settle(() => inFrame("performance.getEntriesByName('first-contentful-paint', 'paint').length > 0"), 'the example is painted');
   await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 195, y: 450 }] });
   for (let y = 430; y >= 150; y -= 20) await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 195, y }] });
   await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
