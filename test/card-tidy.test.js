@@ -671,6 +671,48 @@ describe('One layout for every card', () => {
     });
   }
 
+  test('a turn stops following the menu when it closes, another opens or the owner scrolls', { skip }, async (t) => {
+    const s = await setup(t);
+    for (let i = 0; i < 24; i += 1) await s.write(`busy-${i}`, { state: 'doing' });
+    const page = await s.view(PHONE);
+    await hold(page, HIGH, 'portrait');
+    await page.open('busy-12');
+    await page.open('busy-8');
+    await page.evalJs(`${itemsOf('busy-12')};
+      window.other = card('busy-8').querySelector('.card-menu');
+      window.frame = () => new Promise((done) => requestAnimationFrame(done))`);
+    const moved = [];
+    let way = 'portrait';
+    for (const action of ['close', 'switch', 'touchmove', 'wheel']) {
+      const width = way === 'portrait' ? 430 : 390;
+      await page.evalJs(`other.open = false; menu().open = true;
+        scrollBy({ top: menu().getBoundingClientRect().top - 300, behavior: 'instant' });
+        window.resized = false; addEventListener('resize', () => resized = true, { once: true })`);
+      await hold(page, [width, 600], way);
+      await page.until(`resized && innerWidth === ${width}`);
+      // Take over between the two frames the board gives the new layout.
+      await page.evalJs(`window.result = null;
+        screen.orientation.addEventListener('change', async () => {
+          await frame();
+          const action = '${action}';
+          if (action === 'close' || action === 'switch') menu().open = false;
+          if (action === 'switch') other.open = true;
+          if (menu().open) document.dispatchEvent(new Event(action, { bubbles: true }));
+          scrollBy({ top: (other.open ? other : menu()).getBoundingClientRect().top + 100, behavior: 'instant' });
+          const at = scrollY;
+          await frame();
+          result = [at, scrollY];
+        }, { once: true })`);
+      way = way === 'portrait' ? 'landscape' : 'portrait';
+      await hold(page, [width, 600], way);
+      await page.until('result');
+      const [at, after] = await page.evalJs('result');
+      if (after !== at) moved.push([action, at, after]);
+    }
+    assert.deepEqual(moved, []);
+    await page.clean();
+  });
+
   // The bar of the browser that goes away, a keyboard, a window dragged smaller and a pinch are no turning of the phone.
   for (const [what, size, change] of [
     ['the browser\'s own bar comes back under a finger that scrolls', PHONE, { height: 790, finger: true }],

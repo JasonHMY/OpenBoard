@@ -3485,16 +3485,21 @@ for (const type of ['pointerdown', 'focusin']) {
 // gets another size. The page is scrolled to its button only when the device itself tells of a turn and the window has its
 // new width, whichever comes first, and once for both. No other change of size may take the page from who is scrolling it.
 const TURN_MS = 1000; // a word of a turn and a new width further apart have nothing to do with each other
-const turn = { told: -Infinity, sized: -Infinity };
+let turn = {};
+function cancelTurn() { turn = {}; }
+for (const type of ['touchmove', 'wheel']) window.addEventListener(type, cancelTurn, { capture: true, passive: true });
 let windowWidth = innerWidth;
 function noteTurn(part) {
+  const menu = openCardMenu();
+  if (turn.menu !== menu) turn = { menu };
+  const pending = turn;
   const now = performance.now();
   const other = part === 'told' ? 'sized' : 'told';
   const whole = now - turn[other] < TURN_MS;
   turn[other] = -Infinity;
-  turn[part] = whole || !openCardMenu() ? -Infinity : now;
+  turn[part] = whole || !menu ? -Infinity : now;
   // two frames on, the page is laid out for its new size
-  if (whole) requestAnimationFrame(() => requestAnimationFrame(() => replaceMenu(true)));
+  if (whole) requestAnimationFrame(() => requestAnimationFrame(() => replaceMenu(turn === pending && menu === openCardMenu())));
 }
 function replaceMenu(reveal) {
   const menu = openCardMenu();
@@ -3510,6 +3515,7 @@ else window.addEventListener('orientationchange', () => noteTurn('told'));
 document.addEventListener('click', (ev) => {
   const menu = ev.target.closest?.('.card-menu');
   if (!menu) return;
+  cancelTurn();
   if (ev.target.closest('.ds-menu__item')) {
     closeMenu(menu, { focus: menu.contains(document.activeElement) });
   } else if (ev.target.closest('summary') && menu.open) {

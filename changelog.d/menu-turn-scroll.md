@@ -1,0 +1,1 @@
+- Fixed: After you turn your phone, the board no longer scrolls back to a card menu if you close it, open another menu or start scrolling.
