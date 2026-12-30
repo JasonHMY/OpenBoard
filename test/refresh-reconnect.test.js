@@ -212,8 +212,7 @@ test('a read that stops half way is said, and asked again until a whole one arri
   };
   await s.write('newer');
   await s.evalJs('poll(); true');
-  await s.until(noticed);
-  await s.until(`${card('newer')} && el('#load-error').hidden`);
+  await s.until(`window.said && ${card('newer')} && el('#load-error').hidden`);
   assert.equal(s.net.asked, 3, 'the one under way, and one more for each wait');
   await pause(2500);
   assert.equal(s.net.asked, 3, 'nothing more once answered');

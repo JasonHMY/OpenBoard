@@ -774,7 +774,15 @@ describe('One layout for every card', () => {
         }
         // The browser may tell of several moves in one, so it is the place of the finger that counts, not their number.
         await page.until(`Math.abs(finger - ${y + 18 - 350}) < 1 && scrollY > ${start} && menu().getBoundingClientRect().bottom < 165`);
-        await page.evalJs('(async () => { for (let was = null; was !== scrollY;) { was = scrollY; await frames(); await frames(); } })()');
+        await page.evalJs(`(async () => {
+          for (let i = 0; i < 60; i += 1) {
+            const was = scrollY;
+            await frames();
+            await frames();
+            if (was === scrollY) return;
+          }
+          throw new Error('Page still moving after 240 frames at scrollY=' + scrollY);
+        })()`);
       } else await page.evalJs(`scrollBy({ top: 450, behavior: 'instant' })`);
       await page.evalJs('frames()');
       const { bottom } = await page.evalJs('menu().getBoundingClientRect().toJSON()');

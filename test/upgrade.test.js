@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { createPool } from '../src/db.js';
 import { readToken, tokenPath, writeToken } from '../src/install.js';
@@ -46,17 +46,26 @@ function checkout(dir, pg, old = null) {
   };
 }
 
-// Never use the caller's database. Even a PostgreSQL test run gets its own private socket.
-async function cluster(t, env) {
+// Share only the private server, never a database or the caller's socket.
+let pgCluster;
+after(() => pgCluster?.stop());
+
+async function cluster(env) {
   const root = tempDir('up-pg');
   const port = await freePort();
   const data = path.join(root, 'data');
   const pg = (bin, ...args) => execFileSync(path.join(pgBin, bin), args, { env, stdio: 'pipe' });
   pg('initdb', '-D', data, '-A', 'trust', '-U', 'postgres', '--no-locale', '-E', 'UTF8');
   pg('pg_ctl', '-D', data, '-l', path.join(root, 'log'), '-o', `-h '' -k '${root}' -p ${port}`, '-w', 'start');
-  t.after(() => pg('pg_ctl', '-D', data, '-m', 'fast', '-w', 'stop'));
-  pg('createdb', '-h', root, '-p', String(port), '-U', 'postgres', 'sample');
-  return `postgres://postgres@localhost:${port}/sample?host=${root}`;
+  let sequence = 0;
+  return {
+    stop: () => pg('pg_ctl', '-D', data, '-m', 'fast', '-w', 'stop'),
+    create() {
+      const name = `sample_${++sequence}`;
+      pg('createdb', '-h', root, '-p', String(port), '-U', 'postgres', name);
+      return `postgres://postgres@localhost:${port}/${name}?host=${root}`;
+    },
+  };
 }
 
 async function fixture(t, pg, extra = '') {
@@ -70,7 +79,8 @@ async function fixture(t, pg, extra = '') {
   const commit = checkout(target, pg);
   const sha = commit('create table if not exists upgraded (id integer);');
   const { startBoard } = await import(pathToFileURL(path.join(old, 'test/helpers.js')));
-  const url = pg ? await cluster(t, env) : `sqlite:${home}/board.db`;
+  if (pg) pgCluster ??= await cluster(env);
+  const url = pg ? pgCluster.create() : `sqlite:${home}/board.db`;
   const board = await startBoard({ DATABASE_URL: url, BOARD_PORT: String(await freePort()) });
   const close = board.close;
   let closing;
@@ -115,11 +125,15 @@ async function seed(board, home) {
   };
 }
 
+// A real dump, restore and both checkout checks can exceed 15s under contention.
+const pgUpgradeTimeout = 30000;
+
 function upgrade(f) {
-  const r = spawnSync(process.execPath, f.args, { cwd: f.old, env: f.env, encoding: 'utf8', timeout: 15000 });
+  const timeout = f.env.PG_BIN ? pgUpgradeTimeout : 15000;
+  const r = spawnSync(process.execPath, f.args, { cwd: f.old, env: f.env, encoding: 'utf8', timeout });
   assert.ok(!/wb[alsim]_|login#|Bearer |postgres:|sqlite:/.test(r.stdout + r.stderr));
   assert.ok(!f.board || !(r.stdout + r.stderr).includes(f.board.adminKey));
-  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.status, 0, [r.error?.code, r.stderr].filter(Boolean).join(': '));
   assert.match(r.stdout, /Upgrade complete/);
   assert.ok(!fs.existsSync(path.join(f.home, 'upgrade/local.env')));
   const status = execFileSync(process.execPath, [f.args[0], '--status'], { cwd: f.old, env: f.env, encoding: 'utf8' });
@@ -151,7 +165,9 @@ async function readerGrants(f, root) {
 for (const pg of [false, true]) {
   const label = `${pg ? 'PostgreSQL' : 'SQLite'} from ${hasBaseline ? '0.1.0 (adad8cb)' : 'shallow checkout smoke'}`;
   const opts = { skip: pg && !pgBin ? 'Set PG_BIN for an isolated initdb drill' : false, timeout: 30000 };
-  test(`${label}: upgrade a restored backup, keep cards, permissions, audit and answers`, opts, async (t) => {
+  // Allow for two upgrade attempts plus setup, status checks and server restarts.
+  const cutover = pg ? { ...opts, timeout: 2 * pgUpgradeTimeout + opts.timeout } : opts;
+  test(`${label}: upgrade a restored backup, keep cards, permissions, audit and answers`, cutover, async (t) => {
     const f = await fixture(t, pg);
     const custom = pg ? tempDir('upgrade settings $& ') : path.join(f.home, 'custom');
     if (pg) f.env.BOARD_CUSTOM_DIR = custom;
@@ -247,7 +263,7 @@ for (const pg of [false, true]) {
     try { await verify(backup); } finally { await backup.close(); }
   });
 
-  test(`${label}: a crash on either side of the switch selects one recoverable database`, opts, async (t) => {
+  test(`${label}: a crash on either side of the switch selects one recoverable database`, cutover, async (t) => {
     const f = await fixture(t, pg);
     const verify = await seed(f.board);
     await f.board.close();
