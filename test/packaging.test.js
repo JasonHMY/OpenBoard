@@ -193,6 +193,17 @@ describe('packaging', () => {
     }
   });
 
+  test('every hover rule in style.css requires a fine pointer with hover', () => {
+    const css = read('public/style.css').replace(/\/\*[\s\S]*?\*\//g, '');
+    const parents = [], unguarded = [];
+    for (const [, head, brace] of css.matchAll(/([^{}]*)([{}])/g)) {
+      if (brace === '}') { parents.pop(); continue; }
+      if (/:hover\b/i.test(head) && !parents.includes('@media (hover: hover) and (pointer: fine)')) unguarded.push(head.trim());
+      parents.push(head.trim());
+    }
+    assert.deepEqual(unguarded, []);
+  });
+
   test('the page has English and Chinese strings with the same keys', async () => {
     const { STRINGS } = await import('../public/i18n.js');
     assert.deepEqual(Object.keys(STRINGS.zh).sort(), Object.keys(STRINGS.en).sort());

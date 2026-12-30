@@ -21,6 +21,40 @@ async function board(t, names = ['web']) {
 }
 
 describe('Finding the way on a phone', () => {
+  for (const touch of [true, false]) {
+    test(touch ? 'a tap leaves no hover colours behind' : 'a mouse still gives the menu button its hover colours', { skip }, async (t) => {
+      const { b, write } = await board(t);
+      await write('web', 'busy', 'doing');
+      const { evalJs, send, until, clean } = await openBoardPage(t, b, { ...PHONE, mobile: touch });
+      const colours = `(({ backgroundColor, color }) => [backgroundColor, color])(getComputedStyle(el('#top-more')))`;
+      const before = await evalJs(colours);
+      const at = await evalJs(`(() => { const r = el('#top-more').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+      if (touch) {
+        await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] });
+        await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await until(`el('#top-more').getAttribute('aria-expanded') === 'true' && !el('#top-more').getAnimations().length`);
+        assert.deepEqual(await evalJs(colours), before);
+      } else {
+        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
+        await until(`el('#top-more').matches(':hover') && !el('#top-more').getAnimations().length`);
+        const after = await evalJs(colours);
+        assert.notEqual(after[0], before[0]);
+        assert.notEqual(after[1], before[1]);
+      }
+      await clean();
+    });
+  }
+
+  test('keyboard focus highlights the preview resize handle even on a touch screen', { skip }, async (t) => {
+    const { b, write } = await board(t);
+    await write('web', 'busy', 'doing');
+    const { evalJs, press, clean } = await openBoardPage(t, b, { ...PHONE, width: 1024 });
+    await press('Tab', 'Tab', 9);
+    await evalJs(`el('#pv-drawer').showModal()`);
+    assert.deepEqual(await evalJs(`[el('#pv-resize').matches(':focus-visible'), getComputedStyle(el('#pv-resize'), '::before').opacity]`), [true, '1']);
+    await clean();
+  });
+
   test('a tab has one number, as in the sidebar, and a sheet lists every project', { skip }, async (t) => {
     const names = Array.from({ length: 14 }, (_, i) => `project-${String(i + 1).padStart(2, '0')}`);
     const { b, write } = await board(t, names);

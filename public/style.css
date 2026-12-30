@@ -138,7 +138,7 @@ button:disabled { opacity: var(--disabled-opacity); cursor: default; }
   .view-title { display: none; }
   .top-actions .util-btn { font-size: 12.5px; padding: 4px 7px; }
 }
-.util-btn:hover { background: var(--sunk); color: var(--ink); }
+@media (hover: hover) and (pointer: fine) { .util-btn:hover { background: var(--sunk); color: var(--ink); } }
 .icon-btn {
   display: inline-grid;
   place-items: center;
@@ -150,7 +150,7 @@ button:disabled { opacity: var(--disabled-opacity); cursor: default; }
   color: var(--muted);
   border-radius: 8px;
 }
-.icon-btn:hover { background: var(--sunk); color: var(--ink); }
+@media (hover: hover) and (pointer: fine) { .icon-btn:hover { background: var(--sunk); color: var(--ink); } }
 .icon-btn svg { width: 15px; height: 15px; }
 
 /* Mobile horizontal navigation */
@@ -949,7 +949,9 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
 .copy.done { color: var(--done); }
 .rich a, :is(.ask-text, .suggest-line) a[target], a[data-named-card] { color: var(--accent-text); overflow-wrap: anywhere; }
 .rich a, :is(.ask-text, .suggest-line) a[target] { text-decoration: none; }
-.rich a:hover, :is(.ask-text, .suggest-line) a[target]:hover { text-decoration: underline; }
+@media (hover: hover) and (pointer: fine) {
+  .rich a:hover, :is(.ask-text, .suggest-line) a[target]:hover { text-decoration: underline; }
+}
 .v-prog-row { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
 .v-prog-frac { font-size: 13px; font-weight: var(--w-mid); color: var(--ink); }
 .v-prog-pct { font-size: 13px; color: var(--muted); }
@@ -1457,7 +1459,10 @@ dialog.ds-drawer.pv-drawer {
     background: var(--color-text-3);
     opacity: 0.65;
   }
-  .pv-resize:hover::before, .pv-resize:focus-visible::before { opacity: 1; background: var(--fill); }
+  @media (hover: hover) and (pointer: fine) {
+    .pv-resize:hover::before { opacity: 1; background: var(--fill); }
+  }
+  .pv-resize:focus-visible::before { opacity: 1; background: var(--fill); }
   .pv-resize:focus-visible { outline: none; }
 }
 .pv-head {
@@ -1495,7 +1500,7 @@ dialog.ds-drawer.pv-drawer[data-dragging] .pv-frame {
   text-decoration: none;
   white-space: nowrap;
 }
-.pv-pill:hover { text-decoration: underline; }
+@media (hover: hover) and (pointer: fine) { .pv-pill:hover { text-decoration: underline; } }
 
 @media (prefers-reduced-motion: reduce) {
   .card,

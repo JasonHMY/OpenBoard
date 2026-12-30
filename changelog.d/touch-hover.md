@@ -1,0 +1,1 @@
+- Fixed: Tapping a button or link on a touch screen no longer leaves it highlighted until you tap elsewhere.
