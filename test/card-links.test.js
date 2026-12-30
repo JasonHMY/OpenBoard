@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { tx } from '../src/db.js';
-import { findChrome, openBoardPage } from './chrome.js';
+import { findChrome, openBoardPage, waitForCardHeights } from './chrome.js';
 import { startBoard } from './helpers.js';
 
 const skip = findChrome() ? false : 'Chrome not found';
 const PHONE = { width: 390, height: 844, mobile: true };
 // Records what the page copies. A test may switch the clipboard off.
 const CLIPBOARD = `
+  window.card = (id) => el('[data-card="' + id + '"]');
   window.copied = [];
   Object.defineProperty(navigator, 'clipboard', { configurable: true, get: () => window.noClipboard ? undefined
     : { writeText: async (text) => { window.copied.push(text); } } });`;
@@ -122,6 +123,106 @@ describe('A card has its own address', () => {
     assert.equal(await evalJs(`document.documentElement.scrollWidth`), 390);
     await clean();
   });
+
+  test('a link copied by hand on an open card with Details stays clear of New task', { skip }, async (t) => {
+    const { b, write } = await board(t);
+    for (let i = 0; i < 13; i += 1) await write('web', `later-${i}`, 'doing');
+    await write('web', 'busy', 'todo', {
+      body: 'Summary line.\n\nMore details line 1.\nMore details line 2.\nMore details line 3.\nMore details line 4.',
+      due_at: '2030-01-05T09:00:00Z',
+    });
+    const { evalJs, send, until, clean } = await open(t, b, PHONE);
+    await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await evalJs(`noClipboard = true; unfold('[data-card="web/busy"]')`);
+    await until(opened('[data-card="web/busy"]'));
+    await waitForCardHeights({ evalJs, until }, 'web/busy');
+    await evalJs('scrollTo(0, 1e6)');
+    assert.ok(await evalJs(`el('[data-card="web/busy"] .card-more') !== null`));
+    // A height animation can shrink the page again after the field first comes into view.
+    await evalJs(`const duration = getComputedStyle(document.documentElement).getPropertyValue('--motion-spring-standard-ms');
+      window.end = document.timeline.currentTime + parseFloat(duration);
+      ${menuButton('web/busy')}.click(); ${copyButton('web/busy')}.click()`);
+    await until(`document.timeline.currentTime >= end && ${opened('[data-card="web/busy"]')}`);
+    const [top, bottom, button, visible] = await evalJs(`(() => {
+      const x = el('.card-link'), r = x.getBoundingClientRect();
+      return [r.top, r.bottom, el('#compose-toggle').getBoundingClientRect().top,
+        [r.left + 4, r.right - 4].every((at) => [r.top + 4, r.bottom - 4].every((y) => document.elementFromPoint(at, y) === x))];
+    })()`);
+    assert.ok(top >= 0 && bottom <= button && visible, `field ${top}..${bottom}, New task starts at ${button}`);
+    await clean();
+  });
+
+  async function copyWhileOpening(t, clipboard = false) {
+    const { b, write } = await board(t);
+    for (let i = 0; i < 12; i += 1) await write('web', `later-${i}`, 'doing');
+    await write('web', 'busy', 'todo');
+    const page = await open(t, b, PHONE);
+    const { evalJs, send, until } = page;
+    await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await send('Animation.enable');
+    // Opening before the first height measurement leaves no animation to press during.
+    await waitForCardHeights(page, 'web/busy');
+    await send('Animation.setPlaybackRate', { playbackRate: 0.01 });
+    await evalJs(`scrollTo(0, 1e6); noClipboard = ${!clipboard};
+      window.outer = unfold('[data-card="web/busy"]').querySelector('.card-body-outer')`);
+    await until('outer.getAnimations().length');
+    await evalJs(`window.fieldState = () => {
+      const x = document.activeElement, r = x.getBoundingClientRect();
+      // Stay inside the rounded corners and clear of New task.
+      return [x.value, x.selectionEnd - x.selectionStart, r.bottom <= el('#compose-toggle').getBoundingClientRect().top,
+        ...[r.left + 4, r.right - 4].flatMap((at) => [r.top + 4, r.bottom - 4].map((y) => document.elementFromPoint(at, y) === x))];
+    }`);
+    const state = await evalJs(`(() => {
+      const [grow] = outer.getAnimations();
+      window.duration = grow.effect.getComputedTiming().endTime;
+      ${menuButton('web/busy')}.click();
+      ${copyButton('web/busy')}.click();
+      return noClipboard ? fieldState() : grow.playState;
+    })()`);
+    return { ...page, state, address: `${b.base}/#card=web/busy` };
+  }
+
+  test('copying without a clipboard while the card opens leaves the whole address field in sight', { skip }, async (t) => {
+    const { evalJs, state, address, send, until, clean } = await copyWhileOpening(t);
+    const visible = [address, address.length, true, true, true, true, true];
+    assert.deepEqual(state, visible);
+    await send('Animation.setPlaybackRate', { playbackRate: 1 });
+    await until(opened('[data-card="web/busy"]'));
+    assert.deepEqual(await evalJs('fieldState()'), visible);
+    await clean();
+  });
+
+  test('copying to the clipboard lets the card keep opening', { skip }, async (t) => {
+    const { evalJs, state, address, send, until, clean } = await copyWhileOpening(t, true);
+    await until('copied.length');
+    assert.equal(state, 'running');
+    assert.deepEqual(await evalJs('[copied, !!outer.getAnimations().length, !!el(".card-link")]'), [[address], true, false]);
+    await send('Animation.setPlaybackRate', { playbackRate: 1 });
+    await clean();
+  });
+
+  for (const input of ['touch', 'wheel']) {
+    test(`scrolling away by ${input} after copying by hand never pulls the page back`, { skip }, async (t) => {
+      const { evalJs, send, until, clean } = await copyWhileOpening(t);
+      assert.ok(await evalJs('scrollY > 300 && document.activeElement.matches(".card-link")'));
+      if (input === 'touch') {
+        await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 120, y: 200 }] });
+        for (let y = 250; y <= 800; y += 50) {
+          await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 120, y }] });
+        }
+        await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      } else {
+        await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 120, y: 300, deltaX: 0, deltaY: -800 });
+      }
+      await until('scrollY === 0');
+      await send('Animation.setPlaybackRate', { playbackRate: 1 });
+      // Cross the original end of the opening motion even when copying ended it early.
+      await evalJs('window.end = document.timeline.currentTime + duration');
+      await until(`document.timeline.currentTime >= end && ${opened('[data-card="web/busy"]')}`);
+      assert.equal(await evalJs('scrollY'), 0);
+      await clean();
+    });
+  }
 
   test('opening an address shows that card, wherever it is, and moving on clears it', { skip }, async (t) => {
     const { b, write } = await board(t, ['web', 'attic', 'busy']);

@@ -3549,19 +3549,24 @@ document.addEventListener('keydown', (ev) => {
 }, true);
 
 async function copyCardLink(c, menu) {
-  const address = location.origin + cardAddress(cardId(c));
+  const id = cardId(c);
+  const address = location.origin + cardAddress(id);
   try {
     await navigator.clipboard.writeText(address);
     showStatusDone(t('linkCopied'));
   } catch {
     // A board opened over plain http has no clipboard. The page is not redrawn while the field has the focus.
+    const entry = cardRegistry.get(id);
+    // Replaying the height change at the bottom of the page would push the field back out of view.
+    if (entry?.isOpen && !activeAutoHeightCards.has(entry.el)) restHeight(entry);
+    else finishOpening(entry);
     const field = h('input', { class: 'card-link', type: 'text', readonly: true, value: address, 'aria-label': t('cardLink') });
     const row = menu.closest('.card-end');
     row.querySelector('.card-link')?.remove();
     row.append(field);
-    field.focus();
+    field.focus({ preventScroll: true });
     field.select();
-    requestAnimationFrame(() => field.scrollIntoView({ block: 'nearest' })); // the card has grown by its line
+    field.scrollIntoView({ block: 'nearest' });
     showStatusError(t('linkByHand'));
   }
 }
@@ -3754,24 +3759,24 @@ function setCardOpenState(entry, nextOpen, { animate = false } = {}) {
   requestAnimationFrame(() => requestAnimationFrame(settle));
 }
 
-// The Tab key may lead into a card that is still opening, and Enter would then press a button that is hardly in sight. So
-// the card stands open at once, as with reduced motion, before the focus moves. What moves it goes along: a slide of its
-// own or of its section, and the height of the cards above. All else on the board moves on.
+// Before the keyboard or a link field takes focus, finish this card and anything that can still move it.
+function finishOpening(entry) {
+  if (!entry?.isOpen || !activeAutoHeightCards.has(entry.el)) return;
+  entry.animSeq += 1;
+  activeAutoHeightCards.delete(entry.el);
+  restHeight(entry);
+  const above = [...boardHost.querySelectorAll('.card-body-outer')]
+    .filter((outer) => outer.compareDocumentPosition(entry.el) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const moves = entry.el.getAnimations({ subtree: true });
+  for (let box = entry.el.parentElement; box && box !== boardHost.parentElement; box = box.parentElement) above.push(box);
+  for (const move of [...moves, ...above.flatMap((el) => el.getAnimations())]) {
+    if (move.effect.getComputedTiming().endTime !== Infinity) move.finish();
+  }
+}
+
 document.addEventListener('keydown', (ev) => {
   if (ev.key !== 'Tab') return;
-  const opening = [...cardRegistry.values(), ...standaloneQRegistry.values()].filter((entry) => entry.isOpen && activeAutoHeightCards.has(entry.el));
-  for (const entry of opening) {
-    entry.animSeq += 1;
-    activeAutoHeightCards.delete(entry.el);
-    restHeight(entry);
-    const above = [...boardHost.querySelectorAll('.card-body-outer')]
-      .filter((outer) => outer.compareDocumentPosition(entry.el) & Node.DOCUMENT_POSITION_FOLLOWING);
-    const moves = entry.el.getAnimations({ subtree: true });
-    for (let box = entry.el.parentElement; box && box !== boardHost.parentElement; box = box.parentElement) above.push(box);
-    for (const move of [...moves, ...above.flatMap((el) => el.getAnimations())]) {
-      if (move.effect.getComputedTiming().endTime !== Infinity) move.finish();
-    }
-  }
+  for (const entry of [...cardRegistry.values(), ...standaloneQRegistry.values()]) finishOpening(entry);
 }, true);
 
 // What a card on the board is made of, kept from one draw to the next: its head, which opens and folds it, and its body.
