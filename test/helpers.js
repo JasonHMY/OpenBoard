@@ -44,7 +44,8 @@ export async function createTestDatabase(icuLocale = null) {
   const options = icuLocale
     ? ` template template0 encoding 'UTF8' locale_provider icu icu_locale ${pg.escapeLiteral(icuLocale)}` : '';
   await query(`create database ${name}${options}`);
-  let dropPromise;
+  // Only the local runner needs to reclaim space early. CI discards its whole cluster.
+  let dropPromise = process.env.WBCORE_TEST_DROP === '1' ? undefined : Promise.resolve();
   return {
     url: url.toString(),
     drop() {

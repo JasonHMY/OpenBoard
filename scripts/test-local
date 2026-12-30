@@ -71,12 +71,14 @@ trap 'exit 129' HUP
 mkdir sock
 port=$(node -e "const s = require('node:net').createServer(); s.listen(0, '127.0.0.1', () => { console.log(s.address().port); s.close(); });")
 "$pg_bin/initdb" -D "$tmp/data" -A trust -U postgres --no-locale -E UTF8 >initdb.log
-"$pg_bin/pg_ctl" -D "$tmp/data" -l "$tmp/pg.log" -o "-c listen_addresses='' -k '$tmp/sock' -p $port" -w start >/dev/null
+# Only this disposable cluster skips fsync. Upgrade and crash drills start their own servers.
+"$pg_bin/pg_ctl" -D "$tmp/data" -l "$tmp/pg.log" -o "-c listen_addresses='' -c fsync=off -k '$tmp/sock' -p $port" -w start >/dev/null
 started=1
 printf 'test-local: postgres %s, node %s\n' "$("$pg_bin/postgres" --version | awk '{print $3}')" "$(node --version)"
 
 export WBCORE_TEST_PG="postgres://postgres@localhost:$port/postgres?host=$tmp/sock"
 export WBCORE_TEST_TMP="$tmp"
+export WBCORE_TEST_DROP=1
 # A separate process group lets us stop the runner, its test workers and their children together.
 set -m
 (
