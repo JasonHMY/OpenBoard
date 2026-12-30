@@ -90,6 +90,9 @@ function spawnChrome(chromeBin, profile, extra, track) {
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-gpu',
+    // A runner without a mouse reports no hover and no fine pointer. Desktop pages here are used with one; a page
+    // that emulates touch still reports a coarse pointer.
+    '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4',
     ...extra,
     ...ISOLATION,
     '--remote-debugging-port=0',

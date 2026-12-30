@@ -302,15 +302,30 @@ describe('projects are put in order by hand', () => {
     const bare = (on) => p.evalJs(`el('#projects-list').style.gap = '${on ? '0' : ''}';
       all('#projects-list :is(button, input, label)').forEach((e) => { e.style.pointerEvents = '${on ? 'none' : ''}'; })`);
     await p.evalJs(`el('#projects-dialog').addEventListener('scrollend', () => { window.rested = true; });
-      document.addEventListener('touchstart', (e) => { window.landed = [e.cancelable, Boolean(e.target.closest('.proj-edit-row'))]; })`);
+      document.addEventListener('touchstart', (e) => {
+        window.landed = [e.cancelable, Boolean(e.target.closest('.proj-edit-row'))];
+        window.late = window.rested;
+        window.touches += 1;
+      })`);
     await bare(true);
     // Its events carry their own times, 8 ms apart: on a busy machine the swipe is as quick, and the list coasts.
     const [column] = await p.evalJs(grab);
-    let time = Date.now() / 1000;
+    let time;
     const flick = (type) => (at) => p.finger(type, at, (time += 0.008));
-    await p.carry('x', `editRow('project-01')`, { grab, press: flick('touchStart'), move: flick('touchMove') });
-    await flick('touchEnd')();
-    await p.finger('touchStart', [column, 500]);
+    // A stalled machine can let the list come to rest before the finger is back. That shows nothing about a
+    // coasting list, so the swipe is made again, a few times at most.
+    for (let tries = 1; ; tries += 1) {
+      await p.evalJs('window.rested = false; window.touches = 0');
+      time = Date.now() / 1000;
+      await p.carry('x', `editRow('project-01')`, { grab, press: flick('touchStart'), move: flick('touchMove') });
+      await flick('touchEnd')();
+      await p.finger('touchStart', [column, 500]);
+      await p.until('window.touches === 2');
+      if (tries === 5 || !await p.evalJs('window.late')) break;
+      await p.finger('touchCancel');
+      await p.evalJs(`window.rested = false; el('#projects-dialog').scrollTop = 0`);
+      await p.until('window.rested');
+    }
     await pause(450);
     assert.deepEqual(await p.evalJs('landed'), [false, true], 'the finger came down on a row of a coasting list');
     assert.equal(await p.evalJs(`Boolean(el('.sorting-row'))`), false, 'a coasting list gives up no row');
