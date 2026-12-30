@@ -257,6 +257,15 @@ These use the agent's own token (except `/join`, which uses an invite token) and
   switch with `on`, `partial`, `until`, `expired_at`), route metadata (`route_version`, `route_bound_by`), and stored
   manifest.
 - `PUT /api/v1/me/manifest`: store the install manifest (no secrets allowed).
+- `PUT /api/v1/me/computer` reports one reading for the authenticated agent. For example,
+  `{"name":"Studio","at":1800000000,"cpu":21.4,"memory":52,"disk":73}`. Use current Unix seconds for `at`,
+  strictly newer than the previous sample, at most 5 minutes behind or 60 seconds ahead of the board.
+  Send all three percentages as numbers from 0 to 100 with at most one decimal place. The optional name is
+  1 to 48 characters on one line. Omit it for a numbered name like `Computer 1`. No other fields are accepted.
+  Each agent with write access (on or partial) can report one computer. A name is a label, never an identifier.
+  The response is `{"ok":true}`. Reporting does not mark the agent active or grant access to readings.
+  Errors include `400 invalid_input`, `403 permission_denied` (write off or computer removed), `409 computer_limit`
+  (16 computers), `413 too_large` (1 KiB) and `429 rate_limited` (wait at least 30 seconds between accepted reports).
 - `PUT /api/v1/me/model_speed`: hourly reply-speed sums from this agent's computer, as `board speed` sends them:
   `{"days": [{"day": "YYYY-MM-DD", "rows": [[epochHour, model, replies, samples, tokens, ms], ...]}]}`. Each day sent
   replaces that UTC day, and the last 32 days are kept. `samples` of the `replies` were timed (100 tokens or more,
@@ -381,6 +390,16 @@ Success: `{"ok": true, "action": "reassign", "reply_id", "reply_id_str", "supers
 - `409 same_agent`, `409 agent_revoked`, `404 no_agent`, `403 permission_denied` for the chosen agent;
 - `400 invalid_input`, `404 not_found`.
 
+- In `GET /owner/state`, only agents that have reported a computer have a `computer` field. It contains
+  `name`, `slot` (the number used for a default name), `at`, `cpu`, `memory` and `disk`, or just `{"removed":true}`.
+  Revoked agents have no readings. Agents cannot read this snapshot or call either endpoint below.
+- `GET /owner/computers?id=my-agent` returns `{"points":[{"at":1800000000,"cpu":21.4,"memory":52,"disk":73}]}`,
+  oldest first. At most 288 readings cover the past 24 hours, sampled at least 5 minutes apart. Expired points
+  are excluded immediately and cleared on reports, at startup and once a minute while the board runs.
+  The last reading is kept separately so the owner can see when reports stopped.
+- `POST /owner/computers` with `{"id":"my-agent","removed":true}` erases the reading and history, releases
+  its slot and blocks new reports. Send `removed:false` to allow future reports. The board answers `{"ok":true}`.
+  Both endpoints take an agent ID. A malformed request gets `400` and a missing computer gets `404`.
 - `GET /owner/speed`: model speed, `{"at", "periods": {"day", "week", "month"}}`. Each period lists `{"name", "speed"}`
   (tokens per second, or `null` without a timed reply) for every model used in the last 30 days, fastest first.
   Agents' hours add up by tokens and time; removed agents are left out.

@@ -14,6 +14,14 @@ const DEMO_SPEEDS = [
   ['Lumen Preview', null, null, null],
 ];
 
+function demoComputer(slot, index = 287) {
+  const wave = Math.sin(index / 14 + slot);
+  return { slot, name: slot === 1 ? 'Studio' : 'Build server',
+    at: Math.floor(Date.now() / 1000) - (287 - index) * 300,
+    cpu: Math.round(28 + 15 * wave + 10 * Math.cos(index * 0.7) + (index % 19 === 0 ? 32 : 0)),
+    memory: Math.round(35 + 11 * slot + 8 * wave), disk: 24 + 12 * slot + Math.floor(index / 48) };
+}
+
 function demoSpeed() {
   const list = (column) => DEMO_SPEEDS.map((row) => ({ name: row[0], speed: row[column] }))
     .sort((a, b) => (b.speed ?? -1) - (a.speed ?? -1) || (a.name < b.name ? -1 : 1));
@@ -208,6 +216,7 @@ function buildInitialState() {
     agents: [
       {
         id: 'claude-code',
+        computer: demoComputer(1),
         label: 'Claude Code',
         kind: 'claude-code',
         channel: 'pull',
@@ -217,6 +226,7 @@ function buildInitialState() {
       },
       {
         id: 'codex-worker',
+        computer: demoComputer(2),
         label: 'Codex',
         kind: 'codex',
         channel: 'pull',
@@ -1058,6 +1068,17 @@ export function createDemoStore({ latencyMs = 60 } = {}) {
       };
     }
 
+    if (p === '/owner/computers') {
+      const a = agentsMap().get(body?.id ?? url.searchParams.get('id'));
+      if (!a?.computer || a.revoked_at) return { status: 404, data: { error: 'not_found' } };
+      if (body) {
+        a.computer = body.removed ? { removed: true } : demoComputer(a === db.agents[0] ? 1 : 2);
+        return { status: 200, data: { ok: true } };
+      }
+      if (a.computer.removed) return { status: 404, data: { error: 'not_found' } };
+      const points = Array.from({ length: 288 }, (_, i) => demoComputer(a.computer.slot, i));
+      return { status: 200, data: { points } };
+    }
     if (p === '/owner/speed' && body === undefined) return { status: 200, data: demoSpeed() };
 
     if (p === '/owner/todos' && body === undefined) return listTodos(url.searchParams);

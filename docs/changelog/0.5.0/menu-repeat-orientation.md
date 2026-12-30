@@ -1,0 +1,1 @@
+- Fixed: Widening the window no longer pulls you back to a card menu when your device reports the same orientation twice.

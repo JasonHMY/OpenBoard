@@ -31,6 +31,7 @@ esac
 const fixture = `
 const fs = require('node:fs');
 const { HOME, WBCORE_TEST_TMP: dir, SCENARIO } = process.env;
+if (process.env.WBCORE_TEST_DROP !== '1') throw Error('local cleanup not enabled');
 fs.writeFileSync(HOME + '/dir', dir);
 fs.writeFileSync(HOME + '/server', fs.readFileSync(dir + '/data/postmaster.pid', 'utf8').split('\\n')[0]);
 if (SCENARIO === 'data-link') {
@@ -128,7 +129,7 @@ mkdir "$2"
   });
 }
 
-test('startBoard drops only its own database on close', { skip: !process.env.WBCORE_TEST_PG && 'PostgreSQL only' }, async () => {
+test('startBoard drops only its own database on close and only when requested', { skip: !process.env.WBCORE_TEST_PG && 'PostgreSQL only' }, async () => {
   const { default: pg } = await import('pg');
   const root = new pg.Client({ connectionString: process.env.WBCORE_TEST_PG });
   await root.connect();
@@ -143,7 +144,7 @@ test('startBoard drops only its own database on close', { skip: !process.env.WBC
     } finally {
       await board.close();
     }
-    assert.equal(await exists(), 0);
+    assert.equal(await exists(), process.env.WBCORE_TEST_DROP === '1' ? 0 : 1);
   } finally {
     await root.end();
   }

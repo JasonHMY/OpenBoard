@@ -1,0 +1,1 @@
+- Fixed: When you copy a link by hand, the full address field stays clear of New task, even while a card opens or at the bottom of the board. The page stays where you scroll.

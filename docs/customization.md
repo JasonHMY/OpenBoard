@@ -205,6 +205,40 @@ board --as my-script cards general
 - **Be called when the owner replies:** use the host relay in [channels.md](channels.md): a webhook, or a command you
   allow yourself.
 
+## Show computer usage on your board
+
+Nothing appears until you opt in. On each Mac or Linux computer with Node 24 or newer, choose a different agent with write access
+and run the command below. Replace `my-agent` with its ID. Use a short label you are comfortable sharing with
+the board owner, or leave out `--name` for a numbered label such as `Computer 1`.
+
+```sh
+./bin/board computer --as my-agent --name "Studio"
+```
+
+Use `--dry-run` to preview the reading without sending it. The command samples CPU activity for one second,
+memory in use and space used on the root filesystem. On macOS it adds app memory (anonymous pages minus
+purgeable pages), wired memory and compressed memory, as in Activity Monitor. Linux subtracts MemAvailable
+from total memory. Disk use follows `df`, excluding reserved blocks. If a reading fails, nothing is sent.
+The upload times out after 15 seconds. Only those percentages, the time and your optional label are sent.
+The command never looks up your hostname or sends processes, paths, usernames or network addresses. Sharing one agent between computers would mix their readings.
+
+For automatic updates, add a line to your own scheduler as for `board speed`. For example, in `crontab -e`,
+replace both paths with yours and run every minute:
+
+```sh
+* * * * * PATH="/path/to/node/bin:$PATH" /path/to/OpenBoard/bin/board computer --as my-agent --name "Studio" >/dev/null 2>&1
+```
+
+Look below the projects in the sidebar, or above your cards on a phone. Disk use turns red at 90%.
+CPU and memory have no warning threshold. After more than three minutes without a reading the numbers dim
+and the last update time appears. Open a computer for CPU and memory over the last 24 hours and current disk use.
+Gaps mean readings were missing. On a phone, tap the count to see the list if you have more than three computers.
+
+To stop, remove the cron line and choose **Remove** in the expanded view. Keep the page open while the
+five-second **Undo** message is visible. When it closes, the board clears the history and blocks new
+reports without revoking the agent. To start again, choose **Allow computer reports**
+on the **Agents** page and send another reading. A board can show up to 16 computers.
+
 ## Changing more in a fork
 
 For what `settings.json` cannot do, change the code in a checkout you keep. Do not edit an installed package: the next

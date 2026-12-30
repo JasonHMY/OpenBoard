@@ -59,6 +59,13 @@ test('static demo boots under a subpath with readable counts, local preview and 
   assert.ok(counts.length > 0, 'static demo must show section counts');
   for (const value of counts) assert.match(value, /^[0-9]+$/);
   assert.equal(await cdp.evalJs('document.querySelectorAll("number-flow").length'), 0);
+  assert.deepEqual(await cdp.evalJs("[...document.querySelectorAll('.computers bdi')].map(el => el.textContent)"),
+    ['Studio', 'Build server']);
+  await cdp.evalJs("document.querySelector('.computers summary').click()");
+  for (let i = 0; i < 100 && !await cdp.evalJs("!!document.querySelector('.computer-plot')"); i++) {
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+  assert.equal(await cdp.evalJs("document.querySelectorAll('.computer-plot').length"), 3);
   const framePath = await cdp.evalJs(`new Promise(resolve => {
     const frame = document.getElementById('pv-frame');
     frame.addEventListener('load', () => resolve(new URL(frame.src).pathname), { once: true });

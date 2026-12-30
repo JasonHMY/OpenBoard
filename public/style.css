@@ -138,7 +138,7 @@ button:disabled { opacity: var(--disabled-opacity); cursor: default; }
   .view-title { display: none; }
   .top-actions .util-btn { font-size: 12.5px; padding: 4px 7px; }
 }
-.util-btn:hover { background: var(--sunk); color: var(--ink); }
+@media (hover: hover) and (pointer: fine) { .util-btn:hover { background: var(--sunk); color: var(--ink); } }
 .icon-btn {
   display: inline-grid;
   place-items: center;
@@ -150,7 +150,7 @@ button:disabled { opacity: var(--disabled-opacity); cursor: default; }
   color: var(--muted);
   border-radius: 8px;
 }
-.icon-btn:hover { background: var(--sunk); color: var(--ink); }
+@media (hover: hover) and (pointer: fine) { .icon-btn:hover { background: var(--sunk); color: var(--ink); } }
 .icon-btn svg { width: 15px; height: 15px; }
 
 /* Mobile horizontal navigation */
@@ -949,7 +949,9 @@ html[data-theme="dark"] .card.open:not(.in-calm) {
 .copy.done { color: var(--done); }
 .rich a, :is(.ask-text, .suggest-line) a[target], a[data-named-card] { color: var(--accent-text); overflow-wrap: anywhere; }
 .rich a, :is(.ask-text, .suggest-line) a[target] { text-decoration: none; }
-.rich a:hover, :is(.ask-text, .suggest-line) a[target]:hover { text-decoration: underline; }
+@media (hover: hover) and (pointer: fine) {
+  .rich a:hover, :is(.ask-text, .suggest-line) a[target]:hover { text-decoration: underline; }
+}
 .v-prog-row { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
 .v-prog-frac { font-size: 13px; font-weight: var(--w-mid); color: var(--ink); }
 .v-prog-pct { font-size: 13px; color: var(--muted); }
@@ -1457,7 +1459,10 @@ dialog.ds-drawer.pv-drawer {
     background: var(--color-text-3);
     opacity: 0.65;
   }
-  .pv-resize:hover::before, .pv-resize:focus-visible::before { opacity: 1; background: var(--fill); }
+  @media (hover: hover) and (pointer: fine) {
+    .pv-resize:hover::before { opacity: 1; background: var(--fill); }
+  }
+  .pv-resize:focus-visible::before { opacity: 1; background: var(--fill); }
   .pv-resize:focus-visible { outline: none; }
 }
 .pv-head {
@@ -1495,7 +1500,7 @@ dialog.ds-drawer.pv-drawer[data-dragging] .pv-frame {
   text-decoration: none;
   white-space: nowrap;
 }
-.pv-pill:hover { text-decoration: underline; }
+@media (hover: hover) and (pointer: fine) { .pv-pill:hover { text-decoration: underline; } }
 
 @media (prefers-reduced-motion: reduce) {
   .card,
@@ -1640,4 +1645,70 @@ details[open] > summary::before { transform: translateY(-2px) rotate(135deg); }
   .calm-list .has-btns > .card-chev { right: 2px; }
   .v-opts > .v-opt { flex-basis: 100%; }
   .opt-row:has(> :nth-child(2)) > .opt-btn { flex: 1 1 auto; text-align: center; }
+}
+
+/* Computer readings sit below projects, or above the board on phones. */
+.computers { margin: 18px 10px 0; font-size: 14px; }
+.side-folded .side .computers { display: none; }
+.computers details:not([open]) > .computer-actions { display: none; }
+.computers :focus-visible { outline-color: var(--accent-text); }
+.computers details + details { border-top: 1px solid var(--line); }
+.computers summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 0;
+  cursor: pointer;
+  list-style: none;
+  font-weight: var(--w-strong);
+  overflow-wrap: anywhere;
+  border-radius: 6px;
+}
+.computers summary::before { grid-column: 2; grid-row: 1; transform: rotate(135deg); }
+.computers details[open] > summary::before { transform: rotate(-45deg); }
+.computers details[open]:has(.computer-plot) > summary .computer-values { display: none; }
+.computer-group > summary { min-height: 46px; }
+.computer-group > summary > span { display: flex; justify-content: space-between; gap: 6px; margin-right: 6px; }
+.computer-group > summary + details { border-top: 1px solid var(--line); }
+.computer-group > summary .computer-old { font-weight: var(--w-body); }
+.computer-values, .computer-old, .computer-plots { font-size: 12px; font-weight: var(--w-body); }
+.computer-values, .computer-old { grid-column: 1 / -1; color: var(--muted); }
+.computer-values { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; white-space: nowrap; }
+.computer-values > :nth-child(2) { text-align: center; }
+.computer-values > :last-child { text-align: right; }
+.computer-values b { color: var(--ink); font-size: 13px; font-weight: var(--w-strong); }
+.stale .computer-values b { color: var(--muted); }
+.computer-full, .computer-full b, .disk-alert .computer-plot:last-child b { color: var(--stop); }
+.computer-plot { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 4px; margin: 5px 0 10px; color: var(--ink); font-size: 13px; }
+.computer-plot b { font-size: 16px; font-weight: var(--w-strong); }
+.computer-plot svg {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 28px;
+  border-radius: 4px;
+  background-image: radial-gradient(circle, var(--dot) 1px, transparent 1.4px), radial-gradient(circle, var(--dot) 1px, transparent 1.4px);
+  background-size: 5px 5px;
+  background-position: 0 0, 2.5px 2.5px;
+}
+.computer-area { fill: color-mix(in srgb, var(--fill) 20%, var(--card)); }
+.computer-line { fill: none; stroke: var(--fill); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.computer-plot .computer-meter { height: 4px; }
+.computer-meter rect { fill: var(--fill); }
+.disk-alert .computer-meter rect { fill: var(--stop); }
+.stale .computer-plot { color: var(--muted); }
+.stale .computer-plot svg { opacity: .55; }
+.stale .computer-meter rect { fill: var(--muted); }
+.computers .offline .computer-plots { opacity: .6; }
+.computer-actions { display: flex; align-items: center; gap: 10px; padding: 5px 0 12px; }
+.computer-hint { text-wrap: pretty; color: var(--muted); font-size: 12px; line-height: 1.4; }
+.computer-control { flex: none; min-height: 44px; font-size: 13px; }
+@media (max-width: 959px) {
+  .computers { margin: 12px auto 0; width: min(392px, 100% - 32px); background: var(--card); border-radius: 14px; padding: 0 16px; }
+  .agents-table:has(.computer-control) .access { min-width: 0; }
+  .computers summary { scroll-margin-top: 160px; }
+  .computer-values b { font-size: 14px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .computers summary::before { transition: transform var(--dur-quick) var(--ease-std); }
 }

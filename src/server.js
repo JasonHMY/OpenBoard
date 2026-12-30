@@ -20,6 +20,7 @@ import {
   consumeInvite, consumeLoginLink, createInvite, endAllSessions, endSession, mintLoginLink, sessionValid,
 } from './owner-tokens.js';
 import { iconFile, validProjectIcon } from './project-icons.js';
+import { computerHistory, pruneComputers, saveComputer, setComputerRemoved } from './computers.js';
 import { readModelSpeed, saveModelSpeed } from './model-speed.js';
 import { RateLimiter } from './ratelimit.js';
 import { containsBoardSecret, createRedactor, sameSecret } from './secrets.js';
@@ -517,7 +518,11 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       await setManifest(pool, agent.id, body.manifest, `agent:${agent.id}`, { adminKey: config.adminKey });
       return send(res, 200, { ok: true });
     }
-    // Numbers from the agent's session logs, not a sign of life: a cron job sends them while the agent sleeps.
+    // Scheduled reports do not count as agent activity.
+    if (rest === 'me/computer' && req.method === 'PUT') {
+      const agent = await authAgent(req);
+      return send(res, 200, await saveComputer(pool, agent.id, await readJson(req, 1024), config.adminKey));
+    }
     if (rest === 'me/model_speed' && req.method === 'PUT') {
       const agent = await authAgent(req);
       return send(res, 200, await saveModelSpeed(pool, agent.id, await readJson(req)));
@@ -685,6 +690,8 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     if (rest === 'state' && req.method === 'GET') return send(res, 200, await ownerState(url));
     if (rest === 'search' && req.method === 'GET') return send(res, 200, await ownerSearch(url));
     if (rest === 'audit' && req.method === 'GET') return send(res, 200, await auditPage(url));
+    if (rest === 'computers' && req.method === 'GET') return send(res, 200, await computerHistory(pool, url.searchParams.get('id')));
+    if (rest === 'computers' && req.method === 'POST') return send(res, 200, await setComputerRemoved(pool, await readJson(req, 1024)));
     if (rest === 'speed' && req.method === 'GET') return send(res, 200, await readModelSpeed(pool));
     if (rest === 'reply' && req.method === 'POST') return send(res, 200, await ownerReply(await readJson(req)));
     if (rest === 'reply/undo' && req.method === 'POST') return send(res, 200, await ownerReplyUndo(await readJson(req)));
@@ -802,7 +809,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
                   where t.kind = 'task'
                     and (t.cancelled_at is not null or t.superseded_by is not null or (t.acked_at is not null and t.receipt = 'delivered'))
                   order by coalesce(t.cancelled_at, t.acked_at, t.withdrawn_at, t.created_at) desc limit 50`),
-      listAgents(pool),
+      listAgents(pool, { computers: true }),
       getBoardInstanceId(pool),
       listAccessChanges(pool),
       keep.length
@@ -2111,6 +2118,14 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
       }
     });
   });
+  // Upgrade rehearsals create an app without listening and compare every existing column.
+  let expire;
+  server.once('listening', () => {
+    const prune = () => pruneComputers(pool).catch(() => log('Could not expire computer history'));
+    prune();
+    expire = setInterval(prune, 60_000);
+    expire.unref();
+  });
   server.requestTimeout = 30_000;
   server.headersTimeout = 15_000;
   // A browser connects ahead of need and may never send a byte; server.close() would wait for that for ever.
@@ -2124,6 +2139,7 @@ export async function createApp(config, { pool, log = (line) => process.stderr.w
     server,
     pool,
     async close() {
+      clearInterval(expire);
       try {
         const closed = new Promise((resolve) => server.close(resolve));
         // A request already on its way gets a second to arrive. One that has begun is never cut off here.

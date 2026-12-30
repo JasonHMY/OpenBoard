@@ -23,6 +23,15 @@ function writeTargets(home, obj) {
   fs.chmodSync(file, 0o600);
 }
 
+// Exercise both sides of the deadline without racing a short timer on a busy host.
+async function expireHold(board, replyId) {
+  const { rowCount } = await board.pool.query(
+    'update messages set hold_until = $1 where id = cast($2 as bigint) and hold_until is not null',
+    [new Date(Date.now() - 1000).toISOString(), replyId],
+  );
+  assert.equal(rowCount, 1);
+}
+
 async function startWebhookServer(t, handler) {
   const hits = [];
   const srv = http.createServer(async (req, res) => {
@@ -233,16 +242,19 @@ describe('Wave 1 Batch 1D-1: server-side 5s Undo, reply retry/reopen, relay pagi
       receipts: [{ reply_id: taskIdStr, status: 'delivered' }],
     });
 
-    // Owner replies again with a short 120ms undo window, then waits for release.
+    // The second answer also stays out of the queue until its hold expires.
     const rep2 = await owner('POST', '/owner/reply', {
       question_id: q1.id_str,
       option: 'Wait',
-      undo_window_ms: 120,
+      undo_window_ms: 15000,
     });
     assert.equal(rep2.status, 200);
     const reply2Id = rep2.data.reply_id_str;
 
-    await new Promise((r) => setTimeout(r, 180));
+    const beforeRelease = await board.act(tok, 'fetch_replies', {});
+    assert.equal(beforeRelease.status, 200);
+    assert.deepEqual(beforeRelease.data.replies, []);
+    await expireHold(board, reply2Id);
 
     // After hold_until expires, undo is rejected and agent sees the answer.
     const undoExpired = await owner('POST', '/owner/reply/undo', { reply_id: reply2Id });
@@ -633,7 +645,7 @@ describe('Wave 1 Batch 1D-1: server-side 5s Undo, reply retry/reopen, relay pagi
     const repHeld = await owner('POST', '/owner/reply', {
       question_id: qHeld.id_str,
       option: 'Go',
-      undo_window_ms: 150,
+      undo_window_ms: 15000,
     });
     assert.equal(repHeld.status, 200);
     const heldId = repHeld.data.reply_id_str;
@@ -641,7 +653,7 @@ describe('Wave 1 Batch 1D-1: server-side 5s Undo, reply retry/reopen, relay pagi
     const sumDuring = await runRelayOnce({ home, baseUrl: board.base, agents: agentsList });
     assert.equal(sumDuring.delivered, 0);
 
-    await new Promise((r) => setTimeout(r, 200));
+    await expireHold(board, heldId);
     const sumAfter = await runRelayOnce({ home, baseUrl: board.base, agents: agentsList });
     assert.equal(sumAfter.delivered, 1);
     assert.equal(hook.hits[hook.hits.length - 1].body.reply_id_str, heldId);

@@ -31,6 +31,7 @@ import { firstRun } from './first-run.js';
 import { validProjectIcon } from './project-icons.js';
 import { matchT3Icons, readT3Icons, t3DatabasePath } from './t3-icons.js';
 import { runStdioMcpBridge } from './mcp-stdio.js';
+import { collectComputer } from './computer-collect.js';
 import { batches, collectSpeed } from './speed-collect.js';
 
 // The Node half of `board`. bin/board handles setup, uninstall and the environment check, then hands
@@ -1323,6 +1324,8 @@ Agents (--as <id>, or BOARD_AGENT):
   board todo done PROJECT ID --proof TEXT
   board replies [--after N] [--limit N]
   board ack REPLY_ID... [--status delivered|checking|failed] [--refusal TEXT]
+  board computer [--name LABEL] [--dry-run]
+                                        send CPU, memory and disk use from this computer
   board speed [--days 1-31] [--dry-run]
                                         send this computer's reply speed per model, read from its Claude Code
                                         and Codex logs (numbers and model names only; run it hourly with cron)
@@ -1770,6 +1773,19 @@ export async function main(argv, env = process.env) {
       return action(s, as, 'ack_replies', {
         receipts: ids.map((reply_id) => ({ reply_id, status, ...(flags.refusal ? { refusal: String(flags.refusal) } : {}) })),
       });
+    }
+    case 'computer': {
+      const token = flags['dry-run'] ? null : agentToken(s, as);
+      const reading = await collectComputer(flags.name).catch(() => {
+        throw new CliError(2, 'Could not measure CPU, memory or disk use. Nothing sent.');
+      });
+      if (!token) { json(reading); return 0; }
+      const target = { ...forAgent(s, as), signal: AbortSignal.timeout(15_000) };
+      const r = await call(target, 'PUT', '/api/v1/me/computer', { token, body: reading });
+      if (r.status === 429 || r.status >= 500) throw new CliError(2, 'Computer report failed. Try again later.');
+      if (must(r, 'Computer report').ok !== true) throw new CliError(2, 'Computer report not confirmed.');
+      json(r.data);
+      return 0;
     }
     case 'speed':
       return speed(s, as, flags);
