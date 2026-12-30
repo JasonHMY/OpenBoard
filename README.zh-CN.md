@@ -63,6 +63,7 @@ https://github.com/JasonHMY/OpenBoard
 - **本地 SQLite 或 Docker + PostgreSQL** —— 本机只需 Node 24 即可直接用内置 `node:sqlite` 运行（无需 Docker、无需 PostgreSQL、无需 `npm ci`）；服务器与团队场景可使用 Docker Compose + PostgreSQL 17。全仓库仅 1 个生产依赖（`pg`），零前端构建步骤。
 - **单列优先级焦点流界面 + 免登录 `/demo`** —— 需要你拍板的决策（`等你定` / `Needs you`）与等待验收的成果（`做完待看` / `Done - look`）自动置顶，支持卡片内一键回复与 5 秒撤销栈、展开式底部新任务面板、分段步骤进度条与圆环、`Cmd+K` 全局速跳、`?` 快捷键、深浅主题、中英文界面切换，以及离线免登录的 `/demo` 交互演示。
 - **只有你能做的事单独成待办** —— 每个项目一栏：点圆圈打勾、可撤销、先放着或不做了；Agent 能添加、有依据时划掉，改不回你点过的，并用一条消息得知你做了什么。
+- **[电脑状态](docs/customization.md#show-computer-usage-on-your-board)** —— 在 Mac 或 Linux 电脑上运行 `./bin/board computer --as my-agent`，就能在自己的看板上查看 CPU、内存和磁盘使用率。
 - **并发安全的乐观锁写入** —— 每张卡片携带签名后的 `write_base` 版本令牌（`<version>.<signature>`），多个并行 Agent 写入同一张卡时绝不会静默互相覆盖。
 - **三种接入方式，同一套契约** —— 命令行（`./bin/board`）、纯 JSON HTTP（`/api/v1/*`）与无状态 Streamable HTTP MCP（`/mcp`）共享同一套动作与校验逻辑。
 - **按需开启的沙箱预览抽屉** —— 默认禁用内嵌（`frame-src 'none'`），管理员可通过 `BOARD_PREVIEW_ORIGINS` 精确白名单 HTTPS 来源，在隔离的 `sandbox="allow-scripts"` 侧边抽屉中安全查看 HTML 报告与可视化预览。

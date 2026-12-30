@@ -1,0 +1,1 @@
+- Added: Run `./bin/board computer --as my-agent --name "Studio"` on a Mac or Linux computer to show CPU, memory and disk use on your private board. Use a different agent on each computer. Open a computer for 24 hours of CPU and memory history.

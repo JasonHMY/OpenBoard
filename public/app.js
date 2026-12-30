@@ -818,7 +818,7 @@ async function api(pathname, body, { keepalive = false, unheard } = {}) {
   const path = pathname.split('?')[0];
   // A network that drops without a word would otherwise hold these for good.
   const reorder = body?.action === 'reorder';
-  if (['/owner/state', '/owner/login', '/owner/reply', '/owner/reply/undo'].includes(path) || reorder) {
+  if (['/owner/state', '/owner/computers', '/owner/login', '/owner/reply', '/owner/reply/undo'].includes(path) || reorder) {
     init.signal = AbortSignal.timeout(body ? 15_000 : 60_000);
   }
   let res, data;
@@ -2054,6 +2054,7 @@ async function readBoard({ preservePages = true, forceRender = false, userTrigge
     syncAsked = false;
     loadingMoreTasks = false;
     markRead('board', false);
+    if (computers.isConnected) syncComputers();
     if (reportFailure) showStatusError(t('loadFailed'));
     if (forceRender || !ui.data) render();
     return;
@@ -2411,6 +2412,7 @@ if (typeof ResizeObserver === 'function' && $('side-scroll')) {
 }
 
 function renderChrome() {
+  syncComputers();
   document.documentElement.lang = ui.lang;
   const d = getDisplayData();
   const allCounts = projectCounts(ALL_PROJECT, d);
@@ -5158,7 +5160,7 @@ function accessControls(a) {
     h('div', { text: projects === '*' ? t('allProjectsAccess') : projects.join(', ') }),
     rows,
     states.some((state) => state.partial) ? h('div', { class: 'muted', text: actions.join(', ') }) : null,
-    off);
+    off, a.computer?.removed && computerControl(a.id, false));
 }
 
 const accessState = (state) => `${t(state.on ? 'accessOn' : state.partial ? 'accessPartial' : 'accessOff')}${state.until ? ` ${fill('accessUntil', { time: when(state.until, true) })}` : ''}`;
@@ -5256,6 +5258,195 @@ function tableView(activity) {
       syncRows(changes, recent, accessChangeRow, (c) => agentName(c.agent));
     },
   };
+}
+
+// A single list moves between the sidebar and the phone board. Keep the native disclosures and focus across polls.
+const computers = h('section', { class: 'computers' });
+const metrics = ['cpu', 'memory', 'disk'];
+
+function trend(points, key, now, reading) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const plot = document.createElementNS(ns, 'svg');
+  const value = reading[key] + '%';
+  plot.setAttribute('role', 'img');
+  plot.setAttribute('viewBox', '0 0 288 100');
+  plot.setAttribute('preserveAspectRatio', 'none');
+  if (key === 'disk') {
+    plot.setAttribute('class', 'computer-meter');
+    plot.setAttribute('aria-label', t(key) + ' ' + value);
+    const bar = document.createElementNS(ns, 'rect');
+    bar.setAttribute('width', value);
+    bar.setAttribute('height', '100%');
+    bar.setAttribute('rx', '2');
+    plot.append(bar);
+  } else {
+    const values = points.map(p => p[key]);
+    plot.setAttribute('aria-label', fill('computerRange', { metric: t(key), min: Math.min(...values), max: Math.max(...values) }));
+    // Close each shaded stretch on the baseline, leaving missing intervals unpainted.
+    let line = '', area = '';
+    for (const [i, p] of points.entries()) {
+      // Leave four viewBox units on each side for the round caps, even at 0% and 100%.
+      const x = (284 - Math.max(0, now - p.at) * 280 / 86400).toFixed(2);
+      const y = (96 - 0.92 * p[key]).toFixed(2);
+      if (!i || p.at - points[i - 1].at > 600) {
+        line += `M${x} ${y}h0`;
+        area += `M${x} 100`;
+      }
+      line += `L${x} ${y}`;
+      area += `L${x} ${y}`;
+      if (!points[i + 1] || points[i + 1].at - p.at > 600) area += `V100Z`;
+    }
+    for (const [cls, d] of [['computer-area', area], ['computer-line', line]]) {
+      const path = document.createElementNS(ns, 'path');
+      path.setAttribute('class', cls);
+      path.setAttribute('d', d);
+      plot.append(path);
+    }
+  }
+  return h('div', { class: 'computer-plot' }, h('span', { text: t(key) }), h('b', { text: value }), plot);
+}
+
+// Keep the readings on the server until Undo expires. Clearing a session cancels its pending removals.
+const removingComputers = new Map();
+
+function computerControl(id, removed) {
+  const button = h('button', { type: 'button', class: 'computer-control', text: t(removed ? 'removeComputer' : 'allowComputer') });
+  if (!removed) button.setAttribute('aria-label', button.textContent + ' ' + id);
+  button.onclick = async () => {
+    const write = () => ownerWrite('computer:' + id, [button], '/owner/computers', { id, removed });
+    if (!removed) {
+      await write();
+      if (!button.isConnected && document.activeElement === document.body) {
+        document.querySelector(`[data-revoke="${CSS.escape(id)}"]`)?.closest('tr')?.querySelector('[data-access]')?.focus();
+      }
+      return;
+    }
+    const row = button.closest('details');
+    const next = row.nextElementSibling ?? row.previousElementSibling;
+    const epoch = sessionEpoch;
+    removingComputers.set(id, epoch);
+    syncComputers();
+    (next?.querySelector('summary') ?? $(compactTop.matches ? 'all-projects' : 'side-settings')).focus();
+    undoStack.push(fill('computerRemoved', { name: row.querySelector('bdi').textContent }), {
+      duration: UNDO_WINDOW_MS,
+      action: { label: t('undo'), run: () => {
+        syncComputers();
+        const group = computers.querySelector('.computer-group');
+        if (group) group.open = true;
+        computers.querySelector(`[data-computer="${CSS.escape(id)}"] summary`)?.focus();
+      } },
+      onDismiss: async reason => {
+        if (reason === 'timeout' || reason === 'swipe') await write();
+        if (removingComputers.get(id) === epoch) removingComputers.delete(id);
+        if (epoch === sessionEpoch && reason !== 'clear') syncComputers();
+      },
+    });
+  };
+  return button;
+}
+
+function computerRow(id) {
+  const summary = h('summary');
+  const plots = h('div', { class: 'computer-plots muted' });
+  const remove = computerControl(id, true);
+  const hint = h('span', { class: 'computer-hint', id: 'computer-hint-' + id });
+  remove.setAttribute('aria-describedby', hint.id);
+  const row = h('details', { 'data-computer': id }, summary, plots, h('div', { class: 'computer-actions' }, remove, hint));
+  let reading, drawn, requested;
+  async function draw() {
+    if (!row.open || !row.isConnected || computers.hidden || row.parentElement.matches('details:not([open])')) return;
+    if (unread.has('board')) {
+      row.classList.add('offline');
+      requested = null;
+      if (!plots.childElementCount) plots.textContent = t('trendFailed');
+      return;
+    }
+    const epoch = sessionEpoch;
+    const key = [reading.at, ui.lang, Math.floor(Date.now() / 60000)].join('/');
+    if (requested === key) return;
+    requested = key;
+    if (!plots.childElementCount) plots.textContent = t('loading');
+    const { status, data } = await api('/owner/computers?id=' + encodeURIComponent(id)).catch(() => ({}));
+    if (epoch !== sessionEpoch || requested !== key || !row.isConnected) return;
+    if (status === 401) return handleUnauthorized(epoch);
+    if (status !== 200 || !Array.isArray(data?.points)) {
+      row.classList.add('offline');
+      if (!plots.childElementCount) plots.textContent = t('trendFailed');
+      return;
+    }
+    row.classList.remove('offline');
+    const now = Math.floor(Date.now() / 1000);
+    const points = data.points.filter(p => p.at > now - 86400);
+    if (reading.at > now - 86400 && reading.at > (points.at(-1)?.at ?? 0)) points.push(reading);
+    plots.replaceChildren(...(points.length
+      ? metrics.map(k => trend(points, k, now, reading)) : [t('noReadings')]));
+  }
+  row.ontoggle = () => {
+    if (!row.open && row.classList.contains('offline')) requested = null;
+    draw();
+  };
+  row.update = (sample) => {
+    reading = sample;
+    const at = sample.at * 1000;
+    const age = Date.now() - at;
+    const stale = age > 180000;
+    const stamp = !stale ? '' : dayIn(boardTz(), at) !== dayIn(boardTz()) ? when(new Date(at).toISOString(), true)
+      : age < 3600000 ? fill('minutesAgo', { count: Math.floor(age / 60000) })
+        : t('today') + ' ' + when(new Date(at).toISOString(), true);
+    const key = [sample.at, ui.lang, stale, stamp].join('/');
+    if (drawn !== key) {
+      drawn = key;
+      row.classList.toggle('stale', stale);
+      const full = !stale && sample.disk >= 90;
+      row.classList.toggle('disk-alert', full);
+      summary.setAttribute('aria-label', [sample.name, stamp, ...metrics.map(k => t(k) + ' ' + sample[k] + '%'),
+        full ? t('diskFull') : ''].filter(Boolean).join(', '));
+      plots.setAttribute('role', 'group');
+      plots.setAttribute('aria-label', t('computerDay'));
+      hint.textContent = fill('computerHint', { page: t('tabAgents') });
+      remove.textContent = t('removeComputer');
+      remove.setAttribute('aria-label', remove.textContent + ' ' + sample.name);
+      summary.replaceChildren(h('bdi', { text: sample.name }),
+        ...(stale ? [h('span', { class: 'computer-old', text: stamp })] : []),
+        h('span', { class: 'computer-values' }, metrics.map(k => {
+          const warn = full && k === 'disk';
+          return h('span', { class: warn ? 'computer-full' : '' }, t(k) + ' ',
+            h('b', { text: sample[k] + '%' }), warn && h('span', { class: 'sr-only', text: t('diskFull') }));
+        })));
+    }
+    draw();
+    return row;
+  };
+  return row;
+}
+
+function syncComputers() {
+  const agents = (ui.data?.agents ?? []).filter(a => !a.revoked_at && a.computer?.slot && removingComputers.get(a.id) !== sessionEpoch);
+  if (!agents.length) {
+    computers.replaceChildren();
+    computers.remove();
+    return;
+  }
+  const phone = compactTop.matches;
+  computers.hidden = phone && ui.view !== 'board';
+  computers.setAttribute('aria-label', t('computers'));
+  if (phone && computers.nextElementSibling !== $('main')) $('main').before(computers);
+  if (!phone && computers.parentElement !== $('side-scroll')) $('side-scroll').append(computers);
+  const old = new Map([...computers.querySelectorAll('[data-computer]')].map(el => [el.dataset.computer, el]));
+  const rows = agents.map(a => (old.get(a.id) ?? computerRow(a.id)).update(a.computer));
+  if (!phone || rows.length <= 3) return syncChildList(computers, rows);
+
+  const group = computers.querySelector('.computer-group') ?? h('details', { class: 'computer-group' }, h('summary'));
+  const alerts = agents.filter((a, i) => rows[i].classList.contains('disk-alert')).map(a => a.computer.disk);
+  const stale = rows.filter(row => row.classList.contains('stale')).length;
+  const summary = group.firstElementChild;
+  summary.replaceChildren(h('span', {}, fill('computerCount', { count: rows.length }),
+    alerts.length ? h('span', { class: 'computer-full' }, t('disk') + ' ' + Math.max(...alerts) + '%',
+      h('span', { class: 'sr-only', text: t('diskFull') })) : null,
+    stale ? h('span', { class: 'computer-old', text: fill('computerStale', { count: stale }) }) : null));
+  group.ontoggle = () => { if (group.open) syncComputers(); };
+  syncChildList(group, [summary, ...rows]);
+  syncChildList(computers, [group]);
 }
 
 const SPEED_PERIODS = [['day', 'speedDay'], ['week', 'speedWeek'], ['month', 'speedMonth']];
@@ -5585,6 +5776,7 @@ function syncMenuMode() {
 }
 syncMenuMode();
 compactTop.addEventListener('change', syncMenuMode);
+compactTop.addEventListener('change', syncComputers);
 more.addEventListener('click', () => showMenu(menu.hidden));
 $('shortcuts-top').addEventListener('click', openShortcuts);
 $('find-top').addEventListener('click', () => {
@@ -6355,6 +6547,7 @@ document.addEventListener('keydown', (ev) => {
 // One read of what is on screen. The ten-second refresh leaves a read under way alone. Coming back to the page or the
 // network does not: that read may have gone out on a connection that will never answer, so a new one takes its place.
 function refresh({ replace = false } = {}) {
+  if (computers.isConnected && document.visibilityState === 'visible' && unread.has('board')) syncComputers();
   if (document.visibilityState !== 'visible' || !(ui.data || unread.has('board'))
       || ((boardRead || loadingMoreTasks) && !replace) || loggingOut) return;
   const staleSpeed = ui.view === 'speed' && (ui.speedFailed || Date.now() - speedReadAt > 300_000);

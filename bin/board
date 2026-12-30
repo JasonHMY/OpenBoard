@@ -857,7 +857,7 @@ first_subcmd() {
 }
 
 subcmd=$(first_subcmd "$@")
-if [[ $subcmd == mcp ]]; then
+if [[ $subcmd == mcp || $subcmd == computer ]]; then
   run_cli_host "$@"
   exit $?
 fi

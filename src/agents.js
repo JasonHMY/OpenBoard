@@ -139,11 +139,19 @@ export async function touchAgent(pool, id) {
   await pool.query('update agents set last_seen_at = greatest(last_seen_at, now()) where id = $1', [id]).catch(() => {});
 }
 
-export async function listAgents(pool) {
+export async function
+listAgents(pool, { computers = false } = {}) {
   const { rows } = await pool.query(
-    'select id, label, kind, channel, route_version, route_bound_by, permissions, revoked_at, last_seen_at, created_at from agents order by created_at, id',
+    `select id, label, kind, channel, route_version, route_bound_by, permissions, revoked_at, last_seen_at, created_at
+      ${computers ? ', computer' : ''} from agents order by created_at, id`,
   );
-  return rows.map(withAccess);
+  return rows.map(({ computer, ...row }) => {
+    if (computer && !row.revoked_at) {
+      const { received, ...summary } = computer;
+      row.computer = summary;
+    }
+    return withAccess(row);
+  });
 }
 
 export async function getAgent(pool, id) {
@@ -188,7 +196,7 @@ async function revokeIn(c, id, actor) {
   const { rows } = await c.query('select revoked_at from agents where id = $1 for update', [id]);
   if (!rows.length) throw new AgentError(404, 'no_agent', `No agent ${id}`);
   if (rows[0].revoked_at) return { revoked_at: rows[0].revoked_at, already: true };
-  const done = await c.query('update agents set revoked_at = now(), revoked_by = $2 where id = $1 returning revoked_at', [id, actor]);
+  const done = await c.query('update agents set revoked_at = now(), revoked_by = $2, computer = null, computer_history = null where id = $1 returning revoked_at', [id, actor]);
   await audit(c, { actor, action: 'token.revoke', target: id });
   return { revoked_at: done.rows[0].revoked_at, already: false };
 }

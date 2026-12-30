@@ -63,6 +63,8 @@ BOARD_HOME="$OLD_HOME" node "$NEXT/scripts/upgrade.mjs" --from "$OLD" --to "$COM
 
 The command reserves the original server lock and port. It compares all original columns of the eight board tables before and after the rehearsal, including access grants, tokens, history and replies. Use only reviewed, additive migrations compatible with both versions. Data rewrites and custom tables or triggers are outside the verification contract.
 
+OpenBoard 0.5.0 adds two optional columns to `agents` for computer readings and history (`computer` and `computer_history`), which 0.4.1 ignores.
+
 - SQLite keeps an exclusive database lock and uses [VACUUM INTO](https://www.sqlite.org/lang_vacuum.html) to include committed WAL data. It checks integrity and foreign keys, then runs the same migration on the original database in one transaction. It verifies the schema and original rows again before committing. The database path and `local.env` stay unchanged. Never remove WAL files or copy just the database file from a running board.
 - PostgreSQL checks for other sessions, locks the board tables against writes and uses [pg_dump](https://www.postgresql.org/docs/17/app-pgdump.html) and [pg_restore](https://www.postgresql.org/docs/17/app-pgrestore.html) to restore into a new, uniquely named database. After verification it atomically replaces the original `local.env` with a private copy changing only the database URL. The original database remains. The tool never drops a database.
 

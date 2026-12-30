@@ -35,6 +35,8 @@ create table if not exists agents (
   revoked_at      timestamptz,
   revoked_by      text,
   last_seen_at    timestamptz,
+  computer        json,
+  computer_history json,
   model_speed     json
 );
 

@@ -68,14 +68,14 @@ async function cluster(env) {
   };
 }
 
-async function fixture(t, pg, extra = '') {
+async function fixture(t, pg, extra = '', from = baseline) {
   const home = tempDir('up-home');
   const next = path.join(home, 'upgrade');
   const old = tempDir('up-old');
   const target = tempDir('up-target');
   const env = { LC_ALL: 'C', HOME: tempDir('up-user'), PATH: process.env.PATH, BOARD_HOME: home, BOARD_SERVICE_DIR: tempDir('up-services') };
   if (pg) env.PG_BIN = pgBin;
-  checkout(old, pg, baseline);
+  checkout(old, pg, from);
   const commit = checkout(target, pg);
   const sha = commit('create table if not exists upgraded (id integer);');
   const { startBoard } = await import(pathToFileURL(path.join(old, 'test/helpers.js')));
@@ -167,6 +167,19 @@ for (const pg of [false, true]) {
   const opts = { skip: pg && !pgBin ? 'Set PG_BIN for an isolated initdb drill' : false, timeout: 30000 };
   // Allow for two upgrade attempts plus setup, status checks and server restarts.
   const cutover = pg ? { ...opts, timeout: 2 * pgUpgradeTimeout + opts.timeout } : opts;
+  test(`${pg ? 'PostgreSQL' : 'SQLite'} upgrades a board with expired computer history`, opts, async t => {
+    const f = await fixture(t, pg, '', 'HEAD');
+    await f.board.addAgent('alpha');
+    const points = [{ at: Math.floor(Date.now() / 1000) - 86401, cpu: 12, memory: 34, disk: 56 }];
+    await f.board.pool.query('update agents set computer_history = $1', [{ points }]);
+    await f.board.close();
+    upgrade(f);
+    const check = createPool(readLocalEnv(f.home).DATABASE_URL);
+    try {
+      await check.query('select * from upgraded');
+      assert.deepEqual((await check.query('select computer_history from agents')).rows[0].computer_history, { points });
+    } finally { await check.end(); }
+  });
   test(`${label}: upgrade a restored backup, keep cards, permissions, audit and answers`, cutover, async (t) => {
     const f = await fixture(t, pg);
     const custom = pg ? tempDir('upgrade settings $& ') : path.join(f.home, 'custom');

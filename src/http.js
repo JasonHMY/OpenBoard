@@ -29,16 +29,17 @@ export function send(res, status, body, headers = {}) {
   res.end(text);
 }
 
-export async function readJson(req) {
+export async function readJson(req, limit = BODY_LIMIT) {
+  const tooLarge = () => new HttpError(413, { error: 'too_large', message: `Request body is over ${limit / 1024} KB` });
   const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
   if (type !== 'application/json') throw new HttpError(415, { error: 'json_required', message: 'Send Content-Type: application/json' });
   const length = Number(req.headers['content-length'] || 0);
-  if (length > BODY_LIMIT) throw new HttpError(413, { error: 'too_large', message: 'Request body is over 256 KB' });
+  if (length > limit) throw tooLarge();
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > BODY_LIMIT) throw new HttpError(413, { error: 'too_large', message: 'Request body is over 256 KB' });
+    if (size > limit) throw tooLarge();
     chunks.push(chunk);
   }
   const text = Buffer.concat(chunks).toString('utf8');
