@@ -3488,8 +3488,13 @@ const TURN_MS = 1000; // a word of a turn and a new width further apart have not
 let turn = {};
 function cancelTurn() { turn = {}; }
 for (const type of ['touchmove', 'wheel']) window.addEventListener(type, cancelTurn, { capture: true, passive: true });
+const direction = () => screen.orientation?.angle ?? window.orientation;
+let lastDirection = direction();
 let windowWidth = innerWidth;
 function noteTurn(part) {
+  const dir = direction();
+  if (part === 'told' && dir != null && dir === lastDirection) return;
+  if (part === 'told') lastDirection = dir;
   const menu = openCardMenu();
   if (turn.menu !== menu) turn = { menu };
   const pending = turn;

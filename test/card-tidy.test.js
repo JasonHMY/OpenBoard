@@ -671,6 +671,25 @@ describe('One layout for every card', () => {
     });
   }
 
+  test('a phone that reports a turn without an angle still brings the menu back', { skip }, async (t) => {
+    const s = await setup(t);
+    for (let i = 0; i < 24; i += 1) await s.write(`busy-${i}`, { state: 'doing' });
+    const page = await s.view({ ...PHONE, before: `
+      Object.defineProperty(screen, 'orientation', { value: undefined });
+      Object.defineProperty(window, 'orientation', { value: undefined });` });
+    await page.open('busy-12');
+    await page.evalJs(`${itemsOf('busy-12')};
+      menu().querySelector('summary').click();
+      scrollBy({ top: menu().getBoundingClientRect().top + 150, behavior: 'instant' })`);
+    await page.settled();
+    assert.ok(await page.evalJs('menu().getBoundingClientRect().bottom < 0'));
+    await page.evalJs("dispatchEvent(new Event('orientationchange'))");
+    await page.resize(...WIDE, true);
+    await page.until(`innerWidth === 844 && menu().open && menu().getBoundingClientRect().top >= el('#top').getBoundingClientRect().bottom - 1
+      && menu().getBoundingClientRect().bottom <= innerHeight - 63`);
+    await page.clean();
+  });
+
   test('a turn stops following the menu when it closes, another opens or the owner scrolls', { skip }, async (t) => {
     const s = await setup(t);
     for (let i = 0; i < 24; i += 1) await s.write(`busy-${i}`, { state: 'doing' });
@@ -722,6 +741,7 @@ describe('One layout for every card', () => {
     ['a keyboard comes up under a finger in a window that was made wider before', PHONE, { before: [430, 844], height: 360, finger: true }],
     ['a keyboard comes up under a finger after the phone was turned with no menu open', PHONE, { before: WIDE, height: 250, finger: true }],
     ['a window on a tablet is dragged from high to wide', PHONE, { width: 900 }],
+    ['the phone repeats its current orientation before the window widens', PHONE, { width: 430, repeat: true }],
     ['the phone tells of a turn, but its window keeps its width', PHONE, { height: 790, told: true }],
   ]) {
     test(`with a card's menu open the page stays where the owner scrolled it when ${what}`, { skip }, async (t) => {
@@ -765,6 +785,7 @@ describe('One layout for every card', () => {
         await page.until(`visualViewport.scale === ${change.scale}`);
       } else {
         const to = [change.width ?? change.before?.[0] ?? size.width, change.height ?? size.height ?? 900];
+        if (change.repeat) await page.evalJs(`screen.orientation.dispatchEvent(new Event('change'))`);
         if (change.told) {
           await page.evalJs(`window.turns = 0; screen.orientation.addEventListener('change', () => { turns += 1; })`);
           await hold(page, HIGH, 'landscape');
