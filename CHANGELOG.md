@@ -9,6 +9,19 @@ Contributors add fragment files under `changelog.d/` instead of editing this fil
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
+### Added
+
+- Run `./bin/board computer --as my-agent --name "Studio"` on a Mac or Linux computer to show CPU, memory and disk use on your private board. Use a different agent on each computer. Open a computer for 24 hours of CPU and memory history.
+
+### Fixed
+
+- When you copy a link by hand, the full address field stays clear of New task, even while a card opens or at the bottom of the board. The page stays where you scroll.
+- Widening the window no longer pulls you back to a card menu when your device reports the same orientation twice.
+- After you turn your phone, the board no longer scrolls back to a card menu if you close it, open another menu or start scrolling.
+- Tapping a button or link on a touch screen no longer leaves it highlighted until you tap elsewhere.
+
 ## [0.4.1] - 2026-12-30
 
 ### Fixed
