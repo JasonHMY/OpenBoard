@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { tsParam } from '../src/db.js';
-import { findChrome, openBoardPage } from './chrome.js';
+import { findChrome, openBoardPage, waitForCardHeights } from './chrome.js';
 import { startBoard } from './helpers.js';
 
 const skip = findChrome() ? false : 'Chrome not found';
@@ -532,6 +532,7 @@ describe('One layout for every card', () => {
       const [first, pressed, below] = await page.evalJs(`all('[data-section="you"] [data-card]').map((x) => x.dataset.card.slice(4))`);
       await page.evalJs(`card('${first}').querySelector('.card-top').click()`);
       await page.settled();
+      await waitForCardHeights(page, pressed);
       // Slow enough to stop it wherever the test wants, however long a frame takes.
       await page.send('Animation.enable');
       await page.send('Animation.setPlaybackRate', { playbackRate: 0.01 });
@@ -576,6 +577,7 @@ describe('One layout for every card', () => {
     await s.write('busy', { state: 'doing', body: 'Result: the first pass is in.' });
     const page = await s.view();
     await page.open('busy');
+    await waitForCardHeights(page, 'busy');
     await page.send('Animation.enable');
     await page.send('Animation.setPlaybackRate', { playbackRate: 0.01 });
     await page.evalJs(`window.outer = card('busy').querySelector('.card-body-outer'); card('busy').querySelector('.card-top').click()`);
@@ -776,6 +778,7 @@ describe('One layout for every card', () => {
         };
         top_('${first}').click()`);
       await page.settled();
+      await waitForCardHeights(page, pressed);
       const tab = async (modifiers = 0) => {
         for (const type of ['keyDown', 'keyUp']) await page.send('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers });
       };
@@ -786,6 +789,7 @@ describe('One layout for every card', () => {
         await page.settled();
         await page.evalJs(`top_('${pressed}').click()`);
         await page.settled();
+        await waitForCardHeights(page, pressed);
       };
       await page.send('Animation.enable');
       // The card in the middle of the screen, and at its lower edge, where the body opens past it.
@@ -815,6 +819,7 @@ describe('One layout for every card', () => {
       // On its way shut nothing changes: the motion goes on, and the keyboard passes the card by.
       await page.evalJs(`top_('${pressed}').click()`);
       await page.settled();
+      await waitForCardHeights(page, pressed);
       await page.send('Animation.setPlaybackRate', { playbackRate: 0.01 });
       await page.evalJs(`top_('${pressed}').focus()`);
       await page.press('Enter', 'Enter', 13, '\r');
@@ -834,6 +839,7 @@ describe('One layout for every card', () => {
     const [above, mine, below] = await page.evalJs(`all('[data-section="doing"] [data-card]').map((x) => x.dataset.card.slice(4))`);
     await page.open(above);
     await page.open(below);
+    await waitForCardHeights(page, above, mine, below);
     await page.send('Animation.enable');
     await page.send('Animation.setPlaybackRate', { playbackRate: 0.01 });
     await page.evalJs(`window.outer = (key) => card(key).querySelector('.card-body-outer');

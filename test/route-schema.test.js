@@ -1,34 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import crypto from 'node:crypto';
 import { describe, test } from 'node:test';
-import { createPool, migrate } from '../src/db.js';
-import { REPO, requireCluster } from './helpers.js';
+import { migrate } from '../src/db.js';
+import { REPO, freshDatabase } from './helpers.js';
 
 const CLUSTER = process.env.WBCORE_TEST_PG;
 
-async function freshDb(locale = null) {
-  requireCluster();
-  const { default: pg } = await import('pg');
-  const cluster = CLUSTER;
-  const dbName = `t_r4_${crypto.randomBytes(6).toString('hex')}`;
-  const root = new pg.Client({ connectionString: cluster });
-  await root.connect();
-  if (locale) {
-    await root.query(`create database ${dbName} template template0 encoding 'UTF8' locale_provider icu icu_locale '${locale}'`);
-  } else {
-    await root.query(`create database ${dbName}`);
-  }
-  await root.end();
-  const u = new URL(cluster);
-  u.pathname = `/${dbName}`;
-  return createPool(u.toString());
-}
-
 describe('Batch 4A-0: agents route_version & route_bound_by additive schema migration', { skip: !CLUSTER ? 'PostgreSQL-only migration test' : false }, () => {
   test('fresh init adds validated route_version & route_bound_by columns and rejects invalid values', async (t) => {
-    const pool = await freshDb();
-    t.after(() => pool.end());
+    const pool = await freshDatabase(t);
     await migrate(pool);
     await migrate(pool); // idempotent repeat
 
@@ -76,8 +56,7 @@ describe('Batch 4A-0: agents route_version & route_bound_by additive schema migr
   test('upgrades pre-4A-0 schema keeping all historical push-* rows untrusted (legacy) and works under tr-TR locale', async (t) => {
     const preSchema = execFileSync('git', ['show', 'e323fac:schema.sql'], { cwd: REPO, encoding: 'utf8' });
     for (const locale of [null, 'tr-TR']) {
-      const pool = await freshDb(locale);
-      t.after(() => pool.end());
+      const pool = await freshDatabase(t, { icuLocale: locale });
       await pool.query(preSchema);
       await pool.query(
         `insert into agents (id, label, kind, channel, route, token_sha256, created_by)
@@ -103,8 +82,7 @@ describe('Batch 4A-0: agents route_version & route_bound_by additive schema migr
   });
 
   test('fails closed on tampered or NOT VALID route constraints', async (t) => {
-    const pool = await freshDb();
-    t.after(() => pool.end());
+    const pool = await freshDatabase(t);
     await migrate(pool);
 
     await pool.query('alter table agents drop constraint agents_route_version_check');

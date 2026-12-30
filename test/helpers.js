@@ -5,7 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from '../src/config.js';
-import { isSqlite } from '../src/db.js';
+import { createPool, isSqlite } from '../src/db.js';
 import { createApp } from '../src/server.js';
 
 // PostgreSQL cluster URL provided by scripts/test-local; when unset, tests run against built-in SQLite.
@@ -25,8 +25,43 @@ function resolveTmpRoot() {
 export const TMP = resolveTmpRoot();
 export const REPO = path.join(path.dirname(new URL(import.meta.url).pathname), '..');
 
-export function requireCluster() {
+// Only a successful CREATE hands out a drop function. Never derive a drop target from a board URL.
+export async function createTestDatabase(icuLocale = null) {
   if (!CLUSTER) throw new Error('Run PostgreSQL-only tests with scripts/test-local');
+  const { default: pg } = await import('pg');
+  const name = `t_${crypto.randomBytes(6).toString('hex')}`;
+  const url = new URL(CLUSTER);
+  url.pathname = `/${name}`;
+  async function query(sql) {
+    const root = new pg.Client({ connectionString: CLUSTER, connectionTimeoutMillis: 5000, query_timeout: 15000 });
+    try {
+      await root.connect();
+      await root.query(sql);
+    } finally {
+      await root.end();
+    }
+  }
+  const options = icuLocale
+    ? ` template template0 encoding 'UTF8' locale_provider icu icu_locale ${pg.escapeLiteral(icuLocale)}` : '';
+  await query(`create database ${name}${options}`);
+  let dropPromise;
+  return {
+    url: url.toString(),
+    drop() {
+      return dropPromise ??= query(`drop database ${name} with (force)`).catch((error) => {
+        // Fail the test process without replacing an assertion or startup error in flight.
+        console.error(`Could not drop test database ${name}:`, error);
+        process.exitCode ||= 1;
+      });
+    },
+  };
+}
+
+export async function freshDatabase(t, { icuLocale } = {}) {
+  const db = await createTestDatabase(icuLocale);
+  const pool = createPool(db.url);
+  t.after(() => pool.end().finally(db.drop));
+  return pool;
 }
 
 // Binds a port and keeps it: hand the returned server to listen(). Looking up a free port and binding it later
@@ -103,17 +138,11 @@ export async function setNextSeq(pool, table, nextId) {
 export async function startBoard(env = {}) {
   let databaseUrl = env.DATABASE_URL;
   let sqliteDir = null;
+  let database;
   if (!databaseUrl) {
     if (CLUSTER) {
-      const { default: pg } = await import('pg');
-      const dbName = `t_${crypto.randomBytes(6).toString('hex')}`;
-      const root = new pg.Client({ connectionString: CLUSTER });
-      await root.connect();
-      await root.query(`create database ${dbName}`);
-      await root.end();
-      const url = new URL(CLUSTER);
-      url.pathname = `/${dbName}`;
-      databaseUrl = url.toString();
+      database = await createTestDatabase();
+      databaseUrl = database.url;
     } else {
       sqliteDir = tempDir('sqlite-db');
       databaseUrl = `sqlite:${path.join(sqliteDir, 'board.db')}`;
@@ -130,7 +159,10 @@ export async function startBoard(env = {}) {
       BOARD_PORT: String(held),
     });
     return createApp(config, { log: () => {} });
-  }, Number(env.BOARD_PORT ?? 0));
+  }, Number(env.BOARD_PORT ?? 0)).catch(async (error) => {
+    await database?.drop();
+    throw error;
+  });
   const base = `http://127.0.0.1:${port}`;
   const board = {
     base,
@@ -138,7 +170,7 @@ export async function startBoard(env = {}) {
     adminKey,
     pool: app.pool,
     async close() {
-      await app.close();
+      await app.close().finally(database?.drop);
       if (sqliteDir) {
         try { fs.rmSync(sqliteDir, { recursive: true, force: true }); } catch {}
       }

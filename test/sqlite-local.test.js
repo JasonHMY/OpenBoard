@@ -774,8 +774,11 @@ describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards
     const { default: pg } = await import('pg');
     const killer = new pg.Client({ connectionString: board.config.databaseUrl });
     await killer.connect();
-    t.after(() => killer.end().catch(() => {}));
-    await killer.query('select pg_terminate_backend($1)', [pidRow.pid]);
+    try {
+      await killer.query('select pg_terminate_backend($1)', [pidRow.pid]);
+    } finally {
+      await killer.end();
+    }
     await new Promise((r) => setTimeout(r, 100));
     // Next query auto-reconnects cleanly.
     const after = await board.pool.query('select 1 as ok');

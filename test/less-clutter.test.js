@@ -1,7 +1,7 @@
 // The page says a thing once and frames it at most twice; one decision stands open at a time, and a screen has one solid button.
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { findChrome, openBoardPage } from './chrome.js';
+import { findChrome, openBoardPage, waitForCardHeights } from './chrome.js';
 import { startBoard } from './helpers.js';
 import { createRichBodyRenderer } from '../public/wb-body.js';
 
@@ -306,6 +306,7 @@ describe('Less on the page', () => {
     await evalJs(`buttons('${first}')[0].click()`);
     assert.ok(await seen() <= 1, `${second} opens at once`);
     // Its height is known again: folding by hand takes it in from there.
+    await waitForCardHeights({ evalJs, until }, second);
     const height = await evalJs(`card('${second}').querySelector('.card-body-outer').offsetHeight`);
     await evalJs(`head('${second}').click()`);
     await until(`card('${second}').querySelector('.card-body-outer').getAnimations().length`);

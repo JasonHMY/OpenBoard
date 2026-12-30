@@ -5,7 +5,7 @@ import path from 'node:path';
 import { describe, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { loadConfig } from '../src/config.js';
-import { REPO, listenApp, startBoard, tempDir } from './helpers.js';
+import { REPO, createTestDatabase, listenApp, startBoard, tempDir } from './helpers.js';
 
 describe('Batch 2C: POST /owner/task dispatch, recipient checks & rollback drill', () => {
   test('validates permissions, unique recipient selection, credentials, card reference, and agent revocation', async (t) => {
@@ -121,9 +121,14 @@ describe('Batch 2C: POST /owner/task dispatch, recipient checks & rollback drill
   });
 
   test('rollback drill: 205 open tasks dispatched by 2C stay paginated, cancellable, retryable on v2-read-baseline, and survive re-upgrade', { skip: !process.env.WBCORE_TEST_PG ? 'PostgreSQL-only historical rollback drill' : false }, async (t) => {
-    const board2c = await startBoard();
-    let board2cClosed = false;
-    t.after(async () => { if (!board2cClosed) await board2c.close(); });
+    // The database belongs to the whole rollback drill, across server restarts.
+    const db = await createTestDatabase();
+    let active;
+    t.after(async () => {
+      try { await active?.close(); } finally { await db.drop(); }
+    });
+    const board2c = await startBoard({ DATABASE_URL: db.url });
+    active = board2c;
     await board2c.project('app');
     const tokA = await board2c.addAgent('bot-a');
     await board2c.addAgent('bot-b');
@@ -141,8 +146,8 @@ describe('Batch 2C: POST /owner/task dispatch, recipient checks & rollback drill
 
     const dbUrl = board2c.config.databaseUrl;
     const adminKey = board2c.adminKey;
-    board2cClosed = true;
     await board2c.close();
+    active = null;
 
     const rbDir = tempDir('rollback-2c-2a2');
     const tar = execFileSync('git', ['archive', 'f015c0a5725322e2c5bd05fc85d3a6c7b27ed27c'], { cwd: REPO, maxBuffer: 50 * 1024 * 1024 });
@@ -152,8 +157,7 @@ describe('Batch 2C: POST /owner/task dispatch, recipient checks & rollback drill
     const { createApp: createBaselineApp } = await import(pathToFileURL(path.join(rbDir, 'src/server.js')).href);
     const { app: rbApp, port } = await listenApp((held) => createBaselineApp(
       loadConfig({ DATABASE_URL: dbUrl, BOARD_ADMIN_KEY: adminKey, BOARD_PORT: String(held) }), { log: () => {} }));
-    let rbClosed = false;
-    t.after(async () => { if (!rbClosed) await rbApp.close(); });
+    active = rbApp;
     const rbBase = `http://127.0.0.1:${port}`;
     const linkRes = await fetch(`${rbBase}/admin/login-links`, {
       method: 'POST', headers: { authorization: `Bearer ${adminKey}`, 'content-type': 'application/json' }, body: '{}',
@@ -191,12 +195,12 @@ describe('Batch 2C: POST /owner/task dispatch, recipient checks & rollback drill
     assert.equal(cancel.status, 200);
 
     // Re-upgrade back to Batch 2C against the same DB -> zero data loss, 204 open tasks remain, new dispatch works.
-    rbClosed = true;
     await rbApp.close();
+    active = null;
     const { createApp: create2cApp } = await import('../src/server.js');
     const { app: upApp, port: port2 } = await listenApp((held) => create2cApp(
       loadConfig({ DATABASE_URL: dbUrl, BOARD_ADMIN_KEY: adminKey, BOARD_PORT: String(held) }), { log: () => {} }));
-    t.after(async () => { await upApp.close(); });
+    active = upApp;
     const upBase = `http://127.0.0.1:${port2}`;
     const upOwner = async (method, p, body) => {
       const r = await fetch(`${upBase}${p}`, {

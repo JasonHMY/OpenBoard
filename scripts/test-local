@@ -2,30 +2,89 @@
 # Run the test suite against a throwaway PostgreSQL cluster. Needs Node 24 and the PostgreSQL server
 # programs (initdb, pg_ctl) on PATH or in PG_BIN. Nothing is installed; everything lives in one temp dir.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+unset CDPATH
+cd -- "$(dirname "$0")/.."
 
 pg_bin=${PG_BIN:-}
 if [[ -z $pg_bin ]] && command -v initdb >/dev/null 2>&1; then pg_bin=$(dirname "$(command -v initdb)"); fi
 [[ -n $pg_bin && -x $pg_bin/initdb && -x $pg_bin/pg_ctl ]] || { echo 'test-local: put initdb on PATH or set PG_BIN' >&2; exit 2; }
 node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' || { echo 'test-local: needs Node 24+' >&2; exit 2; }
 
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/wbcore-test.XXXXXX")
+repo=$PWD
+pg_bin=$(cd -- "$pg_bin" && pwd)
+parent=$(cd -- "${TMPDIR:-/tmp}" && pwd)
+tmp=$(mktemp -d "$parent/wbcore-test.XXXXXX")
+# Keep the original directory open as our working directory, even if its name is replaced.
+cd -- "$tmp"
+started=0
+runner=
+stop_cluster() {
+  local data=$1
+  if ! "$pg_bin/pg_ctl" -D "$data" -m fast -w stop >/dev/null; then
+    printf 'test-local: kept %s; stop manually: %q -D %q -m fast -w stop\n' \
+      "$tmp" "$pg_bin/pg_ctl" "$tmp/$data" >&2
+    return 1
+  fi
+}
+
 cleanup() {
-  local status=$?
-  "$pg_bin/pg_ctl" -D "$tmp/data" -m fast -w stop >/dev/null 2>&1 || true
-  # Prefer the user's Trash when there is one.
-  if [[ -d $HOME/.Trash ]]; then mv "$tmp" "$HOME/.Trash/"; else rm -rf -- "$tmp"; fi
+  local status=$? failed=0 i data
+  trap - EXIT
+  trap '' INT TERM HUP
+  if [[ -n $runner ]]; then
+    kill -TERM -- "-$runner" 2>/dev/null || true
+    for ((i=0; i<40; i++)); do
+      kill -0 -- "-$runner" 2>/dev/null || break
+      sleep 0.05
+    done
+    kill -KILL -- "-$runner" 2>/dev/null || true
+    wait "$runner" 2>/dev/null || true
+  fi
+  # Upgrade drills can leave their own detached servers behind on interruption.
+  for data in up-pg-*/data; do
+    if [[ -f $data/postmaster.pid && ! -L ${data%/data} && ! -L $data ]]; then
+      stop_cluster "$data" || failed=1
+    fi
+  done
+  # A timed-out start can still have launched the server.
+  if [[ -L data ]]; then
+    printf 'test-local: kept %s (data is a symlink); locate the original data directory and run %q -D ORIGINAL_DATA -m fast -w stop\n' "$tmp" "$pg_bin/pg_ctl" >&2
+    failed=1
+  elif ((started)) || [[ -f data/postmaster.pid ]]; then
+    stop_cluster data || failed=1
+  fi
+  if [[ ${tmp##*/} != wbcore-test.* || ! -d $tmp || -L $tmp || ! -O $tmp || ! $tmp -ef . ]]; then
+    printf 'test-local: refusing to remove %s\n' "$tmp" >&2
+    failed=1
+  elif (( !failed )); then
+    rm -rf -- "$tmp" || failed=1
+  fi
+  if ((status == 0)); then status=$failed; fi
   printf 'test-local: exit=%s\n' "$status"
   exit "$status"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
-mkdir "$tmp/sock"
+mkdir sock
 port=$(node -e "const s = require('node:net').createServer(); s.listen(0, '127.0.0.1', () => { console.log(s.address().port); s.close(); });")
-"$pg_bin/initdb" -D "$tmp/data" -A trust -U postgres --no-locale -E UTF8 >"$tmp/initdb.log"
-"$pg_bin/pg_ctl" -D "$tmp/data" -l "$tmp/pg.log" -o "-c listen_addresses='' -k $tmp/sock -p $port" -w start >/dev/null
+"$pg_bin/initdb" -D "$tmp/data" -A trust -U postgres --no-locale -E UTF8 >initdb.log
+"$pg_bin/pg_ctl" -D "$tmp/data" -l "$tmp/pg.log" -o "-c listen_addresses='' -k '$tmp/sock' -p $port" -w start >/dev/null
+started=1
 printf 'test-local: postgres %s, node %s\n' "$("$pg_bin/postgres" --version | awk '{print $3}')" "$(node --version)"
 
 export WBCORE_TEST_PG="postgres://postgres@localhost:$port/postgres?host=$tmp/sock"
 export WBCORE_TEST_TMP="$tmp"
-if (($#)); then node --test --test-concurrency=4 "$@"; else node --test --test-concurrency=4 test/*.test.js; fi
+# A separate process group lets us stop the runner, its test workers and their children together.
+set -m
+(
+  cd -- "$repo"
+  if (($# == 0)); then set -- test/*.test.js; fi
+  exec node --test --test-concurrency=4 "$@"
+) &
+runner=$!
+set +m
+wait "$runner"
+runner=

@@ -427,6 +427,26 @@ export async function openCdp(chromeBin, userDataDir, extra = [], { startMs, sha
   return page;
 }
 
+// Tab resets the height observer. Even when the last transition has finished, the new observer
+// can still be waiting for its first measurement. Let it see the current height before toggling.
+export async function waitForCardHeights({ evalJs, until }, ...keys) {
+  await evalJs(`window.heightsMeasured = false;
+    requestAnimationFrame(() => {
+      const pending = new Set(${JSON.stringify(keys)}.map((key) => card(key).querySelector('.card-body-sizer')));
+      const observer = new ResizeObserver((entries) => {
+        for (const { target, contentRect } of entries) {
+          if ((contentRect.height === 0) === (target.dataset.collapsed === 'true')) pending.delete(target);
+        }
+        if (!pending.size) {
+          observer.disconnect();
+          window.heightsMeasured = true;
+        }
+      });
+      for (const sizer of pending) observer.observe(sizer);
+    })`);
+  await until('window.heightsMeasured');
+}
+
 // The owner's page of a test board, signed in, or its demo. Waits for the first section.
 // The page skips a ten-second refresh while a board read is under way, such as the one a field starts on blur.
 // Wrap that refresh for a test that needs its own read: wait for the other one, then run it.
