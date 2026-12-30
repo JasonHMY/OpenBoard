@@ -33,7 +33,7 @@ export async function createTestDatabase(icuLocale = null) {
   const url = new URL(CLUSTER);
   url.pathname = `/${name}`;
   async function query(sql) {
-    const root = new pg.Client({ connectionString: CLUSTER });
+    const root = new pg.Client({ connectionString: CLUSTER, connectionTimeoutMillis: 5000, query_timeout: 15000 });
     try {
       await root.connect();
       await root.query(sql);
@@ -44,16 +44,15 @@ export async function createTestDatabase(icuLocale = null) {
   const options = icuLocale
     ? ` template template0 encoding 'UTF8' locale_provider icu icu_locale ${pg.escapeLiteral(icuLocale)}` : '';
   await query(`create database ${name}${options}`);
+  let dropPromise;
   return {
     url: url.toString(),
-    async drop() {
-      try {
-        await query(`drop database ${name} with (force)`);
-      } catch (error) {
+    drop() {
+      return dropPromise ??= query(`drop database ${name} with (force)`).catch((error) => {
         // Fail the test process without replacing an assertion or startup error in flight.
         console.error(`Could not drop test database ${name}:`, error);
         process.exitCode ||= 1;
-      }
+      });
     },
   };
 }

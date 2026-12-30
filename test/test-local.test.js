@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { REPO, startBoard } from './helpers.js';
+import { REPO, createTestDatabase, startBoard } from './helpers.js';
 
 function alive(pid) {
   try { process.kill(pid, 0); return true; } catch { return false; }
@@ -21,6 +21,7 @@ case "\${!#}" in
     echo $! > "$2/postmaster.pid"
     ;;
   stop)
+    if [[ $SCENARIO == data-link ]]; then touch "$HOME/stop-called"; exit 25; fi
     [[ $SCENARIO != *stop ]] || exit 24
     kill "$(cat "$2/postmaster.pid")"
     ;;
@@ -32,6 +33,10 @@ const fs = require('node:fs');
 const { HOME, WBCORE_TEST_TMP: dir, SCENARIO } = process.env;
 fs.writeFileSync(HOME + '/dir', dir);
 fs.writeFileSync(HOME + '/server', fs.readFileSync(dir + '/data/postmaster.pid', 'utf8').split('\\n')[0]);
+if (SCENARIO === 'data-link') {
+  fs.renameSync(dir + '/data', dir + '/original');
+  fs.symlinkSync(HOME + '/target', dir + '/data');
+}
 if (SCENARIO === 'link' || SCENARIO === 'replace') {
   fs.renameSync(dir, dir + '.original');
   if (SCENARIO === 'link') fs.symlinkSync(HOME + '/target', dir);
@@ -47,10 +52,12 @@ if (SCENARIO.startsWith('SIG')) {
 `;
 
 for (const [scenario, expected] of Object.entries({
+  paths: 0, 'data-link': 1,
   success: 0, fail: 1, SIGINT: 130, SIGTERM: 143, initdb: 22, start: 23, stop: 1, 'fail-stop': 37, link: 1, replace: 1,
 })) {
   test(`test-local cleanup: ${scenario}`, async (t) => {
     const real = process.env.PG_BIN && ['success', 'fail', 'SIGINT', 'SIGTERM'].includes(scenario);
+    // Keep the PostgreSQL socket path below the macOS Unix socket length limit.
     const home = fs.mkdtempSync('/tmp/runner-');
     const at = (name) => path.join(home, name);
     const read = (name) => fs.readFileSync(at(name), 'utf8').trim();
@@ -80,7 +87,15 @@ mkdir "$2"
     const env = { ...process.env, HOME: home, TMPDIR: home, PG_BIN: real ? process.env.PG_BIN : home, SCENARIO: scenario };
     delete env.NODE_TEST_CONTEXT;
     const args = scenario === 'fail-stop' ? ['--test-isolation=none'] : [];
-    const child = spawn('./scripts/test-local', [...args, at('tiny.cjs')], { cwd: REPO, env, timeout: 15000 });
+    let cwd = REPO;
+    if (scenario === 'paths') {
+      cwd = home;
+      for (const dir of ['scripts', 'target/scripts', '-L']) fs.mkdirSync(at(dir));
+      fs.copyFileSync(path.join(REPO, 'scripts/test-local'), at('scripts/test-local'));
+      env.CDPATH = at('target');
+      env.TMPDIR = '-L';
+    }
+    const child = spawn('scripts/test-local', [...args, at('tiny.cjs')], { cwd, env, timeout: 15000 });
     const done = once(child, 'close');
     let output = '';
     for (const stream of [child.stdout, child.stderr]) stream.on('data', (data) => { output += data; });
@@ -93,7 +108,9 @@ mkdir "$2"
     const [code, signal] = await done;
     if (scenario.startsWith('SIG')) assert.equal(workers.length, 2, output);
     const dir = read('dir');
-    const stoppingFailed = scenario.endsWith('stop');
+    if (scenario === 'paths') assert.equal(fs.realpathSync(path.dirname(dir)), fs.realpathSync(at('-L')));
+    if (scenario === 'data-link') assert.ok(!fs.existsSync(at('stop-called')), output);
+    const stoppingFailed = scenario.endsWith('stop') || scenario === 'data-link';
     const swapped = scenario === 'link' || scenario === 'replace';
     const running = () => [server(), ...workers].filter((pid) => pid && alive(pid));
     for (let i = 0; i < 50 && running().length > Number(stoppingFailed); i++) await sleep(10);
@@ -130,4 +147,13 @@ test('startBoard drops only its own database on close', { skip: !process.env.WBC
   } finally {
     await root.end();
   }
+});
+
+test('concurrent and repeated database drops share one result', { skip: !process.env.WBCORE_TEST_PG && 'PostgreSQL only' }, async () => {
+  const db = await createTestDatabase();
+  const first = db.drop();
+  const second = db.drop();
+  await Promise.all([first, second]);
+  assert.equal(second, first);
+  assert.equal(db.drop(), first);
 });
