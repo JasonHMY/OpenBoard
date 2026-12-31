@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
-import { REPO } from './helpers.js';
+import { REPO, freePort, reservePort, run, tempDir } from './helpers.js';
 
 const read = (rel) => fs.readFileSync(path.join(REPO, rel), 'utf8');
 
@@ -251,5 +251,54 @@ describe('README release guide alignment', () => {
     const lines = read('docs/customization.md').split('\n').filter((l) => /from an installed package|npm root -g/.test(l));
     assert.ok(lines.length > 0);
     for (const line of lines) assert.match(line, /npm pack|packed yourself/, line);
+  });
+
+  test('manual host mode README documents --port on first start and succeeds when default port 8080 is busy', async (t) => {
+    for (const [file, marker] of [
+      ['README.md', '**Manual host mode (`./bin/board up`)**'],
+      ['README.zh-CN.md', '**\u624b\u52a8\u672c\u673a\u6a21\u5f0f\uff08`./bin/board up`\uff09**'],
+    ]) {
+      const line = lineWith(file, marker);
+      assert.match(line, /--port/, `${file} manual host mode must mention --port`);
+      assert.doesNotMatch(line, /\bBOARD_PORT\b/, `${file} manual host mode must not tell first-start users to use BOARD_PORT`);
+      const row = lineWith(file, '| `BOARD_PORT` |');
+      assert.match(row, /--port/, `${file} BOARD_PORT table row must explain using --port on first manual start`);
+    }
+    let holder = null;
+    try {
+      holder = await reservePort(8080);
+      t.after(() => new Promise((r) => holder.close(r)));
+    } catch {}
+    const home = tempDir('readme-port');
+    const boardHome = path.join(home, '.config', 'openboard');
+    const env = { ...process.env, HOME: home, BOARD_HOME: boardHome, BOARD_DOCKER: 'nonexistent-docker-binary' };
+    for (const k of ['BOARD_WORKSPACE', 'BOARD_PORT', 'DATABASE_URL']) delete env[k];
+    t.after(async () => {
+      if (fs.existsSync(path.join(boardHome, 'local.env'))) {
+        await run(path.join(REPO, 'bin', 'board'), ['down', '--force'], { cwd: home, env }).catch(() => {});
+      }
+    });
+    const port = await freePort();
+    assert.equal((await run(path.join(REPO, 'bin', 'board'), ['up'], { cwd: home, env: { ...env, BOARD_PORT: String(port) } })).code, 2);
+    const viaFlag = await run(path.join(REPO, 'bin', 'board'), ['up', '--port', String(port)], { cwd: home, env });
+    assert.equal(viaFlag.code, 0, viaFlag.all);
+    const st = JSON.parse((await run(path.join(REPO, 'bin', 'board'), ['status', '--json'], { cwd: home, env })).out);
+    assert.equal(st.healthy, true);
+    assert.equal(st.port, port);
+  });
+
+  test('recovery command blocks in READMEs and AGENT_INSTALL tell users to replace both paths and agent id', () => {
+    for (const [file, pathRe, agentRe] of [
+      ['README.md', /replace[^.\n]*(checkout|workspace|paths)/i, /replace[^.\n]*`codex`|agent id/i],
+      ['README.zh-CN.md', /\u66ff\u6362[^\u3002\n]*(\u8def\u5f84|\u76ee\u5f55)/, /\u66ff\u6362[^\u3002\n]*`codex`|\u52a9\u624b/],
+      ['AGENT_INSTALL.md', /replace[^.\n]*(checkout|workspace|paths)/i, /replace[^.\n]*`codex`|agent id/i],
+    ]) {
+      const text = read(file);
+      const idx = text.indexOf('--as codex cards general');
+      assert.ok(idx > 0, `${file} missing recovery cards command`);
+      const nearby = text.slice(Math.max(0, idx - 650), idx + 200);
+      assert.match(nearby, pathRe, `${file} recovery block must explain replacing checkout/workspace paths`);
+      assert.match(nearby, agentRe, `${file} recovery block must explain replacing codex agent id`);
+    }
   });
 });

@@ -84,7 +84,7 @@ Local mode requires **Node 24+**. Run directly on macOS or Linux. On **Windows v
 Typing the commands yourself and want to see your first card? Use [Option A](#option-a-local-board-in-a-private-folder).
 
 - **Private workspace (Option A)** -- creates a first card for you to answer. `--workspace <dir>` gives the board a separate home, an available local port and a scratch project for the agent instructions.
-- **Manual host mode (`./bin/board up`)** -- uses `${BOARD_HOME:-~/.config/openboard}` and `BOARD_PORT` (default `8080`) directly without `--workspace`. It only starts the server, so a new board is empty.
+- **Manual host mode (`./bin/board up`)** -- uses `${BOARD_HOME:-~/.config/openboard}` directly without `--workspace` (default port `8080`; pass `--port <port>` on first start, e.g. `./bin/board up --port 18080`). It only starts the server, so a new board is empty.
 - **Docker + PostgreSQL** -- for servers and teams (Option B below).
 
 ### Option A: Local board in a private folder
@@ -101,7 +101,7 @@ git clone https://github.com/JasonHMY/OpenBoard.git && cd OpenBoard
 
 Use `claude-code` or `gemini-cli` in place of `codex` for those clients. If detection reports a legacy, mixed or unrelated installation, stop and check [AGENT_INSTALL.md](AGENT_INSTALL.md). Use the actual address reported by `first-run` or `status`. **Keep the checkout and the private workspace in their original locations.** The instructions refer to both. Keep data outside version control.
 
-Answer in your browser while the command waits (up to 2 minutes). If no page opens, for example on Linux without a desktop, follow [Recovery](AGENT_INSTALL.md#recovery). If it returns `waiting`, run `first-run --wait` again in the same checkout (omit `--wait` for a single check). Some agent hosts stop background processes when a turn ends; if the page stops responding, return to the original code directory and run `open` first to restart the board on its saved port and reopen the owner page without reading or acknowledging replies:
+Answer in your browser while the command waits (up to 2 minutes). If no page opens, for example on Linux without a desktop, follow [Recovery](AGENT_INSTALL.md#recovery). If it returns `waiting`, run `first-run --wait` again in the same checkout (omit `--wait` for a single check). Some agent hosts stop background processes when a turn ends; if the page stops responding, return to the original code directory and run `open` first to restart the board on its saved port and reopen the owner page without reading or acknowledging replies. In the commands below, replace both the checkout/workspace paths (`$HOME/OpenBoard-local/OpenBoard` and `$HOME/OpenBoard-local`) and the agent id (`codex`) with your own:
 
 ```sh
 cd "$HOME/OpenBoard-local/OpenBoard"
@@ -115,7 +115,7 @@ cd "$HOME/OpenBoard-local/OpenBoard"
 
 To opt in, tell your agent "Start this OpenBoard installation when I log in." Check for existing services with `./bin/board --workspace "$HOME/OpenBoard-local" service status` before running `./bin/board --workspace "$HOME/OpenBoard-local" service install` on macOS or a Linux desktop with user systemd. To undo, run `./bin/board --workspace "$HOME/OpenBoard-local" service uninstall`. For a manual stop, run `./bin/board --workspace "$HOME/OpenBoard-local" down`.
 
-For **manual host mode**, run `./bin/board up` in your own private terminal. This prints a one-time sign-in link. Use `./bin/board down` to stop. The data and `local.env` live under `${BOARD_HOME:-~/.config/openboard}`.
+For **manual host mode**, run `./bin/board up` (or `./bin/board up --port 18080` on first start if port `8080` is busy) in your own private terminal. This prints a one-time sign-in link. Use `./bin/board down` to stop. The data and `local.env` live under `${BOARD_HOME:-~/.config/openboard}`.
 
 For separate registrations, `agent add` and invitations default to all projects and actions -- specify `--projects general` and `--actions` explicitly. Use `--preset generic` for standalone instructions. In a private workspace, keep `--workspace "$HOME/OpenBoard-local"` on every command, including `./bin/board --workspace "$HOME/OpenBoard-local" --as codex mcp`.
 
@@ -139,7 +139,7 @@ With Node 24+ on the host, connect a local stdio MCP client via `./bin/board --a
 
 **Private workspace.** Follow [Retire a private installation](AGENT_INSTALL.md#retire-a-private-installation) to stop services and keep a private backup of the entire directory. With `--workspace`, only the read-only `uninstall --check` is available. Omitting the workspace prefix can target a different board.
 
-**Other installations.** Back up your data and verify which installation you are managing. Remove one agent with `./bin/board agent remove <id>` (confirm `0 hits` and `exit 0` with `./bin/board doctor <id>`), or remove an installation with `./bin/board uninstall` (pass `--deep` to scan all of `$HOME`; in local mode, checkpoints and moves `board.db` to macOS `~/.Trash` or Linux XDG Trash). `board uninstall` intentionally preserves your `custom/` settings and any `upgrade/` directory from a host upgrade (database backup, previous settings and admin key; see [docs/upgrading.md](docs/upgrading.md)). Either one keeps the data folder in the residue report. Review both before moving anything; moving one of them does not by itself give `Residue: 0`. **If Trash is unavailable or the move fails, the database is permanently deleted.** A busy WAL checkpoint stops the uninstall; close other readers and retry. Use `./bin/board uninstall --local --json` for machine-readable output.
+**Other installations.** Back up your data and verify which installation you are managing. Remove one agent with `./bin/board agent remove <id>` (confirm `0 hits` and `exit 0` with `./bin/board doctor <id>`), or remove an installation with `./bin/board uninstall` (pass `--deep` to scan all of `$HOME`; in local mode, checkpoints and moves `board.db` to macOS `~/.Trash` or Linux XDG Trash). `board uninstall` intentionally preserves your `custom/` settings and any `upgrade/` directory from a host upgrade (database backup, previous settings and admin key; see [docs/upgrading.md](docs/upgrading.md)). Either one keeps the data folder in the residue report. Review both before moving anything; moving one of them does not by itself give `Residue: 0`. **If Trash is unavailable, uninstall stops unchanged**; stop the server, move `board.db` with any `-wal`/`-shm` files into a new empty folder, and rerun uninstall. **If moving to Trash fails partway through, the database stays untouched** (though the server has stopped and agents may have been removed); move those files into a new empty folder and rerun uninstall. A busy WAL checkpoint stops the uninstall; close other readers and retry. Use `./bin/board uninstall --local --json` for machine-readable output.
 
 ## Customize Your Board
 
@@ -312,11 +312,11 @@ The first run reads the last 31 days; later runs only recalculate the days since
 - **Private workspace (`--workspace DIR`)**: isolates `HOME` in `DIR/home`, `BOARD_HOME` in `DIR/data`, and picks a free loopback port saved in `DIR/data/local.env`.
 - **Manual local mode**: `./bin/board up` writes `${BOARD_HOME:-~/.config/openboard}/local.env` (mode `0600`) and stores data in `board.db` (mode `0600`, WAL + `synchronous=FULL`).
 - **Docker mode**: `./bin/board setup` writes `.env`; Docker Compose reads it.
-- If `./bin/board status` reports conflicting installations, keep the data intact. Identify the original board before continuing. Uninstalling either mode may delete its data.
+- If `./bin/board status` reports a mode conflict, stop any running board, rename only the unused settings file in place (for example `local.env` -> `local.env.unused`, or `.env` -> `.env.unused` and `install.env` -> `install.env.unused`), and start as usual; `uninstall` is refused while both exist.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `BOARD_PORT` | `8080` | Port on `127.0.0.1` for manual/Docker mode (`--workspace ... first-run` allocates a free port automatically) |
+| `BOARD_PORT` | `8080` | Saved port on `127.0.0.1` in `local.env` / `.env`; on first manual start pass `./bin/board up --port <port>` or `./bin/board setup --port <port>` (`--workspace ... first-run` allocates a free port automatically) |
 | `BOARD_PUBLIC_URL` | `http://127.0.0.1:<port>` | Actual address used in login links and agent instructions |
 | `BOARD_TZ` | Local time zone on a new local board, `UTC` on Docker and standalone servers | IANA name. On first setup, `board up --tz` takes priority. To override a saved zone (including `UTC`), set `timezone` in [custom/settings.json](docs/customization.md). |
 | `BOARD_CUSTOM_DIR` | `<data>/custom` | Absolute path to the directory holding `settings.json` |

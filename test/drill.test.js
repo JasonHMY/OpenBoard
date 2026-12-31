@@ -249,7 +249,8 @@ describe('uninstall keeps what was there before setup', () => {
       fs.cpSync(path.join(REPO, item), path.join(checkout, item), { recursive: true });
     }
     const home = tempDir('home-own-env');
-    fs.writeFileSync(path.join(checkout, '.env'), 'BOARD_PORT=18123\n', { mode: 0o600 });
+    const handEnv = 'POSTGRES_PASSWORD=handpw\nBOARD_ADMIN_KEY=wbm_handkey\nBOARD_PORT=18123\nBOARD_PUBLIC_URL=http://127.0.0.1:18123\nBOARD_TZ=UTC\nBOARD_DB_VOLUME=openboard_db-data\n';
+    fs.writeFileSync(path.join(checkout, '.env'), handEnv, { mode: 0o600 });
     const env = {
       PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
       HOME: home,
@@ -266,7 +267,7 @@ describe('uninstall keeps what was there before setup', () => {
     assert.match(un.stdout, /keeping .*\.env: it was there before setup/);
     assert.match(un.stdout, /keeping postgres:17-alpine: it was here before the install/);
     assert.match(un.stdout, /Residue: 0/);
-    assert.equal(fs.readFileSync(path.join(checkout, '.env'), 'utf8'), 'BOARD_PORT=18123\n');
+    assert.equal(fs.readFileSync(path.join(checkout, '.env'), 'utf8'), handEnv);
   });
 
   test('P1-1 & P1-2: missing install.env keeps .env intact, and legacy workboard-core artifacts block setup, doctor, and uninstall --force', () => {
@@ -289,9 +290,10 @@ describe('uninstall keeps what was there before setup', () => {
 
     // 1. Missing install.env (env_created=unknown) must NEVER delete an existing .env even with --force
     const noRecord = mkEnv();
-    fs.writeFileSync(path.join(noRecord.checkout, '.env'), 'BOARD_PORT=18124\nPOSTGRES_PASSWORD=keepme\n', { mode: 0o600 });
+    const unknownEnv = 'POSTGRES_PASSWORD=keepme\nBOARD_ADMIN_KEY=wbm_keepme\nBOARD_PORT=18124\nBOARD_PUBLIC_URL=http://127.0.0.1:18124\nBOARD_TZ=UTC\nBOARD_DB_VOLUME=openboard_db-data\n';
+    fs.writeFileSync(path.join(noRecord.checkout, '.env'), unknownEnv, { mode: 0o600 });
     const unUnknown = noRecord.run(['uninstall', '--force']);
-    assert.equal(fs.readFileSync(path.join(noRecord.checkout, '.env'), 'utf8'), 'BOARD_PORT=18124\nPOSTGRES_PASSWORD=keepme\n');
+    assert.equal(fs.readFileSync(path.join(noRecord.checkout, '.env'), 'utf8'), unknownEnv);
     assert.match(unUnknown.stdout, /no matching install record showing setup created it/);
 
     // 1b. Docker query failure OR missing Docker CLI must fail closed on setup, doctor, and uninstall --force
@@ -333,9 +335,10 @@ describe('uninstall keeps what was there before setup', () => {
     const recDir = path.join(noRootRec.home, '.config', 'openboard');
     fs.mkdirSync(recDir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(recDir, 'install.env'), 'PREEXISTING_IMAGES=\nENV_CREATED=yes\n', { mode: 0o600 });
-    fs.writeFileSync(path.join(noRootRec.checkout, '.env'), 'BOARD_PORT=18131\nKEEP=1\n', { mode: 0o600 });
+    const legacyNoRootEnv = 'POSTGRES_PASSWORD=keepme\nBOARD_ADMIN_KEY=wbm_keepme\nBOARD_PORT=18131\nBOARD_PUBLIC_URL=http://127.0.0.1:18131\nBOARD_TZ=UTC\nBOARD_DB_VOLUME=openboard_db-data\n';
+    fs.writeFileSync(path.join(noRootRec.checkout, '.env'), legacyNoRootEnv, { mode: 0o600 });
     noRootRec.run(['uninstall', '--force']);
-    assert.equal(fs.readFileSync(path.join(noRootRec.checkout, '.env'), 'utf8'), 'BOARD_PORT=18131\nKEEP=1\n');
+    assert.equal(fs.readFileSync(path.join(noRootRec.checkout, '.env'), 'utf8'), legacyNoRootEnv);
 
     // 2. Pre-rename ~/.config/workboard-core config dir blocks setup, doctor, and uninstall --force without touching .env or legacy files
     const legacyDir = mkEnv();

@@ -82,7 +82,7 @@ The answer comes from the agent's card read. The installer matches the reply id 
 
 ## 4. Hand over and resume
 
-Give the user the private installation directory, the ordinary loopback address without any login fragment, their agent id and the command to reopen. Keep a persistent checkout and private directory. Some agents clean up temporary processes when a turn ends. If the page stops responding, use the original checkout, workspace and id in a regular terminal. The `open` command restarts the local server if needed and opens the owner page without reading replies. Resume a pending first exchange with `first-run --wait`.
+Give the user the private installation directory, the ordinary loopback address without any login fragment, their agent id and the command to reopen. Keep a persistent checkout and private directory. Some agents clean up temporary processes when a turn ends. If the page stops responding, use the original checkout, workspace and id in a regular terminal. The `open` command restarts the local server if needed and opens the owner page without reading replies. Resume a pending first exchange with `first-run --wait`. In the examples below, replace both the checkout/workspace paths (`$HOME/OpenBoard-local/OpenBoard` and `$HOME/OpenBoard-local`) and the agent id (`codex`) with the user's actual paths and preset.
 
 ```sh
 cd "$HOME/OpenBoard-local/OpenBoard"
@@ -106,7 +106,7 @@ To stop the manually started server use `./bin/board --workspace "$HOME/OpenBoar
 
 ## Retire a private installation
 
-Only on the owner's request. With `--workspace`, `uninstall` is refused, including with `--force`, `--docker` and `--json`, because it could permanently delete the database. Do not work around this by running `uninstall` without `--workspace`: that targets a different board. `uninstall --check` only reads and stays available. Always put `--workspace` before the command.
+Only on the owner's request. With `--workspace`, `uninstall` is refused, including with `--force`, `--docker` and `--json`, because a private workspace has no Trash and `--docker` could target another installation. Do not work around this by running `uninstall` without `--workspace`: that targets a different board. `uninstall --check` only reads and stays available. Always put `--workspace` before the command.
 
 1. For agents whose instructions or hooks are outside the private directory, run `./bin/board --workspace "$HOME/OpenBoard-local" agent remove <id>`.
 2. If login startup was enabled, run `./bin/board --workspace "$HOME/OpenBoard-local" service uninstall`. Stopping the server alone leaves the service definition behind. If a push relay was set up, also run `./bin/board --workspace "$HOME/OpenBoard-local" relay stop` and `relay uninstall-service` the same way.

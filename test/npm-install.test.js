@@ -142,6 +142,7 @@ describe('npm packaging (openboard-ai), tarball allowlist, and symlinked bin exe
     fs.symlinkSync(path.join(pkgDir, 'bin', 'board'), absLinkBin);
 
     const home = tempDir('npm-user-home');
+    fs.mkdirSync(path.join(home, '.Trash'), { mode: 0o700 });
     const boardHome = path.join(home, '.config', 'openboard');
     const env = cleanEnv({
       HOME: home,

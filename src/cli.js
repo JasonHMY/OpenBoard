@@ -20,9 +20,9 @@ import {
 } from './install.js';
 import { isAllowedUrlIp, loadRelayState, loadRelayTargets, relayLockPath, relayServes, relayStatePath, relayTargetsPath, runRelayOnce, sameBoard, startRelayLoop } from './relay.js';
 import {
-  assertNotNpxRoot, cleanupLocalFiles, detectModeConflict, getBoardStatus, localDoctorCheck, localHistoryMatcher,
-  localEnvPath, localLockPath, localServiceInstall, localServiceUninstall, localUp,
-  readLocalEnv, readServerService, stopLocalServer,
+  assertNotNpxRoot, cleanupLocalFiles, detectModeConflict, formatConflictAdvice, getBoardStatus,
+  localDoctorCheck, localHistoryMatcher, localEnvPath, localLockPath, localServiceInstall,
+  localServiceUninstall, localUp, readLocalEnv, readServerService, stopLocalServer,
 } from './local-server.js';
 import { serviceDefinition, startService } from './service-units.js';
 import { probeLocalServerLock } from './local-lock.js';
@@ -101,7 +101,7 @@ export function parseArgs(argv) {
     const name = a.slice(2, eq > 0 ? eq : undefined);
     let value = true;
     if (eq > 0) value = a.slice(eq + 1);
-    else if (!['json', 'force', 'local', 'deep', 'help', 'look', 'clear-options', 'clear-steps', 'allow-local-http', 'no-load', 'with-hook', 'foreground', 'seed', 'allow-repo-entry', 'dry-run', 'open', 'wait'].includes(name)) {
+    else if (!['json', 'force', 'local', 'deep', 'help', 'look', 'clear-options', 'clear-steps', 'allow-local-http', 'no-load', 'with-hook', 'foreground', 'seed', 'allow-repo-entry', 'dry-run', 'check-trash', 'after-steps', 'open', 'wait'].includes(name)) {
       if (i + 1 >= argv.length) throw new CliError(2, `--${name} needs a value`);
       value = argv[++i];
     }
@@ -126,12 +126,7 @@ export function settings(env = process.env, { allowConflict = false } = {}) {
   const home = boardHome(env);
   const modes = detectModeConflict(root, home);
   if (modes.conflict && !allowConflict) {
-    throw new CliError(
-      2,
-      `Mode conflict: both local SQLite settings (${localEnvPath(home)}) and Docker settings (${modes.hasDotenv ? path.join(root, '.env') : path.join(home, 'install.env')}) exist. ${env.BOARD_WORKSPACE
-        ? 'Keep both settings files and this directory. See AGENT_INSTALL.md.'
-        : 'Run "./bin/board uninstall --local" or "./bin/board uninstall --docker" to resolve.'}`,
-    );
+    throw new CliError(2, formatConflictAdvice({ root, home, env, kind: 'conflict' }));
   }
   const useLocal = modes.hasLocal && !modes.hasDocker;
   const dotenv = useLocal ? (readLocalEnv(home) || {}) : parseDotenv(path.join(root, '.env'));
@@ -1347,7 +1342,7 @@ export async function main(argv, env = process.env) {
   if (flags.workspace !== undefined || pos.slice(0, textAt).some((a) => /^--workspace(=|$)/.test(a))) {
     throw new CliError(2, 'Use --workspace DIR before the command: board --workspace DIR <command>. Nothing was changed.');
   }
-  const allowConflict = !cmd || flags.help || ['help', 'status', '_stop-local', '_clean-local-files', '_uninstall-agents', '_list-manifest-paths', '_stop-relay', '_clean-relay-files'].includes(cmd);
+  const allowConflict = !cmd || flags.help || ['help', 'status', 'down', '_conflict-advice', '_stop-local', '_clean-local-files', '_uninstall-agents', '_list-manifest-paths', '_stop-relay', '_clean-relay-files'].includes(cmd);
   const s = settings(env, { allowConflict });
   const as = flags.as ?? env.BOARD_AGENT ?? null;
   if (!cmd || flags.help || cmd === 'help') {
@@ -1502,8 +1497,12 @@ export async function main(argv, env = process.env) {
       out(stopped.note);
       return 0;
     }
+    case '_conflict-advice': {
+      out(formatConflictAdvice({ root: s.root, home: s.home, env: s.env, kind: typeof flags.kind === 'string' ? flags.kind : 'conflict', other: typeof flags.other === 'string' ? flags.other : '' }));
+      return 0;
+    }
     case '_clean-local-files': {
-      const cleaned = cleanupLocalFiles({ home: s.home, env: s.env, checkOnly: flags['dry-run'] });
+      const cleaned = cleanupLocalFiles({ home: s.home, env: s.env, checkOnly: Boolean(flags['dry-run']), checkTrashOnly: Boolean(flags['check-trash']), afterSteps: Boolean(flags['after-steps']) });
       if (flags.json) json(cleaned);
       else if (cleaned.note) out(cleaned.note);
       return cleaned.ok ? 0 : 1;

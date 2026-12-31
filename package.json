@@ -1,6 +1,6 @@
 {
   "name": "openboard-ai",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "OpenBoard -- a small self-hosted board where AI coding agents keep their task cards and ask their owner questions.",
   "license": "MIT",
   "private": true,

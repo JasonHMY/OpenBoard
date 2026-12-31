@@ -313,6 +313,9 @@ async function ensureGeneralAndLoginLink(localBaseUrl, adminKey) {
   return data.url;
 }
 
+const sanitizeErrorCode = (e) => (/^[A-Z][A-Z0-9_]*$/.test(e?.code) ? e.code : 'unknown error');
+const readEnvSafe = (file) => { try { return parseEnvFile(file) || {}; } catch { return {}; } };
+
 export function detectModeConflict(root, home) {
   const hasLocal = fs.existsSync(localEnvPath(home));
   const hasInstallEnv = fs.existsSync(path.join(home, 'install.env'));
@@ -325,6 +328,68 @@ export function detectModeConflict(root, home) {
     hasDotenv,
     conflict: hasLocal && hasDocker,
   };
+}
+
+function conflictPaths({ root, home, env = process.env } = {}) {
+  const modes = detectModeConflict(root, home), localEnv = localEnvPath(home);
+  let localDb = localDbPath(home);
+  try { const u = readEnvSafe(localEnv).DATABASE_URL; if (u) localDb = parseSqliteUrl(u); } catch {}
+  const dotenv = path.join(root, '.env'), installEnv = path.join(home, 'install.env');
+  const dockerRoot = (modes.hasInstallEnv && readEnvSafe(installEnv).ENV_ROOT) || root;
+  const dockerRootEnv = path.join(dockerRoot, '.env');
+  const dockerEnvFiles = [];
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  for (const p of [modes.hasDotenv && dotenv, fs.existsSync(dockerRootEnv) && dockerRootEnv, modes.hasInstallEnv && installEnv]) {
+    if (p && !dockerEnvFiles.some((x) => real(x) === real(p))) dockerEnvFiles.push(p);
+  }
+  if (!dockerEnvFiles.length) dockerEnvFiles.push(dotenv);
+  return {
+    localEnv, localDb, boardHome: home, dockerRoot, dockerRootEnv, dockerEnvFiles,
+    hasDockerDotenv: modes.hasDotenv || fs.existsSync(dockerRootEnv),
+    dockerEnv: dockerEnvFiles.join(' and '),
+    workspaceNote: env.BOARD_WORKSPACE ? ` in this directory (${env.BOARD_WORKSPACE})` : '',
+  };
+}
+
+function unusedRenameTarget(file) {
+  const exists = (p) => { try { fs.lstatSync(p); return true; } catch { return false; } };
+  if (!exists(`${file}.unused`)) return `${file}.unused`;
+  let n = 2;
+  while (exists(`${file}.unused-${n}`)) n += 1;
+  return `${file}.unused-${n}`;
+}
+
+export function formatModeConflictGuidance(opts) {
+  const p = conflictPaths(opts);
+  const renameDocker = p.dockerEnvFiles.map((f) => `${f} -> ${unusedRenameTarget(f)}`).join(' and ');
+  const dockerStep = p.hasDockerDotenv
+    ? `   - Keep Docker PostgreSQL: rename ${p.localEnv} -> ${unusedRenameTarget(p.localEnv)}`
+    : `   - Docker PostgreSQL: ${p.dockerRootEnv} is missing in ${p.dockerRoot}, so only Local SQLite can be used now; to use Docker instead, first restore your original .env to ${p.dockerRootEnv} (do not create a new one).`;
+  return [
+    `Keep both settings files and all data intact${p.workspaceNote}; nothing was changed. Do not uninstall.`,
+    `- Local SQLite: ${p.localEnv} (database: ${p.localDb})`,
+    `- Docker PostgreSQL: ${p.dockerEnv} (checkout: ${p.dockerRoot})`,
+    '1. Stop any running board first (run the down command for local mode, or stop the Docker board using the same method and settings you normally use to start it).',
+    '2. Rename only the unused settings file(s) in place so no database is touched:',
+    `   - Keep Local SQLite: rename ${renameDocker}`,
+    dockerStep,
+    '3. Start the remaining mode as usual.',
+  ].join('\n');
+}
+
+export function formatConflictAdvice({ root, home, env = process.env, kind = 'conflict', other = '' } = {}) {
+  const p = conflictPaths({ root, home, env });
+  const keep = `Keep the existing settings and data intact${p.workspaceNote}; nothing was changed.`;
+  if (kind === 'docker-exists') return `Docker mode is already configured at ${p.dockerEnv} (checkout: ${p.dockerRoot}). ${keep} Continue using Docker mode in ${p.dockerRoot}.`;
+  if (kind === 'local-exists') return `local SQLite mode is already configured at ${p.localEnv} (database: ${p.localDb}). ${keep} Continue using local SQLite mode.`;
+  if (kind === 'other-checkout') return `another checkout (${other || p.dockerRoot}) already owns ${p.boardHome}. ${keep} Continue using it in ${other || p.dockerRoot}.`;
+  if (kind === 'running-checkout') return `another checkout (${other || p.dockerRoot}) already runs OpenBoard on this machine. ${keep} Continue using it in ${other || p.dockerRoot}.`;
+  if (kind === 'npm-docker') return `Docker mode is already configured in ${p.boardHome}${other ? ` (checkout: ${other})` : ''}. ${keep} Continue using it from ${other || 'that checkout'}.`;
+  const guidance = formatModeConflictGuidance({ root, home, env });
+  if (kind === 'uninstall-conflict') {
+    return `board: mode conflict: uninstall is refused while both local SQLite (${p.localEnv}) and Docker settings (${p.dockerEnv}) exist.\n${guidance}`;
+  }
+  return `Mode conflict: both local SQLite settings (${p.localEnv}) and Docker settings (${p.dockerEnv}) exist.\n${guidance}`;
 }
 
 function isLikelyOpenBoardServerPid(pid) {
@@ -377,11 +442,7 @@ async function seedSampleCardsIfEmpty(pool) {
 export async function localUp({ root, home, env = process.env, port, publicUrl, tz, foreground = false, seed = false, bootstrap = true } = {}) {
   const conflict = detectModeConflict(root, home);
   if (conflict.hasDocker) {
-    throw new Error(
-      `Docker mode settings already exist (${conflict.hasDotenv ? path.join(root, '.env') : path.join(home, 'install.env')}). ${env.BOARD_WORKSPACE
-        ? 'Keep the existing settings and this directory. See AGENT_INSTALL.md.'
-        : 'Run "./bin/board uninstall" first, or keep using Docker mode.'}`,
-    );
+    throw new Error(formatConflictAdvice({ root, home, env, kind: conflict.conflict ? 'conflict' : 'docker-exists' }));
   }
   if (!foreground) {
     assertNotNpxRoot(root, 'board up');
@@ -425,7 +486,7 @@ export async function localUp({ root, home, env = process.env, port, publicUrl, 
       }
       if (hasAgentManifests(home)) {
         throw new Error(
-          `Refusing to change local port/URL (${existingUrl} -> ${desiredUrl}) while agents are installed in ${agentsDir(home)}. Remove agents ${env.BOARD_WORKSPACE ? '' : 'or uninstall '}first so existing manifests do not break.`,
+          `Refusing to change local port/URL (${existingUrl} -> ${desiredUrl}) while agents are installed in ${agentsDir(home)}. Remove agents first so existing manifests do not break.`,
         );
       }
       if (desiredPort !== existingPort && await isPortBusy(desiredPort)) {
@@ -731,16 +792,16 @@ export async function localServiceUninstall({ home, env = process.env } = {}) {
 export async function getBoardStatus({ root, home, env = process.env } = {}) {
   const modes = detectModeConflict(root, home);
   if (modes.conflict) {
+    const p = conflictPaths({ root, home, env });
     return {
       mode: 'conflict',
       conflict: true,
       running: false,
       healthy: false,
-      local_env: localEnvPath(home),
-      docker_env: modes.hasDotenv ? path.join(root, '.env') : path.join(home, 'install.env'),
-      recovery: env.BOARD_WORKSPACE
-        ? 'Keep both settings files and this directory. See AGENT_INSTALL.md.'
-        : 'Run "./bin/board uninstall --local" or "./bin/board uninstall --docker" to resolve the conflict.',
+      local_env: p.localEnv,
+      local_db: p.localDb,
+      docker_env: p.dockerEnv,
+      recovery: formatModeConflictGuidance({ root, home, env }),
     };
   }
   if (modes.hasLocal) {
@@ -939,47 +1000,108 @@ export function moveDbToTrash(dbPath, { env = process.env, platform = process.pl
   return dest;
 }
 
-export function cleanupLocalFiles({ home, env = process.env, platform = process.platform, checkOnly = false } = {}) {
-  // A private home has no Trash, so this cleanup would lose the database for good.
-  if (env.BOARD_WORKSPACE && !checkOnly) return { ok: false, note: 'Local files are always kept with --workspace.' };
-  const lockPath = localLockPath(home);
-  if (probeLocalServerLock(lockPath).held) {
-    return { ok: false, note: `local server lock (${lockPath}) is still held; refusing to delete local files` };
+function formatTrashStopMessage(dbPath, failureCode = null, { afterSteps = false, serverStopped = false } = {}) {
+  const reason = failureCode ? `Could not move database to Trash (${failureCode}).` : 'Trash is not available on this machine.';
+  const state = afterSteps
+    ? 'The database and local.env were left untouched, while the local server has already been stopped and agent registrations or instructions may have already been removed.'
+    : serverStopped
+      ? 'The database and agents were left untouched (the local server has been stopped).'
+      : 'Nothing was changed and the database was left untouched.';
+  const next = (afterSteps || serverStopped)
+    ? 'Move those files together into a new empty folder, then rerun the same uninstall command to remove the remaining files.'
+    : 'Stop the local server first (using the down command), move those files together into a new empty folder, then rerun the same uninstall command to remove the remaining files.';
+  return `${reason} ${state}\nDatabase files (move all that exist):\n- ${dbPath}\n- ${dbPath}-wal\n- ${dbPath}-shm\n${next}`;
+}
+
+function checkOrphanWal(dbPath, { afterSteps = false } = {}) {
+  const wal = `${dbPath}-wal`, state = afterSteps ? 'The WAL file and local.env were left untouched (the local server has already been stopped and agents may have already been removed).' : 'Nothing was changed.';
+  let st;
+  try { st = fs.lstatSync(wal); }
+  catch (e) { return e.code === 'ENOENT' ? { ok: true, note: '' } : { ok: false, note: `Cannot inspect SQLite WAL file ${wal} (${sanitizeErrorCode(e)}). ${state} Move ${wal} into the same folder as your moved ${path.basename(dbPath)} before rerunning the same uninstall command.` }; }
+  if (st.isFile() && st.size === 0) return { ok: true, note: '' };
+  const detail = st.isFile() ? `${st.size} bytes of unmerged SQLite WAL data` : 'a non-regular WAL entry';
+  return { ok: false, note: `Refusing to delete ${wal}: ${dbPath} is missing, but ${wal} still contains ${detail}. ${state}\nMove ${wal} (and ${dbPath}-shm if present) into the same folder as your moved ${path.basename(dbPath)}, then rerun the same uninstall command to remove the remaining files.` };
+}
+
+export function checkTrashAvailable(dbPath, { env = process.env, platform = process.platform } = {}) {
+  const homeDir = env.HOME || os.homedir(), rw = fs.constants.W_OK | fs.constants.X_OK;
+  const fail = (e) => ({ ok: false, code: (e.code === 'ENOENT' || e.code === 'ENOTDIR') ? null : sanitizeErrorCode(e) });
+  if (dbPath) {
+    try { fs.accessSync(path.dirname(dbPath), rw); fs.accessSync(dbPath, fs.constants.R_OK); }
+    catch (e) { return { ok: false, code: sanitizeErrorCode(e) }; }
   }
+  if (platform === 'darwin') {
+    try {
+      const d = path.join(homeDir, '.Trash'), st = fs.lstatSync(d);
+      if (st.isSymbolicLink() || !st.isDirectory()) return { ok: false, code: null };
+      fs.accessSync(d, rw);
+      return { ok: true, code: null };
+    } catch (e) { return fail(e); }
+  }
+  const dataHome = env.XDG_DATA_HOME ? path.resolve(env.XDG_DATA_HOME) : path.join(homeDir, '.local', 'share');
+  const dirs = [dataHome, path.join(dataHome, 'Trash'), path.join(dataHome, 'Trash', 'files'), path.join(dataHome, 'Trash', 'info')];
+  let missing = null;
+  for (const d of dirs) {
+    try {
+      const st = fs.lstatSync(d);
+      if (st.isSymbolicLink() || !st.isDirectory()) return { ok: false, code: null };
+      if (d === dirs[2] || d === dirs[3]) fs.accessSync(d, rw);
+    } catch (e) { if (e.code === 'ENOENT') { missing ??= d; continue; } return fail(e); }
+  }
+  for (let cur = missing && path.dirname(missing); cur; cur = path.dirname(cur)) {
+    try { if (!fs.statSync(cur).isDirectory()) return { ok: false, code: null }; fs.accessSync(cur, rw); break; }
+    catch (e) { if (e.code === 'ENOENT' && path.dirname(cur) !== cur) continue; return fail(e); }
+  }
+  return { ok: true, code: null };
+}
+
+export function cleanupLocalFiles({ home, env = process.env, platform = process.platform, checkOnly = false, checkTrashOnly = false, afterSteps = false } = {}) {
+  const fail = (note) => ({ ok: false, trashedTo: null, deletedDbPath: null, note });
+  // A private home has no Trash, so this cleanup would lose the database for good.
+  if (env.BOARD_WORKSPACE && !checkOnly && !checkTrashOnly) return fail('Local files are always kept with --workspace.');
   const cfg = readLocalEnv(home);
   const dbPath = cfg?.DATABASE_URL ? parseSqliteUrl(cfg.DATABASE_URL) : localDbPath(home);
   const exists = fs.existsSync(dbPath);
+  const preflight = (opts) => {
+    if (!exists) return checkOrphanWal(dbPath, opts);
+    if (!env.BOARD_WORKSPACE || checkTrashOnly) {
+      const t = checkTrashAvailable(dbPath, { env, platform });
+      if (!t.ok) return { ok: false, note: formatTrashStopMessage(dbPath, t.code, opts) };
+    }
+    return { ok: true, note: '' };
+  };
+  if (checkTrashOnly) {
+    const pre = preflight({});
+    return pre.ok ? { ok: true, trashedTo: null, deletedDbPath: null, note: '' } : fail(pre.note);
+  }
+  const lockPath = localLockPath(home);
+  if (probeLocalServerLock(lockPath).held) return fail(`local server lock (${lockPath}) is still held; refusing to delete local files`);
+  const pre = preflight({ afterSteps, serverStopped: checkOnly });
+  if (!pre.ok) return fail(pre.note);
   if (exists) {
     try {
-      if (!checkpointSqliteDbForArchive(dbPath).ok) {
-        return { ok: false, note: 'Database busy. Close other programs using the database and retry.' };
-      }
+      if (!checkpointSqliteDbForArchive(dbPath).ok) return fail('Database busy. Close other programs using the database and retry.');
     } catch (e) {
-      return { ok: false, note: `Cannot finish the database checkpoint: ${e.message}. Close other programs and retry.` };
+      return fail(`Cannot finish the database checkpoint: ${e.message}. Close other programs and retry.`);
     }
   }
   if (checkOnly) return { ok: true };
 
-  const svc = readServerService(home);
-  if (svc?.service_path && isKnownServerServicePath(svc.service_path)) {
-    try { fs.unlinkSync(svc.service_path); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-  }
-
+  // Move the database to Trash BEFORE removing any service, sidecar, or config files. Never permanently delete it.
   let trashedTo = null;
-  let trashFailure = '';
-  let deletedDbPath = null;
   if (exists) {
+    let trashFailure = null;
     try {
       trashedTo = moveDbToTrash(dbPath, { env, platform });
     } catch (e) {
-      // A failed move has the same permanent deletion fallback as unavailable Trash.
-      // Show the error code only: messages can carry paths and other details.
-      trashFailure = /^[A-Z][A-Z0-9_]*$/.test(e?.code) ? e.code : 'unknown error';
+      trashFailure = sanitizeErrorCode(e);
     }
-    if (!trashedTo) {
-      fs.unlinkSync(dbPath);
-      deletedDbPath = dbPath;
-    }
+    if (!trashedTo) return fail(formatTrashStopMessage(dbPath, trashFailure, { afterSteps }));
+  }
+
+  const svc = readServerService(home);
+  if (svc?.service_path && isKnownServerServicePath(svc.service_path)) {
+    try { fs.unlinkSync(svc.service_path); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   }
 
   const files = [
@@ -996,10 +1118,6 @@ export function cleanupLocalFiles({ home, env = process.env, platform = process.
   ];
   const notes = [];
   if (trashedTo) notes.push(`moved database to Trash: ${trashedTo}`);
-  if (deletedDbPath) {
-    const why = trashFailure ? ` (move to Trash failed: ${trashFailure})` : '';
-    notes.push(`permanently deleted database, not moved to Trash: ${deletedDbPath}${why}`);
-  }
   let ok = true;
   for (const f of files) {
     // Keep the installation marker (last) so uninstall --local can resume after a partial cleanup.
@@ -1010,5 +1128,5 @@ export function cleanupLocalFiles({ home, env = process.env, platform = process.
       notes.push(`Could not remove ${f}: ${e.message}`);
     }
   }
-  return { ok, trashedTo, deletedDbPath, note: notes.join('\n') };
+  return { ok, trashedTo, deletedDbPath: null, note: notes.join('\n') };
 }
