@@ -391,16 +391,15 @@ test('Docker uninstall refuses empty, missing, or secret-missing .env without ca
     fs.unlinkSync(dockerLog);
   }
 
-  // 6. Real setup from EVERY released git tag (v0.2.0 .. v0.5.0) -> uninstalls cleanly with Residue: 0
+  // 6. Real setup from EVERY released git tag (or current checkout in a shallow clone) -> uninstalls cleanly with Residue: 0
   const tags = execFileSync('git', ['-C', REPO, 'tag', '--sort=v:refname'], { encoding: 'utf8' })
     .split('\n').map((s) => s.trim()).filter((s) => /^v\d+\.\d+\.\d+$/.test(s));
-  assert.ok(tags.length > 0, 'expected release tags in repo');
-  for (const tag of tags) {
-    const tagBoard = path.join(checkout, 'bin', `board-${tag}`);
-    fs.writeFileSync(tagBoard, execFileSync('git', ['-C', REPO, 'show', `${tag}:bin/board`]), { mode: 0o755 });
+  for (const tag of tags.length ? tags : ['HEAD']) {
+    const setupBin = tag === 'HEAD' ? boardBin : path.join(checkout, 'bin', `board-${tag}`);
+    if (tag !== 'HEAD') fs.writeFileSync(setupBin, execFileSync('git', ['-C', REPO, 'show', `${tag}:bin/board`]), { mode: 0o755 });
     const setupPort = await freePort();
-    const setupRes = await run(tagBoard, ['setup', '--port', String(setupPort)], { cwd: checkout, env });
-    fs.unlinkSync(tagBoard);
+    const setupRes = await run(setupBin, ['setup', '--port', String(setupPort)], { cwd: checkout, env });
+    if (tag !== 'HEAD') fs.unlinkSync(setupBin);
     assert.equal(setupRes.code, 0, `${tag} setup: ${setupRes.all}`);
     const uninst = await run(boardBin, ['uninstall'], { cwd: checkout, env });
     assert.equal(uninst.code, 0, `${tag} uninstall: ${uninst.all}`);
