@@ -258,6 +258,7 @@ describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards
   });
   test('full zero-Docker lifecycle: detect -> up -> idempotent -> port update -> status -> doctor -> agent/cards -> service -> down -> uninstall (Residue: 0)', async (t) => {
     const home = tempDir('local-home');
+    fs.mkdirSync(path.join(home, '.Trash'), { mode: 0o700 });
     const boardHome = path.join(home, '.config', 'openboard');
     const svcDir = path.join(home, 'LaunchAgents');
     const projDir = path.join(home, 'workspace');
@@ -410,6 +411,7 @@ describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards
 
     // 2. P2-A: Docker CLI installed, daemon unreachable (FAKE_DOCKER_FAIL_QUERIES=1) -> succeeds silently
     const p2aHome = tempDir('p2a-home');
+    fs.mkdirSync(path.join(p2aHome, '.Trash'), { mode: 0o700 });
     const p2aBoardHome = path.join(p2aHome, '.config', 'openboard');
     const p2aPort = await freePort();
     const p2aEnv = cleanEnv({
@@ -440,6 +442,7 @@ describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards
     }
     assert.equal(fs.existsSync(path.join(bareCheckout, 'node_modules')), false);
     const bareHome = tempDir('bare-home');
+    fs.mkdirSync(path.join(bareHome, '.Trash'), { mode: 0o700 });
     const bareBoardHome = path.join(bareHome, '.config', 'openboard');
     const barePort = await freePort();
     const bareEnv = cleanEnv({
@@ -461,12 +464,13 @@ describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards
     assert.equal(bareUninst.code, 0, bareUninst.all);
     assert.match(bareUninst.out, /Residue: 0/);
 
-    // 4. P2-E: mode conflict guards & recovery via status + uninstall --local
+    // 4. P2-E: mode conflict guards & recovery by moving unused settings aside
     const confCheckout = tempDir('conf-checkout');
     for (const item of ['bin', 'src', 'public', 'schema-sqlite.sql', 'package.json', 'docker-compose.yml', 'Dockerfile']) {
       fs.cpSync(path.join(REPO, item), path.join(confCheckout, item), { recursive: true });
     }
     const confHome = tempDir('conf-home');
+    fs.mkdirSync(path.join(confHome, '.Trash'), { mode: 0o700 });
     const confBoardHome = path.join(confHome, '.config', 'openboard');
     const confPort = await freePort();
     const confEnv = cleanEnv({
@@ -487,17 +491,25 @@ describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards
     assert.match(blockedSetup.err, /local SQLite mode is already configured/);
 
     // Simulate conflict by writing checkout .env while local.env exists
-    fs.writeFileSync(path.join(confCheckout, '.env'), 'BOARD_PORT=8080\n', { mode: 0o600 });
+    const confDotenv = path.join(confCheckout, '.env');
+    fs.writeFileSync(confDotenv, 'BOARD_PORT=8080\n', { mode: 0o600 });
     const confStatus = await run(path.join(confCheckout, 'bin', 'board'), ['status', '--json'], { cwd: confCheckout, env: confEnv });
     assert.equal(confStatus.code, 2, confStatus.all);
     assert.equal(JSON.parse(confStatus.out).mode, 'conflict');
-    const confPlainUninst = await run(path.join(confCheckout, 'bin', 'board'), ['uninstall'], { cwd: confCheckout, env: confEnv });
-    assert.equal(confPlainUninst.code, 2, confPlainUninst.all);
-    assert.match(confPlainUninst.err, /mode conflict/);
+    for (const args of [['uninstall'], ['uninstall', '--local'], ['uninstall', '--docker']]) {
+      const r = await run(path.join(confCheckout, 'bin', 'board'), args, { cwd: confCheckout, env: confEnv });
+      assert.equal(r.code, 2, r.all);
+      assert.match(r.err, /mode conflict/);
+      assert.equal(fs.existsSync(path.join(confBoardHome, 'local.env')), true);
+      assert.equal(fs.existsSync(confDotenv), true);
+    }
+    // Moving the unused Docker .env aside resolves the conflict; single-mode uninstall then works
+    const movedDotenv = path.join(confHome, 'saved.env');
+    fs.renameSync(confDotenv, movedDotenv);
     const confLocalUninst = await run(path.join(confCheckout, 'bin', 'board'), ['uninstall', '--local'], { cwd: confCheckout, env: confEnv });
     assert.equal(confLocalUninst.code, 0, confLocalUninst.all);
     assert.equal(fs.existsSync(path.join(confBoardHome, 'local.env')), false);
-    assert.equal(fs.existsSync(path.join(confCheckout, '.env')), true, 'uninstall --local must preserve Docker .env');
+    assert.equal(fs.existsSync(movedDotenv), true);
 
     // 5. Legacy pre-rename workboard-core dir blocks local `up`
     const legHome = tempDir('leg-home');
@@ -527,6 +539,7 @@ describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards
 
   test('concurrent `board up` race converges on a single local.env, single key, and single server', async (t) => {
     const home = tempDir('race-up');
+    fs.mkdirSync(path.join(home, '.Trash'), { mode: 0o700 });
     const boardHome = path.join(home, '.config', 'openboard');
     const port = await freePort();
     const env = cleanEnv({
@@ -561,7 +574,7 @@ describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards
   });
 
   for (const fault of ['missing', 'move', 'copy', 'sidecar']) {
-    test(`archive stops misreporting the database outcome on ${fault}`, (t) => {
+    test(`archive stops without deleting the database on ${fault}`, (t) => {
       const home = tempDir('archive');
       if (fault !== 'missing') fs.mkdirSync(path.join(home, '.Trash'));
       const db = path.join(home, 'board.db');
@@ -589,20 +602,22 @@ describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards
         }
       }
       const result = cleanupLocalFiles({ home, env: { HOME: home }, platform: fault === 'copy' ? 'linux' : 'darwin' });
-      assert.equal(fs.existsSync(db), false);
+      assert.equal(result.ok, false);
+      assert.equal(result.deletedDbPath, null);
       if (fault === 'sidecar') {
+        assert.equal(fs.existsSync(db), false);
         assert.ok(fs.existsSync(result.trashedTo));
-        assert.equal(result.deletedDbPath, null);
         assert.match(result.note, /-wal.*locked/);
       } else {
-        assert.equal(result.deletedDbPath, db);
+        assert.equal(fs.existsSync(db), true);
         assert.equal(result.trashedTo, null);
-        assert.match(result.note, /permanently deleted.*not moved to Trash/i);
+        assert.ok(result.note.includes(db), result.note);
+        assert.doesNotMatch(result.note, /permanently deleted/i);
       }
     });
   }
 
-  test('a failed move to Trash is reported by error code only, with the same deletion fallback', (t) => {
+  test('a failed move to Trash is reported by error code only and leaves the database intact', (t) => {
     const rename = fs.renameSync;
     for (const [code, shown] of [['EACCES', 'EACCES'], [undefined, 'unknown error'], ['do not show', 'unknown error']]) {
       const home = tempDir('trash-reason');
@@ -615,11 +630,13 @@ describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards
       });
       const result = cleanupLocalFiles({ home, env: { HOME: home }, platform: 'darwin' });
       mocked.mock.restore();
-      assert.equal(result.ok, true, result.note);
-      assert.equal(result.deletedDbPath, db);
-      assert.equal(fs.existsSync(db), false);
-      assert.ok(result.note.endsWith(`not moved to Trash: ${db} (move to Trash failed: ${shown})`), result.note);
-      assert.doesNotMatch(result.note, /private detail|do not show/);
+      assert.equal(result.ok, false, result.note);
+      assert.equal(result.deletedDbPath, null);
+      assert.equal(result.trashedTo, null);
+      assert.equal(fs.existsSync(db), true);
+      assert.match(result.note, new RegExp(`Could not move database to Trash \\(${shown}\\)`));
+      assert.ok(result.note.includes(db), result.note);
+      assert.doesNotMatch(result.note, /private detail|do not show|permanently deleted/i);
     }
   });
 
@@ -656,25 +673,30 @@ describe('Local zero-server mode: full zero-Docker CLI lifecycle and edge guards
     } finally { recovered.close(); }
   });
 
-  test('archive stops hiding permanent deletion in text and JSON', async () => {
+  test('archive stops without deleting the database in text and JSON when Trash is unavailable', async () => {
     for (const args of [[], ['--json']]) {
       const home = tempDir('missing-trash');
       const root = path.join(home, 'data');
       fs.mkdirSync(root);
       const db = path.join(root, 'board.db');
       new DatabaseSync(db).close();
-      fs.writeFileSync(path.join(root, 'local.env'), `MODE=local-sqlite\nDATABASE_URL=sqlite:${db}\n`, { mode: 0o600 });
+      const settings = path.join(root, 'local.env');
+      fs.writeFileSync(settings, `MODE=local-sqlite\nDATABASE_URL=sqlite:${db}\n`, { mode: 0o600 });
       const env = cleanEnv({ HOME: home, BOARD_HOME: root, BOARD_SCAN_DIRS: home, XDG_DATA_HOME: path.join(home, 'blocked') });
       fs.writeFileSync(env.XDG_DATA_HOME, 'unavailable');
       const result = await run(path.join(REPO, 'bin', 'board'), ['uninstall', '--local', ...args], { cwd: home, env });
-      assert.equal(result.code, 0, result.all);
-      assert.match(result.out, /permanently deleted.*not moved to Trash/i);
-      assert.equal(fs.existsSync(db), false);
+      assert.notEqual(result.code, 0, result.all);
+      assert.doesNotMatch(result.all, /permanently deleted/i);
+      assert.equal(fs.existsSync(db), true);
+      assert.equal(fs.existsSync(settings), true);
       if (args.length) {
         const report = JSON.parse(result.out);
-        assert.equal(report.ok, true);
-        assert.equal(report.deletedDbPath, db);
+        assert.equal(report.ok, false);
+        assert.equal(report.deletedDbPath, null);
         assert.equal(report.trashedTo, null);
+        assert.ok(report.note.includes(db), report.note);
+      } else {
+        assert.ok(result.out.includes(db), result.all);
       }
     }
   });

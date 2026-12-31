@@ -9,6 +9,15 @@ Contributors add fragment files under `changelog.d/` instead of editing this fil
 
 ## [Unreleased]
 
+## [0.5.1] - 2027-01-01
+
+### Fixed
+
+- Mode conflict and existing-installation warnings no longer suggest running `uninstall`, which in 0.5.0 and earlier could remove a Docker database volume or delete local SQLite data. If you are on 0.5.0 or earlier and see a `mode conflict`, do not run `uninstall` -- upgrade to 0.5.1 first, or stop any running board and rename only the unused settings file in place. In 0.5.1, `uninstall` is refused while both local SQLite and Docker settings exist, `down` still works during a conflict, and prompts tell you to stop the board and rename only the unused settings file in place (picking an unused suffix when `.unused` already exists, and noting when Docker's `.env` is missing instead of offering to keep Docker).
+- Local SQLite `uninstall` no longer permanently deletes `board.db` when Trash is unavailable or moving to Trash fails. On machines without Trash (such as headless Linux servers), `uninstall` now stops before changing anything and lists the database, `-wal`, and `-shm` files to move into a new empty folder before rerunning; if moving to Trash fails partway through, the database stays untouched and the prompt reports what earlier steps may have run; if `board.db` was already moved while a non-empty `board.db-wal` remains, `uninstall` stops instead of deleting the WAL file.
+- Docker `uninstall` now refuses to run `docker compose down --volumes` when no installation record exists or when `.env` is missing, empty, or lacks non-empty `POSTGRES_PASSWORD` and `BOARD_ADMIN_KEY`, leaving everything untouched and telling you which directory and files to inspect. Running `setup` with an existing `.env` now warns that `uninstall` permanently deletes the Docker database volume.
+- Clarified in both READMEs and `AGENT_INSTALL.md` that manual host mode (`up`) takes `--port <port>` on first start, that private-workspace resume examples need both the paths and agent ID replaced with your own, and how conflict and missing-Trash recovery work.
+
 ## [0.5.0] - 2026-12-30
 
 ### Added

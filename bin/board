@@ -87,6 +87,24 @@ rootless() { "$docker_bin" info --format '{{.SecurityOptions}}' 2>/dev/null | gr
 random_secret() { head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n'; }
 port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 install_value() { if [[ -f $board_home/install.env ]]; then sed -n "s/^$1=//p" "$board_home/install.env" | tail -n 1; fi; }
+has_valid_docker_env() {
+  [[ -f $root/.env && -s $root/.env ]] || return 1
+  local k v
+  # Quoted values starting with # are treated as empty so ambiguous lines fail closed.
+  for k in POSTGRES_PASSWORD BOARD_ADMIN_KEY; do
+    v=$(env_value "$k")
+    case ${v#"${v%%[![:space:]]*}"} in \#*) v='' ;; esac
+    v=${v%%[[:space:]\"\']#*}
+    [[ $v == *[[:alnum:]]* ]] || return 1
+  done
+}
+conflict_advice() {
+  if have_node24; then run_cli_host _conflict-advice "$@"; return; fi
+  case ${2:-} in
+    other-checkout|running-checkout) say "Another checkout (${4:-$root}) already has OpenBoard. Keep the existing settings and data intact${BOARD_WORKSPACE:+ in this directory ($BOARD_WORKSPACE)}; nothing was changed. Continue using it in ${4:-$root}." ;;
+    *) say "Keep both settings files and all data intact${BOARD_WORKSPACE:+ in this directory ($BOARD_WORKSPACE)}; nothing was changed. Do not uninstall. Stop any running board first (use the down command for local mode, or stop the Docker board using the same method and settings you normally use to start it), rename the unused settings file in place to a name that does not already exist ($board_home/local.env, or $root/.env and $board_home/install.env), then start as usual." ;;
+  esac
+}
 
 # Detects any pre-rename workboard-core install so setup, up, doctor, and uninstall fail closed
 # rather than silently starting an empty database or deleting untracked files.
@@ -211,9 +229,8 @@ cmd_setup() {
   [[ $url =~ ^https?://[^[:space:]]+$ ]] || die '--public-url must start with http:// or https://'
   local other env_created=no legacy='' legacy_rc=0 existing_root=''
   [[ $root != *$'\n'* ]] || die 'checkout path must not contain a newline'
-  if has_local_mode; then
-    die "local SQLite mode is already configured at $board_home/local.env. ${workspace_keep:-Run ./bin/board uninstall --local first, or keep using ./bin/board up.}"
-  fi
+  if has_mode_conflict; then die "$(conflict_advice --kind conflict)"; fi
+  if has_local_mode; then die "$(conflict_advice --kind local-exists)"; fi
   legacy=$(legacy_install_check) || legacy_rc=$?
   if ((legacy_rc == 0)); then
     die "found a pre-rename $legacy_project install ($legacy). Do not uninstall. Back up the database and settings first. See README for migration."
@@ -223,13 +240,13 @@ cmd_setup() {
   if [[ -f $board_home/install.env ]]; then
     existing_root=$(install_value ENV_ROOT)
     if [[ -n $existing_root && $existing_root != "$root" ]]; then
-      die "another checkout ($existing_root) already owns $board_home. ${workspace_keep:-Uninstall it there first.}"
+      die "$(conflict_advice --kind other-checkout --other "$existing_root")"
     fi
   fi
   other=$(other_checkout)
-  [[ -z $other ]] || die "another checkout ($other) already runs OpenBoard on this machine. ${workspace_keep:-Uninstall it there first.}"
+  [[ -z $other ]] || die "$(conflict_advice --kind running-checkout --other "$other")"
   if [[ -f $root/.env ]]; then
-    say "Kept the existing $root/.env. ${workspace_keep:-To start over, run ./bin/board uninstall first.}"
+    say "Kept the existing $root/.env. ${workspace_keep:-To start over, run ./bin/board uninstall first. Warning: uninstall permanently deletes the Docker database volume; back up your data first.}"
     if [[ -z ${BOARD_DB_VOLUME:-} && -z $(env_value BOARD_DB_VOLUME) ]]; then
       say "Note: set BOARD_DB_VOLUME=${project}_db-data (or your existing database volume name) in $root/.env before running docker compose up."
     fi
@@ -440,9 +457,6 @@ cmd_detect() {
 
 cmd_up() {
   have_node24_sqlite || die 'local mode requires Node 24+ with built-in node:sqlite'
-  if has_docker_mode; then
-    die "Docker mode settings already exist ($root/.env or $board_home/install.env). ${workspace_keep:-Run ./bin/board uninstall --docker first, or keep using Docker mode.}"
-  fi
   local legacy='' legacy_rc=0
   legacy=$(legacy_install_check --local) || legacy_rc=$?
   if ((legacy_rc == 0)); then
@@ -454,7 +468,7 @@ cmd_up() {
 cmd_doctor_env() {
   local bad=0 port version legacy='' legacy_rc=0
   if has_mode_conflict; then
-    say "FAIL  mode conflict: both local SQLite ($board_home/local.env) and Docker settings exist. ${workspace_keep:-Run ./bin/board uninstall --local or ./bin/board uninstall --docker}"
+    say "FAIL  $(conflict_advice --kind conflict)"
     return 1
   fi
   if has_local_mode; then
@@ -478,7 +492,7 @@ cmd_doctor_env() {
     if has_docker_mode; then
       local existing_root=''
       existing_root=$(install_value ENV_ROOT)
-      say "FAIL  Docker mode is already configured in $board_home${existing_root:+ (checkout: $existing_root)}; ${workspace_keep:-manage or uninstall it from that checkout before using npm local mode}"
+      say "FAIL  $(conflict_advice --kind npm-docker --other "$existing_root")"
     else
       say 'FAIL  local mode is not configured yet (Docker mode requires a full repository checkout); run: openboard-ai up'
     fi
@@ -637,6 +651,11 @@ residue_check() {
   ((hits == 0))
 }
 
+run_clean_local() {
+  if ((json)); then cleanup_result=$(run_cli_host _clean-local-files "$1" --json) || die "$2"
+  else run_cli_host _clean-local-files "$1" || die "$2"; fi
+}
+
 cmd_uninstall_local() {
   local force=${1:-0} deep=${2:-0} legacy='' legacy_rc=0 manifest_paths=''
   local force_args=()
@@ -646,6 +665,7 @@ cmd_uninstall_local() {
   if ((legacy_rc == 0)); then
     die "found a pre-rename $legacy_project install ($legacy). Aborting uninstall before touching local.env, agents, relay, or database (--force cannot override legacy migration protection)."
   fi
+  run_clean_local --check-trash 'uninstall stopped; nothing was changed'
   say '0. Stop shared relay service (if running)'
   if has_relay_artifacts; then
     run_cli_host _stop-relay || die 'could not stop the shared relay; aborting uninstall before touching any agent or local files (--force cannot skip stopping a running relay).'
@@ -654,11 +674,7 @@ cmd_uninstall_local() {
   fi
   say '1. Stop local OpenBoard server and background service'
   run_cli_host _stop-local ${force_args[@]+"${force_args[@]}"} || die 'could not stop the local OpenBoard server; aborting uninstall before touching agents or data.'
-  if ((json)); then
-    cleanup_result=$(run_cli_host _clean-local-files --dry-run --json) || die 'database is not ready for removal; no agents or data removed'
-  else
-    run_cli_host _clean-local-files --dry-run || die 'database is not ready for removal; no agents or data removed'
-  fi
+  run_clean_local --dry-run 'database is not ready for removal; no agents or data removed'
   say '2. Undo every agent installed on this machine'
   if [[ -d $board_home/agents ]] && [[ -n $(ls -A "$board_home/agents") ]]; then
     manifest_paths=$(run_cli_host _list-manifest-paths 2>/dev/null || true)
@@ -667,13 +683,9 @@ cmd_uninstall_local() {
     say '   none'
   fi
   say '3. Remove local server settings and database'
+  run_clean_local --after-steps 'could not clean local OpenBoard files'
   if [[ -e $board_home/relay-service.json || -e $board_home/relay.pid || -e $board_home/relay.lock || -e $board_home/relay-state.json || -e $board_home/relay-targets.json || -e $board_home/relay.log ]]; then
     run_cli_host _clean-relay-files || die 'could not clean shared relay files'
-  fi
-  if ((json)); then
-    cleanup_result=$(run_cli_host _clean-local-files --json) || die 'could not clean local OpenBoard files'
-  else
-    run_cli_host _clean-local-files || die 'could not clean local OpenBoard files'
   fi
   if [[ -d $board_home/hooks ]]; then rmdir -- "$board_home/hooks" 2>/dev/null || say "   $board_home/hooks is not empty; left in place"; fi
   if [[ -d $board_home/agents ]]; then rmdir -- "$board_home/agents" 2>/dev/null || say "   $board_home/agents is not empty; left in place"; fi
@@ -692,14 +704,6 @@ cmd_uninstall_docker() {
   local force_args=()
   if ((force == 1)); then force_args=(--force); fi
   local before=unknown env_created=unknown env_root='' img other legacy='' legacy_rc=0 db_vol
-  legacy=$(legacy_install_check) || legacy_rc=$?
-  if ((legacy_rc == 0)); then
-    die "found a pre-rename $legacy_project install ($legacy). Aborting uninstall before touching .env, agents, relay, or containers (--force cannot override legacy migration protection)."
-  elif ((legacy_rc == 2)); then
-    die "cannot verify whether a pre-rename $legacy_project install exists ($legacy). Aborting uninstall before touching .env, agents, relay, or containers."
-  fi
-  other=$(other_checkout)
-  [[ -z $other ]] || die "the running board belongs to another checkout ($other). Run ./bin/board uninstall there."
   if [[ -f $board_home/install.env ]]; then
     before=$(install_value PREEXISTING_IMAGES)
     env_created=$(install_value ENV_CREATED)
@@ -708,6 +712,15 @@ cmd_uninstall_docker() {
       die "$board_home belongs to another checkout ($env_root). Run ./bin/board uninstall there so this checkout's .env and the other install are not damaged."
     fi
   fi
+  has_valid_docker_env || die "cannot identify which Docker project this installation belongs to ($root/.env is missing, empty, or missing POSTGRES_PASSWORD/BOARD_ADMIN_KEY). Nothing was changed. Inspect $root/.env (and $board_home/install.env if present) in $root."
+  legacy=$(legacy_install_check) || legacy_rc=$?
+  if ((legacy_rc == 0)); then
+    die "found a pre-rename $legacy_project install ($legacy). Aborting uninstall before touching .env, agents, relay, or containers (--force cannot override legacy migration protection)."
+  elif ((legacy_rc == 2)); then
+    die "cannot verify whether a pre-rename $legacy_project install exists ($legacy). Aborting uninstall before touching .env, agents, relay, or containers."
+  fi
+  other=$(other_checkout)
+  [[ -z $other ]] || die "the running board belongs to another checkout ($other). Run ./bin/board uninstall there."
   say '0. Stop shared relay service (if running)'
   if has_relay_artifacts; then
     run_cli_host _stop-relay || die 'could not stop the shared relay; aborting uninstall before touching any agent or site files (--force cannot skip stopping a running relay).'
@@ -803,6 +816,10 @@ To retire this private installation, run these commands. Replace <id> with an ag
 EOF
     exit 2
   fi
+  if ((check == 0)) && has_mode_conflict; then
+    conflict_advice --kind uninstall-conflict >&2
+    exit 2
+  fi
   if ((json)); then
     ((check == 0)) && [[ $want_mode != docker ]] && has_local_mode || die '--json requires a local uninstall'
     # Keep progress on stderr. Include the final residue check in the exit status.
@@ -825,16 +842,16 @@ EOF
     return
   fi
   if [[ $want_mode == docker ]]; then
+    has_docker_mode || die "no Docker installation found (neither $root/.env nor $board_home/install.env exists). Nothing was changed."
     cmd_uninstall_docker "$force" "$deep"
     return
   fi
-  if has_mode_conflict; then
-    die "mode conflict: both local SQLite ($board_home/local.env) and Docker settings exist. Run ./bin/board uninstall --local or ./bin/board uninstall --docker."
-  fi
   if has_local_mode; then
     cmd_uninstall_local "$force" "$deep"
-  else
+  elif has_docker_mode; then
     cmd_uninstall_docker "$force" "$deep"
+  else
+    die "no OpenBoard installation found in $board_home or $root. Nothing was changed."
   fi
 }
 
@@ -879,6 +896,9 @@ case ${1:-} in
       run_cli_host "$@"
     elif has_mode_conflict; then
       say 'mode: conflict'
+      say "local: $board_home/local.env"
+      say "docker: $root/.env or $board_home/install.env"
+      say "recovery: $(conflict_advice)"
       exit 2
     elif has_local_mode; then
       say 'mode: local-sqlite (install Node 24+ to check health)'
@@ -889,7 +909,7 @@ case ${1:-} in
     fi ;;
   setup) shift; cmd_setup "$@" ;;
   uninstall) shift; cmd_uninstall "$@" ;;
-  relay|_relay-daemon|_stop-relay|_clean-relay-files|_local-doctor|_stop-local|_clean-local-files) run_cli_host "$@" ;;
+  relay|_relay-daemon|_stop-relay|_clean-relay-files|_local-doctor|_stop-local|_clean-local-files|_conflict-advice) run_cli_host "$@" ;;
   agent)
     if [[ ${2:-} == remove ]] && has_relay_artifacts; then run_cli_host "$@"; else run_cli "$@"; fi ;;
   leave)

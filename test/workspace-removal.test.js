@@ -154,13 +154,15 @@ test('a mode conflict in a private installation never suggests an uninstall comm
   fs.mkdirSync(data, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(data, 'local.env'), 'MODE=local-sqlite\n', { mode: 0o600 });
   fs.writeFileSync(path.join(data, 'install.env'), 'ENV_CREATED=no\n', { mode: 0o600 });
-  for (const args of [['status'], ['status', '--json'], ['doctor'], ['up'], ['setup'], ['down'], ['agent', 'list']]) {
+  for (const args of [['status'], ['status', '--json'], ['doctor'], ['up'], ['setup'], ['agent', 'list']]) {
     const r = await f.inWs(...args);
     assert.notEqual(r.code, 0, `${args.join(' ')}: ${r.all}`);
     assert.doesNotMatch(r.all, /board uninstall/, args.join(' '));
     assert.match(r.all, /keep .*directory/i, args.join(' '));
   }
+  assert.equal((await f.inWs('down')).code, 0);
   assert.equal(fs.readFileSync(path.join(data, 'local.env'), 'utf8'), 'MODE=local-sqlite\n');
+  assert.equal(fs.readFileSync(path.join(data, 'install.env'), 'utf8'), 'ENV_CREATED=no\n');
   f.untouchedOutside();
 });
 

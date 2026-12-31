@@ -251,6 +251,12 @@ describe('Batch 4B: Host relay CLI, shared service lifecycle & P1-3 fail-closed 
     await board.project('app');
     const hook = await startWebhook(t);
     const ctx = mkEnv(t, board);
+    const checkout = path.join(ctx.work, 'checkout');
+    for (const item of ['bin', 'src', 'public', 'docker-compose.yml', 'Dockerfile', 'package.json']) {
+      fs.cpSync(path.join(ROOT, item), path.join(checkout, item), { recursive: true });
+    }
+    fs.writeFileSync(path.join(checkout, '.env'), 'POSTGRES_PASSWORD=testpw\nBOARD_ADMIN_KEY=wbm_test\nBOARD_PORT=8080\nBOARD_PUBLIC_URL=http://127.0.0.1:8080\nBOARD_TZ=UTC\nBOARD_DB_VOLUME=openboard_db-data\n', { mode: 0o600 });
+    fs.writeFileSync(path.join(ctx.home, 'install.env'), `PREEXISTING_IMAGES=\nENV_CREATED=yes\nENV_ROOT=${checkout}\n`, { mode: 0o600 });
 
     assert.equal((await runCliCapture(['agent', 'add', 'uni-a', '--kind', 'codex'], ctx.env)).code, 0);
     assert.equal((await runCliCapture(['agent', 'add', 'uni-b', '--kind', 'codex'], ctx.env)).code, 0);
@@ -270,7 +276,7 @@ describe('Batch 4B: Host relay CLI, shared service lifecycle & P1-3 fail-closed 
 
     // Run `bin/board uninstall --force` with fake-docker so it tests host uninstall path cleanly
     const runUninstall = (extraArgs = []) => runProcess(
-      path.join(ROOT, 'bin', 'board'),
+      path.join(checkout, 'bin', 'board'),
       ['uninstall', ...extraArgs],
       {
         env: {

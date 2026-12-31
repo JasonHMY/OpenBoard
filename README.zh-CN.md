@@ -81,7 +81,7 @@ https://github.com/JasonHMY/OpenBoard
 自己敲命令、想看到第一张卡，请选[方案 A](#方案-a在独立目录安装本机版)。
 
 - **独立工作区（方案 A，`--workspace <目录>`）** —— 会建好第一张卡等你回答。隔离 `HOME`、`BOARD_HOME`、空闲本机端口与临时 `project/` 说明文件，不改动你机器上的其他配置，推荐用于 Agent 首次安装与试用。
-- **手动本机模式（`./bin/board up`）** —— 直接使用 `${BOARD_HOME:-~/.config/openboard}` 与 `BOARD_PORT`（默认 `8080`），不加 `--workspace`。它只启动服务，新看板是空的。
+- **手动本机模式（`./bin/board up`）** —— 直接使用 `${BOARD_HOME:-~/.config/openboard}`，不加 `--workspace`（默认端口 `8080`，首次启动改端口请传 `--port <端口>`，如 `./bin/board up --port 18080`）。它只启动服务，新看板是空的。
 - **Docker + PostgreSQL** —— 适合服务器与团队部署（见下方方案 B）。
 
 ### 方案 A：在独立目录安装本机版
@@ -98,7 +98,7 @@ git clone https://github.com/JasonHMY/OpenBoard.git && cd OpenBoard
 
 Claude Code 和 Gemini CLI 用户请把 `codex` 分别换成 `claude-code` 和 `gemini-cli`。如果检测到旧版、模式冲突或其他安装，请先按 [安装指南](AGENT_INSTALL.md) 核对。访问时用 `first-run` 或 `status` 返回的实际地址。**请把源码和独立工作区留在原位置。** 助手的命令需要用到这两个目录。私人数据不要放进 Git。
 
-在浏览器里回答即可，命令会等最多两分钟。网页没有打开时（例如没有桌面的 Linux），按[恢复说明](AGENT_INSTALL.md#recovery)处理。若返回 `waiting`，在原代码目录再运行 `first-run --wait` 继续等（去掉 `--wait` 只查一次）。部分 Agent 临时宿主在回合结束后会停掉后台进程；如果页面打不开，回到原代码目录先执行 `open` 按原端口重启并重新打开主人页（不会读取或确认回复）：
+在浏览器里回答即可，命令会等最多两分钟。网页没有打开时（例如没有桌面的 Linux），按[恢复说明](AGENT_INSTALL.md#recovery)处理。若返回 `waiting`，在原代码目录再运行 `first-run --wait` 继续等（去掉 `--wait` 只查一次）。部分 Agent 临时宿主在回合结束后会停掉后台进程；如果页面打不开，回到原代码目录先执行 `open` 按原端口重启并重新打开主人页（不会读取或确认回复）。下面示例中的两处都要替换成你自己的实际值：一是源码与工作区路径（`$HOME/OpenBoard-local/OpenBoard` 与 `$HOME/OpenBoard-local`），二是助手名（`codex`，例如换成 `claude-code` 或 `gemini-cli`）：
 
 ```sh
 cd "$HOME/OpenBoard-local/OpenBoard"
@@ -112,7 +112,7 @@ cd "$HOME/OpenBoard-local/OpenBoard"
 
 需要自启时，告诉助手「请让这个 OpenBoard 在我登录电脑时自动启动。」可以先用 `./bin/board --workspace "$HOME/OpenBoard-local" service status` 检查已有服务，再运行 `./bin/board --workspace "$HOME/OpenBoard-local" service install`。支持 macOS 和启用了用户级 systemd 的 Linux 桌面。取消自启用 `./bin/board --workspace "$HOME/OpenBoard-local" service uninstall`。手动停止用 `./bin/board --workspace "$HOME/OpenBoard-local" down`。
 
-**手动本机模式**下，请在自己的私人终端运行 `./bin/board up`，屏幕会显示一次性登录链接。用 `./bin/board down` 停止服务。数据与 `local.env` 位于 `${BOARD_HOME:-~/.config/openboard}`。
+**手动本机模式**下，请在自己的私人终端运行 `./bin/board up`（若 `8080` 已被占用，首次启动请用 `./bin/board up --port 18080`），屏幕会显示一次性登录链接。用 `./bin/board down` 停止服务。数据与 `local.env` 位于 `${BOARD_HOME:-~/.config/openboard}`。
 
 单独接入更多助手时，`agent add` 和邀请默认开放所有项目和操作，请显式指定 `--projects general` 和 `--actions`。公开项目可用 `--preset generic` 生成独立说明。独立工作区的所有命令都要保留 `--workspace "$HOME/OpenBoard-local"`，包括 `./bin/board --workspace "$HOME/OpenBoard-local" --as codex mcp`。
 
@@ -136,7 +136,7 @@ docker compose up -d --build --wait --wait-timeout 600                          
 
 **独立工作区。** 请按[停用独立工作区](AGENT_INSTALL.md#retire-a-private-installation)的步骤停止服务，私下备份整个目录。带 `--workspace` 时，卸载命令只允许执行只读检查 `uninstall --check`。省略工作区参数可能会操作另一块看板。
 
-**其他安装方式。** 先备份数据，确认要操作的是哪块看板。移除单个 Agent 用 `./bin/board agent remove <id>`，再用 `./bin/board doctor <id>` 确认输出包含 `0 hits` 和 `exit 0`；卸载整套安装用 `./bin/board uninstall`（加 `--deep` 扫描整个 `$HOME`；本地模式卸载前先做 WAL checkpoint 并将 `board.db` 移入 macOS `~/.Trash` 或 Linux XDG 废纸篓）。`board uninstall` 会刻意保留你的 `custom/` 自定义目录，以及本机升级留下的 `upgrade/` 目录（数据库备份、旧配置和管理员密钥，见 [docs/upgrading.md](docs/upgrading.md)）。只要其中一个还在，残留检查就会把数据目录算进去。移动前请两个都查看；只移走其中一个，并不代表就能得到 `Residue: 0`。**没有废纸篓或移动失败时，数据库会被永久删除。** 若日志无法合入主文件，卸载会停止，请关闭其他读取程序后重试。需要机器可读输出时用 `./bin/board uninstall --local --json`。
+**其他安装方式。** 先备份数据，确认要操作的是哪块看板。移除单个 Agent 用 `./bin/board agent remove <id>`，再用 `./bin/board doctor <id>` 确认输出包含 `0 hits` 和 `exit 0`；卸载整套安装用 `./bin/board uninstall`（加 `--deep` 扫描整个 `$HOME`；本地模式卸载前先做 WAL checkpoint 并将 `board.db` 移入 macOS `~/.Trash` 或 Linux XDG 废纸篓）。`board uninstall` 会刻意保留你的 `custom/` 自定义目录，以及本机升级留下的 `upgrade/` 目录（数据库备份、旧配置和管理员密钥，见 [docs/upgrading.md](docs/upgrading.md)）。只要其中一个还在，残留检查就会把数据目录算进去。移动前请两个都查看；只移走其中一个，并不代表就能得到 `Residue: 0`。**没有废纸篓时，卸载会原样停下**；先停服务，把 `board.db` 及同目录的 `-wal`/`-shm` 一起移进新建的空文件夹，再重跑卸载。**移动进废纸篓中途失败时，数据库仍原样保留**（服务已停、助手可能已移除），同样移进新建的空文件夹后重跑卸载即可完成其余清理。 若日志无法合入主文件，卸载会停止，请关闭其他读取程序后重试。需要机器可读输出时用 `./bin/board uninstall --local --json`。
 
 ## 自定义看板
 
@@ -309,11 +309,11 @@ T3 Code 用 `--preset t3` 写入 `./AGENTS.md`，OpenBot 用 `--preset openbot` 
 - **独立工作区（`--workspace DIR`）**：将 `HOME` 隔离在 `DIR/home`、`BOARD_HOME` 隔离在 `DIR/data`，自动分配空闲本机端口并保存在 `DIR/data/local.env`。
 - **手动本地模式**：`./bin/board up` 写入 `${BOARD_HOME:-~/.config/openboard}/local.env`（权限 `0600`），数据存在 `board.db`（权限 `0600`，WAL + `synchronous=FULL`）。
 - **Docker 模式**：`./bin/board setup` 写入 `.env`，由 Docker Compose 读取。
-- 如果 `./bin/board status` 提示本地模式与 Docker 冲突，先保留数据，确认原来用的是哪一套。卸载任一模式都可能删除数据。
+- 如果 `./bin/board status` 提示本地模式与 Docker 冲突，先停服务，只把不用的配置文件原地改名（例如 `local.env` → `local.env.unused`，或 `.env` → `.env.unused` 及 `install.env` → `install.env.unused`），再照常启动；两份配置同时存在时，卸载会被拒绝。
 
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
-| `BOARD_PORT` | `8080` | 手动本地或 Docker 模式绑定 `127.0.0.1` 的端口（`--workspace ... first-run` 会自动分配空闲端口） |
+| `BOARD_PORT` | `8080` | 写入 `local.env` / `.env` 的本机端口；首次手动启动需传 `./bin/board up --port <端口>` 或 `./bin/board setup --port <端口>`（`--workspace ... first-run` 会自动分配空闲端口） |
 | `BOARD_PUBLIC_URL` | `http://127.0.0.1:<port>` | 登录链接与 Agent 接入说明中使用的实际访问地址 |
 | `BOARD_TZ` | 本机新装用电脑时区，Docker 和直接运行的服务器用 `UTC` | 填 IANA 时区名称。首次运行 `board up` 时，`--tz` 优先。旧版保存的时区（含 `UTC`）会保留。在 [custom/settings.json](docs/customization.md) 里设置 `timezone` 即可覆盖，无需重装。 |
 | `BOARD_CUSTOM_DIR` | `<data>/custom` | 存放 `settings.json` 的自定义目录绝对路径 |
